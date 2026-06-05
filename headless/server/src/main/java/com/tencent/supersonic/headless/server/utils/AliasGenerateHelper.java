@@ -4,6 +4,7 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONException;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.SystemMessage;
+import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.model.input.Prompt;
 import dev.langchain4j.model.input.PromptTemplate;
@@ -78,7 +79,9 @@ public class AliasGenerateHelper {
     }
 
     private String getChatCompletion(Prompt prompt) {
-        SystemMessage from = prompt.toSystemMessage();
+        //SystemMessage from = prompt.toSystemMessage();
+        UserMessage from = prompt.toUserMessage("p*");
+
         ChatLanguageModel chatLanguageModel = ModelProvider.getChatModel();
         Response<AiMessage> response = chatLanguageModel.generate(from);
         return response.content().text();
