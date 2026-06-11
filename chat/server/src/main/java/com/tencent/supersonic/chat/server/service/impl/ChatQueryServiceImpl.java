@@ -2,15 +2,21 @@ package com.tencent.supersonic.chat.server.service.impl;
 
 import com.alibaba.fastjson2.JSON;
 import com.google.common.collect.Lists;
+import com.tencent.supersonic.auth.api.authentication.utils.UserHolder;
 import com.tencent.supersonic.chat.api.pojo.request.ChatExecuteReq;
 import com.tencent.supersonic.chat.api.pojo.request.ChatParseReq;
+import com.tencent.supersonic.chat.api.pojo.request.ChatPaseAndExecuteReq;
 import com.tencent.supersonic.chat.api.pojo.request.ChatQueryDataReq;
 import com.tencent.supersonic.chat.api.pojo.response.ChatParseResp;
+import com.tencent.supersonic.chat.api.pojo.response.ChatPaseAndExecuteResp;
 import com.tencent.supersonic.chat.api.pojo.response.QueryResult;
 import com.tencent.supersonic.chat.server.agent.Agent;
 import com.tencent.supersonic.chat.server.executor.ChatQueryExecutor;
 import com.tencent.supersonic.chat.server.parser.ChatQueryParser;
+import com.tencent.supersonic.chat.server.persistence.dataobject.ChatDO;
 import com.tencent.supersonic.chat.server.persistence.dataobject.ChatQueryDO;
+import com.tencent.supersonic.chat.server.persistence.dataobject.DictDO;
+import com.tencent.supersonic.chat.server.plugin.PluginParseConfig;
 import com.tencent.supersonic.chat.server.pojo.ExecuteContext;
 import com.tencent.supersonic.chat.server.pojo.ParseContext;
 import com.tencent.supersonic.chat.server.processor.execute.DataInterpretProcessor;
@@ -19,6 +25,7 @@ import com.tencent.supersonic.chat.server.processor.parse.ParseResultProcessor;
 import com.tencent.supersonic.chat.server.service.AgentService;
 import com.tencent.supersonic.chat.server.service.ChatManageService;
 import com.tencent.supersonic.chat.server.service.ChatQueryService;
+import com.tencent.supersonic.chat.server.service.DictService;
 import com.tencent.supersonic.chat.server.util.ComponentFactory;
 import com.tencent.supersonic.chat.server.util.QueryReqConverter;
 import com.tencent.supersonic.common.jsqlparser.FieldExpression;
@@ -57,6 +64,7 @@ import net.sf.jsqlparser.expression.operators.relational.InExpression;
 import net.sf.jsqlparser.expression.operators.relational.MinorThanEquals;
 import net.sf.jsqlparser.expression.operators.relational.ParenthesedExpressionList;
 import net.sf.jsqlparser.schema.Column;
+import org.apache.commons.beanutils.BeanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -64,14 +72,11 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Iterator;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
+import java.lang.reflect.InvocationTargetException;
+import java.util.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -87,6 +92,8 @@ public class ChatQueryServiceImpl implements ChatQueryService {
     @Autowired
     @Lazy
     private AgentService agentService;
+    @Autowired
+    private DictService dictService;
 
     private final List<ChatQueryParser> chatQueryParsers = ComponentFactory.getChatParsers();
     private final List<ChatQueryExecutor> chatQueryExecutors = ComponentFactory.getChatExecutors();
@@ -569,6 +576,78 @@ public class ChatQueryServiceImpl implements ChatQueryService {
         Agent agent = agentService.getAgent(agentId);
         dimensionValueReq.setDataSetIds(agent.getDataSetIds());
         return semanticLayerService.queryDimensionValue(dimensionValueReq, user);
+    }
+
+    @Override
+    public List<ChatPaseAndExecuteResp> parseAndExecuteEncapsulation(
+            List<ChatPaseAndExecuteReq> chatPaseAndExecuteReqList, User user) {
+
+        // List<ChatPaseAndExecuteResp> chatPaseAndExecuteRespList = new ArrayList<>();
+        ExecutorService executor = Executors.newFixedThreadPool(7);
+        List<CompletableFuture<ChatPaseAndExecuteResp>> futures = new ArrayList<>();
+        List<DictDO> dictDOS = dictService.getDictDOList();
+        dictDOS = dictDOS.stream()
+                .filter(dictDO -> dictDO.getType().equalsIgnoreCase("queyChatAgent"))
+                .collect(Collectors.toList());
+        for (ChatPaseAndExecuteReq chatPaseAndExecuteReq : chatPaseAndExecuteReqList) {
+            List<DictDO> finalDictDOS = dictDOS;
+            CompletableFuture<ChatPaseAndExecuteResp> future = CompletableFuture.supplyAsync(() -> {
+                ChatPaseAndExecuteResp chatPaseAndExecuteResp = new ChatPaseAndExecuteResp();
+                chatPaseAndExecuteResp.setTheme(chatPaseAndExecuteReq.getTheme());
+                chatPaseAndExecuteResp.setQuery(chatPaseAndExecuteReq.getQuery());
+                ChatParseReq chatParseReq = new ChatParseReq();
+                chatParseReq.setUser(user);
+                chatParseReq.setQueryText(chatPaseAndExecuteReq.getQuery());
+                Optional<DictDO> dictDOOption = finalDictDOS.stream().filter(
+                        e -> e.getLabel().equalsIgnoreCase(chatPaseAndExecuteReq.getTheme()))
+                        .findFirst();
+                if (!dictDOOption.isPresent()) {
+                    chatPaseAndExecuteResp.setQueryState(QueryState.INVALID);
+                    chatPaseAndExecuteResp.setErrorMsg("未找到该主题的助理配置");
+                    // chatPaseAndExecuteRespList.add(chatPaseAndExecuteResp);
+                    return chatPaseAndExecuteResp;
+                }
+                chatParseReq.setAgentId(Integer.parseInt(dictDOOption.get().getValue()));
+                List<ChatDO> chaDos = chatManageService.getAll(user.getName(),
+                        Integer.parseInt(dictDOOption.get().getValue()));
+                if (!CollectionUtils.isEmpty(chaDos)) {
+                    Long chatId = chaDos.get(0).getChatId();
+                    chatParseReq.setChatId(Integer.parseInt(chatId.toString()));
+                } else {
+                    Long chatId = chatManageService.addChat(user, "新问答对话",
+                            Integer.parseInt(dictDOOption.get().getValue()));
+                    chatParseReq.setChatId(Integer.parseInt(chatId.toString()));
+                }
+                QueryResult queryResult = parseAndExecute(chatParseReq);
+                if (Objects.nonNull(queryResult)) {
+                    try {
+                        BeanUtils.copyProperties(chatPaseAndExecuteResp, queryResult);
+                    } catch (IllegalAccessException e) {
+                        chatPaseAndExecuteResp.setQueryState(QueryState.INVALID);
+                        chatPaseAndExecuteResp.setErrorMsg("查询失败");
+                        e.printStackTrace();
+                    } catch (InvocationTargetException e) {
+                        chatPaseAndExecuteResp.setQueryState(QueryState.INVALID);
+                        chatPaseAndExecuteResp.setErrorMsg("查询失败");
+                        e.printStackTrace();
+                    }
+                }
+                return chatPaseAndExecuteResp;
+            }, executor);
+            futures.add(future);
+        }
+
+
+        CompletableFuture<Void> allFutures =
+                CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
+        // 阻塞等待所有任务结束
+        allFutures.join();
+        List<ChatPaseAndExecuteResp> results = futures.stream().map(CompletableFuture::join) // 直接
+                                                                                             // join
+                                                                                             // 获取结果
+                .collect(Collectors.toList());
+        // chatPaseAndExecuteRespList.addAll(results);
+        return results;
     }
 
     public void saveQueryResult(ChatExecuteReq chatExecuteReq, QueryResult queryResult) {

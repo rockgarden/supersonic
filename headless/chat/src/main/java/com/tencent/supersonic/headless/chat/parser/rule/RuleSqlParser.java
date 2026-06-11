@@ -38,7 +38,9 @@ public class RuleSqlParser implements SemanticParser {
         }
         chatQueryContext.setCandidateQueries(candidateQueries);
 
-        auxiliaryParsers.forEach(p -> p.parse(chatQueryContext));
+        auxiliaryParsers.forEach(p ->
+                p.parse(chatQueryContext)
+        );
 
         candidateQueries.forEach(query -> query.buildS2Sql(
                 chatQueryContext.getDataSetSchema(query.getParseInfo().getDataSetId())));

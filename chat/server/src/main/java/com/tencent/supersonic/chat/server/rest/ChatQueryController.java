@@ -1,9 +1,7 @@
 package com.tencent.supersonic.chat.server.rest;
 
 import com.tencent.supersonic.auth.api.authentication.utils.UserHolder;
-import com.tencent.supersonic.chat.api.pojo.request.ChatExecuteReq;
-import com.tencent.supersonic.chat.api.pojo.request.ChatParseReq;
-import com.tencent.supersonic.chat.api.pojo.request.ChatQueryDataReq;
+import com.tencent.supersonic.chat.api.pojo.request.*;
 import com.tencent.supersonic.chat.api.pojo.response.ChatParseResp;
 import com.tencent.supersonic.chat.api.pojo.response.QueryResult;
 import com.tencent.supersonic.chat.server.service.ChatQueryService;
@@ -21,6 +19,8 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 /** query controller */
 @RestController
@@ -89,5 +89,17 @@ public class ChatQueryController {
             HttpServletRequest request, HttpServletResponse response) throws Exception {
         return chatQueryService.queryDimensionValue(dimensionValueReq,
                 UserHolder.findUser(request, response));
+    }
+
+    @PostMapping("parseAndExecute")
+    public Object parseAndExecute(@RequestBody List<ChatPaseAndExecuteReq> chatPaseAndExecuteReqs,
+            HttpServletRequest request, HttpServletResponse response) throws Exception {
+
+        if (CollectionUtils.isEmpty(chatPaseAndExecuteReqs)) {
+            throw new InvalidArgumentException("parseAndExecute error,no Param");
+        }
+        return chatQueryService.parseAndExecuteEncapsulation(chatPaseAndExecuteReqs,
+                UserHolder.findUser(request, response));
+
     }
 }

@@ -36,13 +36,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
+import java.util.*;
 import java.util.stream.Collectors;
 
 import static com.tencent.supersonic.headless.chat.parser.ParserConfig.PARSER_EXEMPLAR_RECALL_NUMBER;
@@ -119,6 +113,7 @@ public class NL2SQLParser implements ChatQueryParser {
             int parserShowCount =
                     Integer.parseInt(parserConfig.getParameterValue(PARSER_SHOW_COUNT));
             SemanticParseInfo.sort(candidateParses);
+            candidateParses.sort(Comparator.comparingDouble(SemanticParseInfo::getScore).reversed());
             parseContext.getResponse().setSelectedParses(
                     candidateParses.subList(0, Math.min(parserShowCount, candidateParses.size())));
             if (parseContext.getResponse().getSelectedParses().isEmpty()) {
