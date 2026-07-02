@@ -74,4 +74,6 @@ public class MetricDO {
 
     @TableField(exist = false)
     private int isTag;
+
+    private String unit;
 }

@@ -31,9 +31,7 @@ import com.tencent.supersonic.headless.server.annotation.S2DataPermission;
 import com.tencent.supersonic.headless.server.facade.service.SemanticLayerService;
 import com.tencent.supersonic.headless.server.manager.SemanticSchemaManager;
 import com.tencent.supersonic.headless.server.service.*;
-import com.tencent.supersonic.headless.server.utils.MetricDrillDownChecker;
-import com.tencent.supersonic.headless.server.utils.QueryUtils;
-import com.tencent.supersonic.headless.server.utils.StatUtils;
+import com.tencent.supersonic.headless.server.utils.*;
 import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections.CollectionUtils;
@@ -63,13 +61,15 @@ public class S2SemanticLayerService implements SemanticLayerService {
     private final QueryCache queryCache = ComponentFactory.getQueryCache();
     private final List<QueryExecutor> queryExecutors = ComponentFactory.getQueryExecutors();
 
+    private final HybridSqlParserService hybridSqlParserService;
+
     public S2SemanticLayerService(StatUtils statUtils, QueryUtils queryUtils,
-            SemanticSchemaManager semanticSchemaManager, DataSetService dataSetService,
-            SchemaService schemaService, SemanticTranslator semanticTranslator,
-            MetricDrillDownChecker metricDrillDownChecker,
-            KnowledgeBaseService knowledgeBaseService, MetricService metricService,
-            DimensionService dimensionService, DomainService domainService,
-            TranslatorConfig translatorConfig) {
+                                  SemanticSchemaManager semanticSchemaManager, DataSetService dataSetService,
+                                  SchemaService schemaService, SemanticTranslator semanticTranslator,
+                                  MetricDrillDownChecker metricDrillDownChecker,
+                                  KnowledgeBaseService knowledgeBaseService, MetricService metricService,
+                                  DimensionService dimensionService, DomainService domainService,
+                                  TranslatorConfig translatorConfig, HybridSqlParserService hybridSqlParserService) {
         this.statUtils = statUtils;
         this.queryUtils = queryUtils;
         this.semanticSchemaManager = semanticSchemaManager;
@@ -82,6 +82,7 @@ public class S2SemanticLayerService implements SemanticLayerService {
         this.dimensionService = dimensionService;
         this.domainService = domainService;
         this.translatorConfig = translatorConfig;
+        this.hybridSqlParserService = hybridSqlParserService;
     }
 
     public DataSetSchema getDataSetSchema(Long id) {
@@ -150,6 +151,30 @@ public class S2SemanticLayerService implements SemanticLayerService {
                 state = TaskStatusEnum.ERROR;
             } else {
                 queryResp.appendErrorMsg(queryStatement.getErrMsg());
+            }
+
+            //从sql中获取字段名称和queryStatement中的semanticSchema的metrics做对比获取字表的单位
+            if(StringUtils.isNotEmpty(queryStatement.getSql())) {
+                List<SqlFieldMapping> sqlFieldMappings =   hybridSqlParserService.parseSql(queryStatement.getSql());
+                List<MetricSchemaResp> metricSchemaResps = queryStatement.getSemanticSchema().getMetrics();
+                log.info("解析SQl字段和别名对应：{}",sqlFieldMappings);
+                if(sqlFieldMappings!=null&&metricSchemaResps!=null){
+                    List<QueryColumn>  metricColumns = queryResp.getMetricColumns();
+                    if(metricColumns!=null&&metricColumns.size()>0){
+                        for(QueryColumn queryColumn:metricColumns){
+                           String name = queryColumn.getName();
+                          Optional<SqlFieldMapping> sqlFieldMappingOptional =  sqlFieldMappings.stream().filter(e->e.getAlias().equals(name)).findFirst();
+                          if(sqlFieldMappingOptional.isPresent()){
+                              SqlFieldMapping sqlFieldMapping = sqlFieldMappingOptional.get();
+                              Optional<MetricSchemaResp> metricSchemaRespOptional = metricSchemaResps.stream().filter(e->e.getBizName().equals(sqlFieldMapping.getField())).findFirst();
+                              if(metricSchemaRespOptional.isPresent()){
+                                  MetricSchemaResp metricSchemaResp = metricSchemaRespOptional.get();
+                                  queryColumn.setUnit(metricSchemaResp.getUnit());
+                              }
+                          }
+                        }
+                    }
+                }
             }
 
             return queryResp;

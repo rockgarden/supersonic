@@ -23,7 +23,7 @@ const MetricCard: React.FC<Props> = ({ data, question, loading, onApplyAuth }) =
   const indicatorColumn = queryColumns?.find(column => column.showType === 'NUMBER');
   const indicatorColumnName = indicatorColumn?.bizName || '';
 
-  const { dataFormatType, dataFormat } = indicatorColumn || {};
+  const {unit, dataFormatType, dataFormat } = indicatorColumn || {};
   const value = queryResults?.[0]?.[indicatorColumnName] || 0;
 
   const prefixCls = `${PREFIX_CLS}-metric-card`;
@@ -35,6 +35,23 @@ const MetricCard: React.FC<Props> = ({ data, question, loading, onApplyAuth }) =
   const [isNumber, setIsNumber] = useState(false);
   const handleNumberClick = () => {
     setIsNumber(!isNumber);
+  };
+
+  const formatValue = (value) => {
+    const _unit = (unit? `(${unit})`:'')
+    if(typeof value === 'string' && isNaN(+value)){
+      return value;
+    }
+    if(dataFormatType === 'percent'){
+      return formatByDataFormatType(value, dataFormatType, dataFormat);
+    }
+    if ( dataFormatType === 'decimal'){
+      return formatByDataFormatType(value, dataFormatType, dataFormat)+_unit;
+    }
+    if (isNumber){
+      return formatMetric(value) + _unit || '-';
+    }
+    return formatNumberWithCN(+value)+_unit;
   };
 
   return (
@@ -49,13 +66,14 @@ const MetricCard: React.FC<Props> = ({ data, question, loading, onApplyAuth }) =
           ) : (
             <div style={{ display: 'flex', alignItems: 'flex-end' }}>
               <div className={`${prefixCls}-indicator-value`}>
-                {typeof value === 'string' && isNaN(+value)
-                  ? value
-                  : dataFormatType === 'percent' || dataFormatType === 'decimal'
-                  ? formatByDataFormatType(value, dataFormatType, dataFormat)
-                  : isNumber
-                  ? formatMetric(value) || '-'
-                  : formatNumberWithCN(+value)}
+                { formatValue(value) }
+                {/*{typeof value === 'string' && isNaN(+value)*/}
+                {/*  ? value*/}
+                {/*  : dataFormatType === 'percent' || dataFormatType === 'decimal'*/}
+                {/*  ? formatByDataFormatType(value, dataFormatType, dataFormat)*/}
+                {/*  : isNumber*/}
+                {/*  ? formatMetric(value, unit) || '-'*/}
+                {/*  : formatNumberWithCN(+value)}*/}
               </div>
               {!isNaN(+value) && +value >= 10000 && (
                 <div className={`${prefixCls}-indicator-switch`}>

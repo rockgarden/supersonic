@@ -188,6 +188,7 @@ export type ColumnType = {
     decimalPlaces: number;
     needMultiply100: boolean;
   };
+  unit:string
 };
 
 export enum SemanticTypeEnum {

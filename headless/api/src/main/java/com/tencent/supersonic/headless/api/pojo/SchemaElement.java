@@ -39,6 +39,7 @@ public class SchemaElement implements Serializable {
     private double order;
     private int isTag;
     private String description;
+    private String unit;
     @Builder.Default
     private Map<String, Object> extInfo = new HashMap<>();
     private DimensionTimeTypeParams typeParams;

@@ -180,7 +180,7 @@ public class DataSetSchemaBuilder {
                     .type(SchemaElementType.METRIC).useCnt(metric.getUseCnt()).alias(alias)
                     .relatedSchemaElements(getRelateSchemaElement(metric))
                     .defaultAgg(metric.getDefaultAgg()).dataFormatType(metric.getDataFormatType())
-                    .isTag(metric.getIsTag()).description(metric.getDescription()).build();
+                    .isTag(metric.getIsTag()).description(metric.getDescription()).unit(metric.getUnit()).build();
             metrics.add(metricToAdd);
         }
         return metrics;

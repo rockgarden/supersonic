@@ -19,6 +19,7 @@ public class QueryColumn {
     private DataFormat dataFormat;
     private String comment;
     private Long modelId;
+    private String unit;
 
     public QueryColumn(String bizName, String type) {
         this.type = type;

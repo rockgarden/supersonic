@@ -34,6 +34,8 @@ public class MetricResp extends SchemaItem {
 
     private String alias;
 
+    private String unit;
+
     private List<String> classifications;
 
     private RelateDimension relateDimension;

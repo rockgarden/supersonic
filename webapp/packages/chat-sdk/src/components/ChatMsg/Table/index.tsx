@@ -19,11 +19,11 @@ const Table: React.FC<Props> = ({ data, size, loading, question, onApplyAuth }) 
 
   const prefixCls = `${CLS_PREFIX}-table`;
   const tableColumns: any[] = queryColumns.map(
-    ({ name, bizName, showType, dataFormatType, dataFormat, authorized }) => {
+    ({ name, bizName, showType, dataFormatType, dataFormat, authorized,unit }) => {
       return {
         dataIndex: bizName,
         key: bizName,
-        title: name || bizName,
+        title: `${(name || bizName)}${unit?'('+unit+')':''}`,
         sorter:
           showType === 'NUMBER'
             ? (a, b) => {
