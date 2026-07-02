@@ -116,7 +116,7 @@ export const AGG_OPTIONS = [
   },
 ];
 
-export const DATE_OPTIONS = ['day', 'week', 'month'];
+export const DATE_OPTIONS = ['day', 'week', 'month','year'];
 
 export const DATE_FORMATTER = [
   'yyyy-MM-dd',
@@ -126,6 +126,7 @@ export const DATE_FORMATTER = [
   'yyyyMMdd',
   'yyyy-MM',
   'yyyyMM',
+  'yyyy'
 ];
 
 export const PARTITION_TIME_FORMATTER = [
@@ -134,4 +135,5 @@ export const PARTITION_TIME_FORMATTER = [
   'yyyyMMdd',
   'yyyy-MM',
   'yyyyMM',
+  'yyyy'
 ];
