@@ -48,6 +48,7 @@ public class AggregateTypeParser implements SemanticParser {
         AggregateConf aggregateConf = resolveAggregateConf(queryText);
 
         for (SemanticQuery semanticQuery : chatQueryContext.getCandidateQueries()) {
+            log.info("判断问题中是否有聚合函数命中得分开始：semanticQuery：{}",semanticQuery);
             if (!AggregateTypeEnum.NONE.equals(semanticQuery.getParseInfo().getAggType())) {
                 continue;
             }
@@ -56,6 +57,7 @@ public class AggregateTypeParser implements SemanticParser {
             if (StringUtils.isNotEmpty(aggregateConf.detectWord)) {
                 detectWordLength = aggregateConf.detectWord.length();
             }
+            log.info("判断问题中是否有聚合函数命中得分结束：currentScore：{}detectWord：{},totalScore:{}",semanticQuery.getParseInfo().getScore(),aggregateConf.detectWord,semanticQuery.getParseInfo().getScore() + detectWordLength);
             semanticQuery.getParseInfo()
                     .setScore(semanticQuery.getParseInfo().getScore() + detectWordLength);
         }

@@ -92,6 +92,7 @@ public abstract class RuleSemanticQuery extends BaseSemanticQuery {
 
     private void fillScore(SemanticParseInfo parseInfo) {
         double totalScore = 0;
+        log.info("填充打分维度和指标开始：{}",parseInfo.getElementMatches());
 
         Map<SchemaElementType, SchemaElementMatch> maxSimilarityMatch = new HashMap<>();
         for (SchemaElementMatch match : parseInfo.getElementMatches()) {
@@ -103,9 +104,10 @@ public abstract class RuleSemanticQuery extends BaseSemanticQuery {
         }
 
         for (SchemaElementMatch match : maxSimilarityMatch.values()) {
+            log.info("判断问题中是否有{}命中得分：{},semanticQuery：{},detectWord：{},Similarity：{}",match.getElement().getType(),match.getDetectWord().length(),match.getElement().getName(),match.getDetectWord(),match.getSimilarity());
             totalScore += match.getDetectWord().length() * match.getSimilarity();
         }
-
+        log.info("填充打分维度和指标结束：currentScore：{},totalScore：{}",parseInfo.getScore(),parseInfo.getScore() + totalScore);
         parseInfo.setScore(parseInfo.getScore() + totalScore);
     }
 

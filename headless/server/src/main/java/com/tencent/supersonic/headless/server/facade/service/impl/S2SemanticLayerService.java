@@ -1,5 +1,7 @@
 package com.tencent.supersonic.headless.server.facade.service.impl;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import com.tencent.supersonic.common.pojo.Constants;
@@ -19,6 +21,7 @@ import com.tencent.supersonic.headless.chat.knowledge.MapResult;
 import com.tencent.supersonic.headless.chat.knowledge.SearchService;
 import com.tencent.supersonic.headless.chat.knowledge.helper.HanlpHelper;
 import com.tencent.supersonic.headless.chat.knowledge.helper.NatureHelper;
+import com.tencent.supersonic.headless.chat.utils.UnitCompletionHelper;
 import com.tencent.supersonic.headless.core.cache.QueryCache;
 import com.tencent.supersonic.headless.core.executor.QueryExecutor;
 import com.tencent.supersonic.headless.core.pojo.QueryStatement;
@@ -163,7 +166,7 @@ public class S2SemanticLayerService implements SemanticLayerService {
                     if(metricColumns!=null&&metricColumns.size()>0){
                         for(QueryColumn queryColumn:metricColumns){
                            String name = queryColumn.getName();
-                          Optional<SqlFieldMapping> sqlFieldMappingOptional =  sqlFieldMappings.stream().filter(e->e.getAlias().equals(name)).findFirst();
+                          Optional<SqlFieldMapping> sqlFieldMappingOptional =  sqlFieldMappings.stream().filter(e->e.getAlias()!=null&&e.getAlias().equals(name)).findFirst();
                           if(sqlFieldMappingOptional.isPresent()){
                               SqlFieldMapping sqlFieldMapping = sqlFieldMappingOptional.get();
                               Optional<MetricSchemaResp> metricSchemaRespOptional = metricSchemaResps.stream().filter(e->e.getBizName().equals(sqlFieldMapping.getField())).findFirst();

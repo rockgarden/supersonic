@@ -1,8 +1,8 @@
 package com.tencent.supersonic.chat.server.service.impl;
 
 import com.alibaba.fastjson2.JSON;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.Lists;
-import com.tencent.supersonic.auth.api.authentication.utils.UserHolder;
 import com.tencent.supersonic.chat.api.pojo.request.ChatExecuteReq;
 import com.tencent.supersonic.chat.api.pojo.request.ChatParseReq;
 import com.tencent.supersonic.chat.api.pojo.request.ChatPaseAndExecuteReq;
@@ -16,7 +16,6 @@ import com.tencent.supersonic.chat.server.parser.ChatQueryParser;
 import com.tencent.supersonic.chat.server.persistence.dataobject.ChatDO;
 import com.tencent.supersonic.chat.server.persistence.dataobject.ChatQueryDO;
 import com.tencent.supersonic.chat.server.persistence.dataobject.DictDO;
-import com.tencent.supersonic.chat.server.plugin.PluginParseConfig;
 import com.tencent.supersonic.chat.server.pojo.ExecuteContext;
 import com.tencent.supersonic.chat.server.pojo.ParseContext;
 import com.tencent.supersonic.chat.server.processor.execute.DataInterpretProcessor;
@@ -33,6 +32,7 @@ import com.tencent.supersonic.common.jsqlparser.SqlAddHelper;
 import com.tencent.supersonic.common.jsqlparser.SqlRemoveHelper;
 import com.tencent.supersonic.common.jsqlparser.SqlReplaceHelper;
 import com.tencent.supersonic.common.jsqlparser.SqlSelectHelper;
+import com.tencent.supersonic.common.pojo.QueryColumn;
 import com.tencent.supersonic.common.pojo.User;
 import com.tencent.supersonic.common.pojo.enums.FilterOperatorEnum;
 import com.tencent.supersonic.common.util.DateUtils;
@@ -78,6 +78,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
+import com.tencent.supersonic.headless.chat.utils.UnitCompletionHelper;
+import com.fasterxml.jackson.core.type.TypeReference;
 
 @Slf4j
 @Service
@@ -141,6 +143,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
             chatManageService.updateParseCostTime(parseContext.getResponse());
         }
 
+
         return parseContext.getResponse();
     }
 
@@ -166,7 +169,17 @@ public class ChatQueryServiceImpl implements ChatQueryService {
             }
             saveQueryResult(chatExecuteReq, queryResult);
         }
+        ObjectMapper mapper = new ObjectMapper();
+        List<Map<String, Object>> resultList = queryResult.getQueryColumns().stream()
+                .map(bean -> mapper.convertValue(bean, new TypeReference<Map<String, Object>>() {}))
+                .collect(Collectors.toList());
 
+            List<Map<String, Object>> completedFields = UnitCompletionHelper.completeFieldUnits(resultList);
+            List<QueryColumn> beanList = completedFields.stream()
+                    .map(map -> mapper.convertValue(map, QueryColumn.class))
+                    .collect(Collectors.toList());
+            // 使用补全后的字段
+            queryResult.setQueryColumns(beanList);
         return queryResult;
     }
 
@@ -618,6 +631,10 @@ public class ChatQueryServiceImpl implements ChatQueryService {
                             Integer.parseInt(dictDOOption.get().getValue()));
                     chatParseReq.setChatId(Integer.parseInt(chatId.toString()));
                 }
+                List<SearchResult> searchResults = search(chatParseReq);
+               if(searchResults!=null&&searchResults.size()==1){
+                   chatParseReq.setDataSetId(searchResults.get(0).getDataSetId());
+               }
                 QueryResult queryResult = parseAndExecute(chatParseReq);
                 if (Objects.nonNull(queryResult)) {
                     try {

@@ -56,7 +56,9 @@ public class TimeRangeParser implements SemanticParser {
     }
 
     private void updateQueryContext(ChatQueryContext queryContext, DateConf dateConf) {
+
         for (SemanticQuery query : queryContext.getCandidateQueries()) {
+            log.info("填充时间返回打分开始：query：{}",query);
             SemanticParseInfo parseInfo = query.getParseInfo();
             if (queryContext.containsPartitionDimensions(parseInfo.getDataSetId())) {
                 DataSetSchema dataSetSchema = queryContext.getSemanticSchema().getDataSetSchemaMap()
@@ -65,6 +67,7 @@ public class TimeRangeParser implements SemanticParser {
                 dateConf.setDateField(partitionDimension.getName());
                 parseInfo.setDateInfo(dateConf);
             }
+             log.info("填充时间返回打分结束：currentScore：{},totalScore：{}",parseInfo.getScore(),parseInfo.getScore() + dateConf.getDetectWord().length());
             parseInfo.setScore(parseInfo.getScore() + dateConf.getDetectWord().length());
         }
     }
@@ -195,5 +198,9 @@ public class TimeRangeParser implements SemanticParser {
         info.setEndDate(DATE_FORMAT.format(endDate));
         info.setDetectWord(detectWord);
         return info;
+    }
+
+    public static void main(String[] args) {
+       System.out.print("2026年1月~2月".length());
     }
 }

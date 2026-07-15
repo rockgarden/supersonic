@@ -74,6 +74,7 @@ public class NL2SQLParser implements ChatQueryParser {
 
     @Override
     public void parse(ParseContext parseContext) {
+        List<SemanticParseInfo> allParses = Lists.newArrayList();
         // first go with rule-based parsers unless the user has already selected one parse.
         if (Objects.isNull(parseContext.getRequest().getSelectedParse())) {
             QueryNLReq queryNLReq = QueryReqConverter.buildQueryNLReq(parseContext);
@@ -116,6 +117,7 @@ public class NL2SQLParser implements ChatQueryParser {
             candidateParses.sort(Comparator.comparingDouble(SemanticParseInfo::getScore).reversed());
             parseContext.getResponse().setSelectedParses(
                     candidateParses.subList(0, Math.min(parserShowCount, candidateParses.size())));
+            allParses.addAll(candidateParses);
             if (parseContext.getResponse().getSelectedParses().isEmpty()) {
                 parseContext.getResponse().setState(ParseResp.ParseState.FAILED);
                 parseContext.getResponse().setErrorMsg(errMsg.toString());
@@ -148,6 +150,8 @@ public class NL2SQLParser implements ChatQueryParser {
                 doParse(queryNLReq, parseContext.getResponse());
             }
         }
+        parseContext.getResponse().setAllParses(allParses);
+
     }
 
     private void doParse(QueryNLReq req, ChatParseResp resp) {
