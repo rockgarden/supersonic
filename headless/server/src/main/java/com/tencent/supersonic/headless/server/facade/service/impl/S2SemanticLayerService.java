@@ -43,6 +43,8 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Service
@@ -340,13 +342,37 @@ public class S2SemanticLayerService implements SemanticLayerService {
 
         QueryStatement queryStatement = new QueryStatement();
         queryStatement.setEnableOptimize(queryUtils.enableOptimize());
-        queryStatement.setLimit(Integer.parseInt(
-                translatorConfig.getParameterValue(TranslatorConfig.TRANSLATOR_RESULT_LIMIT)));
+        if(!queryReq.getIsLimit()) {
+            queryStatement.setLimit(100000);
+            if(StringUtils.isNotEmpty(queryReq.getSqlInfo().getQuerySQL())){
+               String newQuerySql = modifyLimit(queryReq.getSqlInfo().getQuerySQL(),queryStatement.getLimit());
+                queryReq.getSqlInfo().setQuerySQL(newQuerySql);
+            }
+        }else{
+            queryStatement.setLimit(Integer.parseInt(
+                    translatorConfig.getParameterValue(TranslatorConfig.TRANSLATOR_RESULT_LIMIT)));
+        }
         queryStatement.setDataSetId(queryReq.getDataSetId());
         queryStatement.setDataSetName(queryReq.getDataSetName());
         queryStatement.setSemanticSchema(semanticSchemaResp);
         queryStatement.setOntology(semanticSchemaManager.buildOntology(semanticSchemaResp));
         return queryStatement;
+    }
+    public  String modifyLimit(String sql, int newLimit) {
+        Pattern LIMIT_PATTERN = Pattern.compile("(?i)\\bLIMIT\\s+(\\d+)(?:\\s*,\\s*(\\d+))?\\b");
+        Matcher m = LIMIT_PATTERN.matcher(sql);
+        if (m.find()) {
+            if (m.group(2) != null) {
+                // 格式：LIMIT offset, count → 保持offset不变，只改count
+                String offset = m.group(1);
+                return sql.replaceFirst("(?i)\\bLIMIT\\s+\\d+\\s*,\\s*\\d+\\b", "LIMIT " + offset + ", " + newLimit);
+            } else {
+                // 格式：LIMIT N → 直接改N
+                return sql.replaceFirst("(?i)\\bLIMIT\\s+\\d+\\b", "LIMIT " + newLimit);
+            }
+        }
+        // 如果没有LIMIT，追加一个
+        return sql + " LIMIT " + newLimit;
     }
 
     private QueryStatement buildSqlQueryStatement(QuerySqlReq querySqlReq, User user) {

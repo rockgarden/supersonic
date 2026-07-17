@@ -7,6 +7,7 @@ import com.tencent.supersonic.chat.api.pojo.response.QueryResult;
 import com.tencent.supersonic.common.pojo.User;
 import com.tencent.supersonic.headless.api.pojo.request.DimensionValueReq;
 import com.tencent.supersonic.headless.api.pojo.response.SearchResult;
+import jakarta.servlet.http.HttpServletResponse;
 
 import java.util.List;
 
@@ -29,5 +30,6 @@ public interface ChatQueryService {
     List<ChatPaseAndExecuteResp> parseAndExecuteEncapsulation(
             List<ChatPaseAndExecuteReq> chatPaseAndExecuteReqList, User user);
 
-
+    QueryResult executeNoLimit(Long queryId);
+    void exportExcel(Long queryId,QueryResult queryResult, HttpServletResponse response);
 }

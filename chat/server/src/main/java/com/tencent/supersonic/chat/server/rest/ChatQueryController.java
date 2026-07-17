@@ -15,10 +15,7 @@ import jakarta.validation.Valid;
 import org.apache.commons.collections.CollectionUtils;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
@@ -100,6 +97,19 @@ public class ChatQueryController {
         }
         return chatQueryService.parseAndExecuteEncapsulation(chatPaseAndExecuteReqs,
                 UserHolder.findUser(request, response));
+
+    }
+    /**
+     * 导出查询结果
+     *
+     * @param queryId 查询ID
+     * @param response HttpServletResponse
+     */
+    @GetMapping("/export/{queryId}")
+    public void exportQueryResult(@PathVariable Long queryId, HttpServletResponse response) {
+        // 1. 根据queryId获取查询结果（实际项目中从数据库或缓存获取）
+        QueryResult queryResult = chatQueryService.executeNoLimit(queryId);
+        chatQueryService.exportExcel(queryId,queryResult,response);
 
     }
 }

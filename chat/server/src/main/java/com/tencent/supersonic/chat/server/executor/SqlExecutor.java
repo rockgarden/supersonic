@@ -83,7 +83,7 @@ public class SqlExecutor implements ChatQueryExecutor {
         QuerySqlReq sqlReq = QuerySqlReq.builder().sql(finalSql).build();
         sqlReq.setSqlInfo(parseInfo.getSqlInfo());
         sqlReq.setDataSetId(parseInfo.getDataSetId());
-
+        sqlReq.setIsLimit(executeContext.getIsLimit());
         long startTime = System.currentTimeMillis();
         QueryResult queryResult = new QueryResult();
         queryResult.setQueryId(executeContext.getRequest().getQueryId());

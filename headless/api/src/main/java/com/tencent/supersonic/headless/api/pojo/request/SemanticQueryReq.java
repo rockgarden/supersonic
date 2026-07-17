@@ -33,6 +33,8 @@ public abstract class SemanticQueryReq {
 
     protected SqlInfo sqlInfo = new SqlInfo();
 
+    protected Boolean isLimit=true;
+
     public void addModelId(Long modelId) {
         modelIds.add(modelId);
     }

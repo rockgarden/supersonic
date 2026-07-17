@@ -21,10 +21,7 @@ import com.tencent.supersonic.chat.server.pojo.ParseContext;
 import com.tencent.supersonic.chat.server.processor.execute.DataInterpretProcessor;
 import com.tencent.supersonic.chat.server.processor.execute.ExecuteResultProcessor;
 import com.tencent.supersonic.chat.server.processor.parse.ParseResultProcessor;
-import com.tencent.supersonic.chat.server.service.AgentService;
-import com.tencent.supersonic.chat.server.service.ChatManageService;
-import com.tencent.supersonic.chat.server.service.ChatQueryService;
-import com.tencent.supersonic.chat.server.service.DictService;
+import com.tencent.supersonic.chat.server.service.*;
 import com.tencent.supersonic.chat.server.util.ComponentFactory;
 import com.tencent.supersonic.chat.server.util.QueryReqConverter;
 import com.tencent.supersonic.common.jsqlparser.FieldExpression;
@@ -54,6 +51,7 @@ import com.tencent.supersonic.headless.chat.query.SemanticQuery;
 import com.tencent.supersonic.headless.chat.query.llm.s2sql.LLMSqlQuery;
 import com.tencent.supersonic.headless.server.facade.service.ChatLayerService;
 import com.tencent.supersonic.headless.server.facade.service.SemanticLayerService;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.LongValue;
@@ -96,6 +94,11 @@ public class ChatQueryServiceImpl implements ChatQueryService {
     private AgentService agentService;
     @Autowired
     private DictService dictService;
+
+    @Autowired
+    private ExportService exportService;
+
+
 
     private final List<ChatQueryParser> chatQueryParsers = ComponentFactory.getChatParsers();
     private final List<ChatQueryExecutor> chatQueryExecutors = ComponentFactory.getChatExecutors();
@@ -151,6 +154,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
     public QueryResult execute(ChatExecuteReq chatExecuteReq) {
         QueryResult queryResult = new QueryResult();
         ExecuteContext executeContext = buildExecuteContext(chatExecuteReq);
+        //根据不同的模式，选择不同的执行类
         for (ChatQueryExecutor chatQueryExecutor : chatQueryExecutors) {
             if (chatQueryExecutor.accept(executeContext)) {
                 queryResult = chatQueryExecutor.execute(executeContext);
@@ -673,5 +677,72 @@ public class ChatQueryServiceImpl implements ChatQueryService {
             return;
         }
         chatManageService.saveQueryResult(chatExecuteReq, queryResult);
+    }
+
+
+    @Override
+    public QueryResult executeNoLimit(Long queryId) {
+        ChatQueryDO chatQueryDO = chatManageService.getChatQueryDO(queryId);
+        if(chatQueryDO==null){
+            return null;
+        }
+        ChatExecuteReq chatExecuteReq = new ChatExecuteReq();
+        chatExecuteReq.setChatId(Integer.parseInt(String.valueOf(chatQueryDO.getChatId())));
+        chatExecuteReq.setQueryId(queryId);
+        chatExecuteReq.setQueryText(chatQueryDO.getQueryText());
+        chatExecuteReq.setAgentId(chatQueryDO.getAgentId());
+        chatExecuteReq.setParseId(1);
+        chatExecuteReq.setUser(User.getDefaultUser());
+        QueryResult queryResult = new QueryResult();
+        ExecuteContext executeContext = buildExecuteContext(chatExecuteReq);
+        executeContext.setIsLimit(false);
+        //根据不同的模式，选择不同的执行类
+        for (ChatQueryExecutor chatQueryExecutor : chatQueryExecutors) {
+            if (chatQueryExecutor.accept(executeContext)) {
+                queryResult = chatQueryExecutor.execute(executeContext);
+                if (queryResult != null) {
+                    break;
+                }
+            }
+        }
+
+        executeContext.setResponse(queryResult);
+        if (queryResult != null) {
+            for (ExecuteResultProcessor processor : executeResultProcessors) {
+                if (processor.accept(executeContext)) {
+                    processor.process(executeContext);
+                }
+            }
+           // saveQueryResult(chatExecuteReq, queryResult);
+        }
+        ObjectMapper mapper = new ObjectMapper();
+        List<Map<String, Object>> resultList = queryResult.getQueryColumns().stream()
+                .map(bean -> mapper.convertValue(bean, new TypeReference<Map<String, Object>>() {}))
+                .collect(Collectors.toList());
+
+        List<Map<String, Object>> completedFields = UnitCompletionHelper.completeFieldUnits(resultList);
+        List<QueryColumn> beanList = completedFields.stream()
+                .map(map -> mapper.convertValue(map, QueryColumn.class))
+                .collect(Collectors.toList());
+        // 使用补全后的字段
+        queryResult.setQueryColumns(beanList);
+
+       return  queryResult;
+
+    }
+
+    @Override
+    public void exportExcel(Long queryId,QueryResult queryResult, HttpServletResponse response){
+        if (queryResult == null) {
+            try {
+                response.setContentType("text/plain;charset=UTF-8");
+                response.getWriter().write("查询结果不存在，queryId: " + queryId);
+            } catch (Exception e) {
+                log.error("写入错误信息失败", e);
+            }
+            return;
+        }
+        // 2. 执行导出
+        exportService.exportQueryResult(queryResult, response);
     }
 }
