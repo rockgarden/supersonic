@@ -1,5 +1,6 @@
 package com.hankcs.hanlp.seg;
 
+import com.alibaba.fastjson.JSONObject;
 import com.hankcs.hanlp.algorithm.Viterbi;
 import com.hankcs.hanlp.collection.AhoCorasick.AhoCorasickDoubleArrayTrie;
 import com.hankcs.hanlp.collection.trie.DoubleArrayTrie;
@@ -13,6 +14,7 @@ import com.hankcs.hanlp.seg.common.Term;
 import com.hankcs.hanlp.seg.common.Vertex;
 import com.hankcs.hanlp.seg.common.WordNet;
 import com.hankcs.hanlp.utility.TextUtility;
+import org.jline.utils.Log;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -252,6 +254,7 @@ public abstract class WordBasedSegment extends Segment {
         }
 
         if (this.config.forceCustomDictionary) {
+           // System.out.println("指标和维度缓存：" + this.customDictionary.trie);
             this.customDictionary.parseText(charArray,
                     new AhoCorasickDoubleArrayTrie.IHit<CoreDictionary.Attribute>() {
                         public void hit(int begin, int end, CoreDictionary.Attribute value) {
@@ -278,9 +281,10 @@ public abstract class WordBasedSegment extends Segment {
                     i += ((Vertex) vertexes[i].getLast()).realWord.length();
                 }
             }
-
+            System.out.println("分词结果："+ JSONObject.toJSONString(wordNetStorage));
             return;
         }
+
     }
 
     protected List<Term> decorateResultForIndexMode(List<Vertex> vertexList, WordNet wordNetAll) {
