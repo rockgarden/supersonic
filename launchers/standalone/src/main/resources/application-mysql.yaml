@@ -7,7 +7,7 @@ spring:
   sql:
     init:
       continue-on-error: true
-      mode: always
+      mode: never
       username: ea_up
       password: Eaup@Ea$tc0m
       schema-locations: classpath:db/schema-mysql.sql,classpath:db/schema-mysql-demo.sql
