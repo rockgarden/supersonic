@@ -109,7 +109,7 @@ const LoginPage: React.FC = () => {
                   <Input
                     size="large"
                     type="password"
-                    placeholder="密码: 123456"
+                    placeholder=""
                     onPressEnter={handleLogin}
                     prefix={<LockOutlined />}
                   />
@@ -120,9 +120,9 @@ const LoginPage: React.FC = () => {
                 </Button>
 
                 <div className={styles.tool}>
-                  <Button className={styles.button} onClick={handleRegisterBtn}>
+                 {/* <Button className={styles.button} onClick={handleRegisterBtn}>
                     注册
-                  </Button>
+                  </Button>*/}
                   {/* <Button className={styles.button} type="link" onClick={handleForgetPwdBtn}>
               忘记密码
             </Button> */}
