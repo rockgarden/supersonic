@@ -39,8 +39,10 @@ public class LLMRequestService {
         int fieldCntThreshold =
                 Integer.valueOf(parserConfig.getParameterValue(PARSER_FIELDS_COUNT_THRESHOLD));
         if (queryCtx.getMapInfo().getMatchedElements(dataSetId).size() <= fieldCntThreshold) {
-            llmSchema.setMetrics(queryCtx.getSemanticSchema().getMetrics());
-            llmSchema.setDimensions(queryCtx.getSemanticSchema().getDimensions());
+           /* llmSchema.setMetrics(queryCtx.getSemanticSchema().getMetrics());
+            llmSchema.setDimensions(queryCtx.getSemanticSchema().getDimensions());*/
+            llmSchema.setMetrics(queryCtx.getSemanticSchema().getMetrics(dataSetId));
+            llmSchema.setDimensions(queryCtx.getSemanticSchema().getDimensions(dataSetId));
         } else {
             llmSchema.setMetrics(getMappedMetrics(queryCtx, dataSetId));
             llmSchema.setDimensions(getMappedDimensions(queryCtx, dataSetId));
@@ -176,4 +178,5 @@ public class LLMRequestService {
         DataSetSchema dataSetSchema = dataSetSchemaMap.get(dataSetId);
         return new Pair(dataSetSchema.getDatabaseType(), dataSetSchema.getDatabaseVersion());
     }
+
 }
