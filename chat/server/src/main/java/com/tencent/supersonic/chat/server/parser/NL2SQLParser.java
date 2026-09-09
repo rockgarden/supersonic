@@ -127,10 +127,10 @@ public class NL2SQLParser implements ChatQueryParser {
         // next go with llm-based parsers unless LLM is disabled or use feedback is needed.
         if (parseContext.needLLMParse() && !parseContext.needFeedback()) {
             // either the user or the system selects one parse from the candidate parses.
-            if (Objects.isNull(parseContext.getRequest().getSelectedParse())
+            /*if (Objects.isNull(parseContext.getRequest().getSelectedParse())
                     && parseContext.getResponse().getSelectedParses().isEmpty()) {
                 return;
-            }
+            }*/
 
             QueryNLReq queryNLReq = QueryReqConverter.buildQueryNLReq(parseContext);
             queryNLReq.setText2SQLType(Text2SQLType.LLM_OR_RULE);
