@@ -30,9 +30,10 @@ public class AliasGenerateHelper {
             + "generate a few aliases in the same language as its `fieldName`." + "\n#Rules:"
             + "1. Please do not generate aliases like xxx1, xxx2, xxx3."
             + "2. Please do not generate aliases that are the same as the original names of metrics/dimensions."
-            + "3. Please pay attention to the quality of the generated aliases and "
+            + "3. Please do not generate aliases in English."
+            + "4. Please pay attention to the quality of the generated aliases and "
             + "avoid creating aliases that look like test data."
-            + "4. Please output as a json string array."
+            + "5. Please output as a json string array."
             + "\n#Metadata: {'table':'{{table}}', 'name':'{{name}}', 'type':'{{type}}', "
             + "'field':'field', 'description':'{{desc}}'}" + "\n#Output:";
 
