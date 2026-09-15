@@ -111,6 +111,70 @@ public abstract class RuleSemanticQuery extends BaseSemanticQuery {
         parseInfo.setScore(parseInfo.getScore() + totalScore);
     }
 
+    private void fillScoreNew(SemanticParseInfo parseInfo) {
+        log.info("填充打分维度和指标开始：{}", parseInfo.getElementMatches());
+
+        double nonLlmScore = 0;
+        double llmScore = 0;
+
+        // 分别按 isLlmMatched 分组，每组独立执行 bestScore + 动态权重打分
+        Map<SchemaElementType, SchemaElementMatch> nonLlmMaxMatch = new HashMap<>();
+        Map<SchemaElementType, SchemaElementMatch> llmMaxMatch = new HashMap<>();
+
+        for (SchemaElementMatch match : parseInfo.getElementMatches()) {
+            SchemaElementType type = match.getElement().getType();
+            Map<SchemaElementType, SchemaElementMatch> targetMap =
+                    match.isLlmMatched() ? llmMaxMatch : nonLlmMaxMatch;
+            if (!targetMap.containsKey(type)
+                    || match.getSimilarity() > targetMap.get(type).getSimilarity()) {
+                targetMap.put(type, match);
+            }
+        }
+
+        // 计算非 LLM 组得分：detectWord.length() × similarity
+        double nonLlmBest = 0, nonLlmTotal = 0;
+        int nonLlmCount = nonLlmMaxMatch.size();
+        for (SchemaElementMatch match : nonLlmMaxMatch.values()) {
+            double score = match.getDetectWord().length() * match.getSimilarity();
+            nonLlmTotal += score;
+            nonLlmBest = Math.max(nonLlmBest, score);
+            log.info("非LLM命中 {}: detectWord={}, similarity={}, score={}",
+                    match.getElement().getType(), match.getDetectWord(), match.getSimilarity(), score);
+        }
+        if (nonLlmCount > 0) {
+            double additional = nonLlmTotal - nonLlmBest;
+            double ratio = nonLlmCount > 1 ? additional / nonLlmBest / (nonLlmCount - 1) : 0;
+            double weight = Math.min(0.6, 0.1 + ratio * 0.5);
+            nonLlmScore = nonLlmBest + additional * weight;
+        }
+
+        // 计算 LLM 组得分：word.length() × similarity × 1.1
+        double llmBest = 0, llmTotal = 0;
+        int llmCount = llmMaxMatch.size();
+        for (SchemaElementMatch match : llmMaxMatch.values()) {
+            double adjustedSimilarity = Math.min(match.getSimilarity() * 1.1, 1.0);
+            double score = match.getWord().length() * adjustedSimilarity;
+            llmTotal += score;
+            llmBest = Math.max(llmBest, score);
+            log.info("LLM命中 {}: word={}, similarity={}, adjustedSimilarity={}, score={}",
+                    match.getElement().getType(), match.getWord(),
+                    match.getSimilarity(), adjustedSimilarity, score);
+        }
+        if (llmCount > 0) {
+            double additional = llmTotal - llmBest;
+            double ratio = llmCount > 1 ? additional / llmBest / (llmCount - 1) : 0;
+            double weight = Math.min(0.6, 0.1 + ratio * 0.5);
+            llmScore = llmBest + additional * weight;
+        }
+
+        double finalScore = nonLlmScore + llmScore;
+        log.info("填充打分结束：nonLlmScore={}, llmScore={}, finalScore={}, finalScoreWithCurrent={}",
+                nonLlmScore, llmScore, finalScore, parseInfo.getScore() + finalScore);
+        parseInfo.setScore(parseInfo.getScore() + finalScore);
+    }
+
+
+
     private void fillSchemaElement(SemanticParseInfo parseInfo, SemanticSchema semanticSchema) {
 
         Map<Long, List<SchemaElementMatch>> dim2Values = new HashMap<>();
