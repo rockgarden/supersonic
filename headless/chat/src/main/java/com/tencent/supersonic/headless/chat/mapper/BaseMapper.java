@@ -33,7 +33,7 @@ public abstract class BaseMapper implements SchemaMapper {
 
         String simpleName = this.getClass().getSimpleName();
         long startTime = System.currentTimeMillis();
-        log.debug("before {},mapInfo:{}", simpleName,
+        log.info("before {},mapInfo:{}", simpleName,
                 chatQueryContext.getMapInfo().getDataSetElementMatches());
 
         try {
@@ -44,7 +44,7 @@ public abstract class BaseMapper implements SchemaMapper {
         }
 
         long cost = System.currentTimeMillis() - startTime;
-        log.debug("after {},cost:{},mapInfo:{}", simpleName, cost,
+        log.info("after {},cost:{},mapInfo:{}", simpleName, cost,
                 chatQueryContext.getMapInfo().getDataSetElementMatches());
     }
 
