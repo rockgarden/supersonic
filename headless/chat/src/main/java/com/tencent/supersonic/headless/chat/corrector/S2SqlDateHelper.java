@@ -20,11 +20,11 @@ public class S2SqlDateHelper {
 
     public static Pair<String, String> calculateDateRange(String currentDate,
             TimeDefaultConfig timeConfig, String timeFormat) {
-        Integer unit = timeConfig.getUnit();
-        if (timeConfig == null || unit == null || unit < 0) {
+        if (timeConfig == null || timeConfig.getUnit() == null || timeConfig.getUnit() < 0) {
             return Pair.of(null, null);
         }
 
+        Integer unit = timeConfig.getUnit();
         TimeMode timeMode = timeConfig.getTimeMode();
         DatePeriodEnum datePeriod = timeConfig.getPeriod();
         String startDate;

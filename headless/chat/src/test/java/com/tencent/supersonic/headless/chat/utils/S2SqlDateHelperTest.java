@@ -39,6 +39,12 @@ class S2SqlDateHelperTest {
         assert dateRange.getLeft().equals("2024-09-18");
         assert dateRange.getRight().equals("2024-09-21");
 
+        timeDefaultConfig.setPeriod(DatePeriodEnum.WEEK);
+        dateRange =
+                S2SqlDateHelper.calculateDateRange("2024-09-21", timeDefaultConfig, "yyyy-MM-dd");
+        assert dateRange.getLeft().equals("2024-08-31");
+        assert dateRange.getRight().equals("2024-09-21");
+
         timeDefaultConfig.setPeriod(DatePeriodEnum.MONTH);
         dateRange =
                 S2SqlDateHelper.calculateDateRange("2024-09-21", timeDefaultConfig, "yyyy-MM-dd");
@@ -63,6 +69,12 @@ class S2SqlDateHelperTest {
                 S2SqlDateHelper.calculateDateRange("2024-09-21", timeDefaultConfig, "yyyy-MM-dd");
         assert dateRange.getLeft().equals("2024-09-18");
         assert dateRange.getRight().equals("2024-09-18");
+
+        timeDefaultConfig.setPeriod(DatePeriodEnum.WEEK);
+        dateRange =
+                S2SqlDateHelper.calculateDateRange("2024-09-21", timeDefaultConfig, "yyyy-MM-dd");
+        assert dateRange.getLeft().equals("2024-08-31");
+        assert dateRange.getRight().equals("2024-08-31");
 
         timeDefaultConfig.setPeriod(DatePeriodEnum.MONTH);
         dateRange =

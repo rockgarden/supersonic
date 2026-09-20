@@ -156,7 +156,10 @@ const ViewSearchFormModal: React.FC<ModelCreateFormModalProps> = ({
           const target =
             values?.queryConfig?.[DetailTypeDefaultConfig[ChatConfigType.METRIC]]
               ?.timeDefaultConfig;
-          if (target?.timeMode) {
+          const changedTimeMode =
+            value?.queryConfig?.[DetailTypeDefaultConfig[ChatConfigType.METRIC]]?.timeDefaultConfig
+              ?.timeMode;
+          if (changedTimeMode && target?.timeMode) {
             if (target?.timeMode === TimeModeEnum.CURRENT) {
               if (![DatePeriod.MONTH, DatePeriod.YEAR].includes(target.period)) {
                 values.queryConfig[
@@ -164,11 +167,6 @@ const ViewSearchFormModal: React.FC<ModelCreateFormModalProps> = ({
                 ].timeDefaultConfig.period = DatePeriod.MONTH;
                 form.setFieldsValue({ ...values });
               }
-            } else {
-              values.queryConfig[
-                DetailTypeDefaultConfig[ChatConfigType.METRIC]
-              ].timeDefaultConfig.period = DatePeriod.DAY;
-              form.setFieldsValue({ ...values });
             }
           }
 

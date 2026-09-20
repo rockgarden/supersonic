@@ -1,15 +1,15 @@
 package com.tencent.supersonic.headless.chat.query.rule.detail;
 
 import com.tencent.supersonic.common.pojo.DateConf;
-import com.tencent.supersonic.common.pojo.enums.TimeMode;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.TimeDefaultConfig;
 import com.tencent.supersonic.headless.chat.ChatQueryContext;
+import com.tencent.supersonic.headless.chat.corrector.S2SqlDateHelper;
 import com.tencent.supersonic.headless.chat.query.rule.RuleSemanticQuery;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.tuple.Pair;
 
-import java.time.LocalDate;
 import java.util.Map;
 import java.util.Objects;
 
@@ -40,16 +40,13 @@ public abstract class DetailSemanticQuery extends RuleSemanticQuery {
             DateConf dateInfo = new DateConf();
             dateInfo.setDateField(partitionDimension.getName());
             int unit = timeDefaultConfig.getUnit();
-            String startDate = LocalDate.now().minusDays(unit).toString();
-            String endDate = startDate;
+            Pair<String, String> dateRange =
+                    S2SqlDateHelper.calculateDateRange(timeDefaultConfig, null);
             dateInfo.setDateMode(DateConf.DateMode.BETWEEN);
-            if (TimeMode.RECENT.equals(timeDefaultConfig.getTimeMode())) {
-                endDate = LocalDate.now().toString();
-            }
             dateInfo.setUnit(unit);
             dateInfo.setPeriod(timeDefaultConfig.getPeriod());
-            dateInfo.setStartDate(startDate);
-            dateInfo.setEndDate(endDate);
+            dateInfo.setStartDate(dateRange.getLeft());
+            dateInfo.setEndDate(dateRange.getRight());
             parseInfo.setDateInfo(dateInfo);
         }
     }
