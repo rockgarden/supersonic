@@ -20,7 +20,9 @@ const Settings: DefaultSetting = {
   //   ignoreFlatMenu: true,
   // },
 };
-export const publicPath = '/webapp/';
-export const basePath = '/webapp/';
+export const publicPath = '/hzjt-supersonic/webapp/';
+export const basePath = '/hzjt-supersonic/webapp/';
+//export const publicPath = '/';
+//export const basePath = '/';
 
 export default Settings;

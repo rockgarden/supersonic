@@ -18,8 +18,9 @@ export default defineConfig({
     'process.env': {
       ...process.env,
       API_BASE_URL: '/api/semantic/', // 直接在define中挂载裸露的全局变量还需要配置eslint，ts相关配置才能导致在使用中不会飘红，冗余较高，这里挂在进程环境下
-      CHAT_API_BASE_URL: '/api/chat/',
+      CHAT_API_BASE_URL: 'api/chat/',
       AUTH_API_BASE_URL: '/api/auth/',
+      APP_API_BASE_URL: '/',
       SHOW_TAG: false,
       ...ENV_CONFIG,
     },
