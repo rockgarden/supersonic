@@ -72,8 +72,8 @@ public class NL2SQLParser implements ChatQueryParser {
         return parseContext.enableNL2SQL();
     }
 
-    @Override
-    public void parse(ParseContext parseContext) {
+
+    public void parseOriginal(ParseContext parseContext) {
         List<SemanticParseInfo> allParses = Lists.newArrayList();
         // first go with rule-based parsers unless the user has already selected one parse.
         if (Objects.isNull(parseContext.getRequest().getSelectedParse())) {
@@ -110,6 +110,80 @@ public class NL2SQLParser implements ChatQueryParser {
                 SemanticParseInfo.sort(parseResp.getSelectedParses());
                 candidateParses.add(parseResp.getSelectedParses().get(0));
             }
+            ParserConfig parserConfig = ContextUtils.getBean(ParserConfig.class);
+            int parserShowCount =
+                    Integer.parseInt(parserConfig.getParameterValue(PARSER_SHOW_COUNT));
+            SemanticParseInfo.sort(candidateParses);
+            candidateParses.sort(Comparator.comparingDouble(SemanticParseInfo::getScore).reversed());
+            parseContext.getResponse().setSelectedParses(
+                    candidateParses.subList(0, Math.min(parserShowCount, candidateParses.size())));
+            allParses.addAll(candidateParses);
+            if (parseContext.getResponse().getSelectedParses().isEmpty()) {
+                parseContext.getResponse().setState(ParseResp.ParseState.FAILED);
+                parseContext.getResponse().setErrorMsg(errMsg.toString());
+            }
+        }
+
+        // next go with llm-based parsers unless LLM is disabled or use feedback is needed.
+        if (parseContext.needLLMParse() && !parseContext.needFeedback()) {
+            // either the user or the system selects one parse from the candidate parses.
+            /*if (Objects.isNull(parseContext.getRequest().getSelectedParse())
+                    && parseContext.getResponse().getSelectedParses().isEmpty()) {
+                return;
+            }*/
+
+            QueryNLReq queryNLReq = QueryReqConverter.buildQueryNLReq(parseContext);
+            queryNLReq.setText2SQLType(Text2SQLType.LLM_OR_RULE);
+            SemanticParseInfo userSelectParse = parseContext.getRequest().getSelectedParse();
+            queryNLReq.setSelectedParseInfo(Objects.nonNull(userSelectParse) ? userSelectParse
+                    : parseContext.getResponse().getSelectedParses().get(0));
+            parseContext.setResponse(new ChatParseResp(parseContext.getResponse().getQueryId()));
+
+            rewriteMultiTurn(parseContext, queryNLReq);
+            addDynamicExemplars(parseContext, queryNLReq);
+            doParse(queryNLReq, parseContext.getResponse());
+
+            // try again with all semantic fields passed to LLM
+            if (parseContext.getResponse().getState().equals(ParseResp.ParseState.FAILED)) {
+                queryNLReq.setSelectedParseInfo(null);
+                queryNLReq.setMapModeEnum(MapModeEnum.ALL);
+                doParse(queryNLReq, parseContext.getResponse());
+            }
+        }
+        parseContext.getResponse().setAllParses(allParses);
+
+    }
+
+
+    @Override
+    public void parse(ParseContext parseContext) {
+      if(parseContext.isAgentEnabled()) {
+         parseAgent(parseContext);
+      }else{
+          parseOriginal(parseContext);
+      }
+
+    }
+
+
+    public void parseAgent(ParseContext parseContext) {
+        List<SemanticParseInfo> allParses = Lists.newArrayList();
+        if (Objects.isNull(parseContext.getRequest().getSelectedParse())) {
+            QueryNLReq queryNLReq = QueryReqConverter.buildQueryNLReq(parseContext);
+            queryNLReq.setText2SQLType(Text2SQLType.ONLY_RULE);
+            if (parseContext.enableLLM()) {
+                queryNLReq.setText2SQLType(Text2SQLType.NONE);
+            }
+            Set<Long> requestedDatasets = queryNLReq.getDataSetIds();
+            List<SemanticParseInfo> candidateParses = Lists.newArrayList();
+            StringBuilder errMsg = new StringBuilder();
+            queryNLReq.setDataSetIds(requestedDatasets);
+            ChatParseResp parseResp = new ChatParseResp(parseContext.getRequest().getQueryId());
+
+            doParse(queryNLReq, parseResp);
+            // for one dataset select the top 1 parse after sorting
+            SemanticParseInfo.sort(parseResp.getSelectedParses());
+            candidateParses.add(parseResp.getSelectedParses().get(0));
             ParserConfig parserConfig = ContextUtils.getBean(ParserConfig.class);
             int parserShowCount =
                     Integer.parseInt(parserConfig.getParameterValue(PARSER_SHOW_COUNT));

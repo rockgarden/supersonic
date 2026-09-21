@@ -32,6 +32,7 @@ public class QueryNLReq extends SemanticQueryReq implements Serializable {
     private SemanticParseInfo contextParseInfo;
     private SemanticParseInfo selectedParseInfo;
     private boolean descriptionMapped;
+    private boolean isAgentEnabled = false;
 
     @Override
     public String toCustomizedString() {

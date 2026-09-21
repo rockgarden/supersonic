@@ -536,7 +536,7 @@ public class DimensionServiceImpl extends ServiceImpl<DimensionDOMapper, Dimensi
                 ImmutableMap.of(modelResp.getId(), modelResp));
         return DataItem.builder().id(dimensionResp.getId().toString()).name(dimensionResp.getName())
                 .bizName(dimensionResp.getBizName()).modelId(dimensionResp.getModelId().toString())
-                .domainId(dimensionResp.getDomainId().toString()).type(TypeEnums.DIMENSION).build();
+                .domainId(dimensionResp.getDomainId().toString()).type(TypeEnums.DIMENSION).alias(dimensionResp.getAlias()).build();
     }
 
     private DataEvent getDataEvent(List<DimensionDO> dimensionDOS, EventType eventType,

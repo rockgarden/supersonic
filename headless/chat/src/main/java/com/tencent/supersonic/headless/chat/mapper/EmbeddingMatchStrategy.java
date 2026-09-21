@@ -4,6 +4,9 @@ import com.alibaba.fastjson.JSONObject;
 import com.google.common.collect.Lists;
 import com.hankcs.hanlp.seg.common.Term;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
+import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
+import com.tencent.supersonic.headless.api.pojo.SchemaElement;
+import com.tencent.supersonic.headless.api.pojo.SemanticSchema;
 import com.tencent.supersonic.headless.api.pojo.response.S2Term;
 import com.tencent.supersonic.headless.chat.ChatQueryContext;
 import com.tencent.supersonic.headless.chat.knowledge.EmbeddingResult;
@@ -24,6 +27,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -83,8 +87,21 @@ public class EmbeddingMatchStrategy extends BatchMatchStrategy<EmbeddingResult> 
             }
         }
 
-        // 3. Deduplicate results
-        return baseResults.stream().distinct().collect(Collectors.toList());
+        // 3. Deduplicate results   修改成根据id去重，取similarity最高的
+        // 去重并择优：同 id 保留 similarity 更高的
+        return new ArrayList<>(
+                baseResults.stream()
+                        .collect(Collectors.toMap(
+                                EmbeddingResult::getId,           // key = id
+                                Function.identity(),              // value = 自身
+                                (existing, replacement) ->
+                                        existing.isLlmMatched() != replacement.isLlmMatched()
+                                                ? (existing.isLlmMatched() ? existing : replacement)    // 优先保留 LLM 匹配的
+                                                : (existing.getSimilarity() >= replacement.getSimilarity() ? existing : replacement)  // 否则取相似度高的
+                        ))
+                        .values()
+        );
+       // return baseResults.stream().distinct().collect(Collectors.toList());
     }
 
     /**
@@ -126,7 +143,8 @@ public class EmbeddingMatchStrategy extends BatchMatchStrategy<EmbeddingResult> 
     @Override
     public List<EmbeddingResult> detectByBatch(ChatQueryContext chatQueryContext,
             Set<Long> detectDataSetIds, Set<String> detectSegments) {
-        return detectByBatch(chatQueryContext, detectDataSetIds, detectSegments, false);
+        return detectByBatch(chatQueryContext, detectDataSetIds, detectSegments, true);
+        //return detectByBatch(chatQueryContext, detectDataSetIds, detectSegments, false);
     }
 
     /**
@@ -157,13 +175,29 @@ public class EmbeddingMatchStrategy extends BatchMatchStrategy<EmbeddingResult> 
             tasks.add(createTask(chatQueryContext, detectDataSetIds, queryTextsSub, useLlm));
         }
         Set<EmbeddingResult> results = executeTasks(tasks);
+        log.info("dataset:{},results: {}", detectDataSetIds, results.size());
+
+        //不进行向量匹配，把当前数据集的所有结果都放进去
+       /* Set<EmbeddingResult> results = new HashSet<>();
+        SemanticSchema semanticSchema = chatQueryContext.getSemanticSchema();
+        if (semanticSchema != null) {
+            for (Long dataSetId : detectDataSetIds) {
+                DataSetSchema dataSetSchema = semanticSchema.getDataSetSchema(dataSetId);
+                if (dataSetSchema == null) continue;
+                for (SchemaElement metric : dataSetSchema.getMetrics())      results.add(buildEmbeddingResult(metric, "METRIC"));
+                for (SchemaElement dimension : dataSetSchema.getDimensions()) results.add(buildEmbeddingResult(dimension, "DIMENSION"));
+                for (SchemaElement value : dataSetSchema.getDimensionValues()) results.add(buildEmbeddingResult(value, "DIMENSION_VALUE"));
+            }
+        }*/
+      //  log.info("dataset:{},results: {}", detectDataSetIds, results);
+
 
         // Apply LLM filtering if enabled
         if (useLlm) {
             Map<String, Object> variable = new HashMap<>();
             variable.put("userText", chatQueryContext.getRequest().getQueryText());
             variable.put("retrievedInfo", JSONObject.toJSONString(results));
-
+            log.info("LLM filter input: {}", variable);
             Prompt prompt = PromptTemplate.from(LLM_FILTER_PROMPT).apply(variable);
             ChatModelConfig chatModelConfig = null;
             if (chatQueryContext.getRequest().getChatAppConfig() != null && chatQueryContext
@@ -173,6 +207,7 @@ public class EmbeddingMatchStrategy extends BatchMatchStrategy<EmbeddingResult> 
             }
             ChatLanguageModel chatLanguageModel = ModelProvider.getChatModel(chatModelConfig);
             String response = chatLanguageModel.generate(prompt.toUserMessage().singleText());
+            log.info("LLM filter response: {}", response);
 
             if (StringUtils.isBlank(response)) {
                 results.clear();
@@ -270,5 +305,18 @@ public class EmbeddingMatchStrategy extends BatchMatchStrategy<EmbeddingResult> 
         embeddingResult.setMetadata(metadata);
 
         return embeddingResult;
+    }
+
+    private EmbeddingResult buildEmbeddingResult(SchemaElement element, String type) {
+        EmbeddingResult result = new EmbeddingResult();
+        result.setId(element.getId().toString());
+        result.setName(element.getName());
+        result.setDetectWord(element.getBizName());
+        result.setSimilarity(1.0);
+        Map<String, String> metadata = new HashMap<>();
+        metadata.put("type", type);
+        metadata.put("dataSetId", String.valueOf(element.getDataSetId()));
+        result.setMetadata(metadata);
+        return result;
     }
 }

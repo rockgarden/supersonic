@@ -147,4 +147,8 @@ public class SemanticSchema implements Serializable {
                 Collectors.toMap(dataSetSchema -> dataSetSchema.getDataSet().getDataSetId(),
                         dataSetSchema -> dataSetSchema));
     }
+
+    public void removeDataSetSchema(Long dataSetId) {
+        dataSetSchemaList.removeIf(s -> dataSetId.equals(s.getDataSet().getDataSetId()));
+    }
 }

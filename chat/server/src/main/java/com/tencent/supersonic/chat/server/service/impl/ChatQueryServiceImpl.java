@@ -66,6 +66,7 @@ import org.apache.commons.beanutils.BeanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
@@ -98,7 +99,8 @@ public class ChatQueryServiceImpl implements ChatQueryService {
     @Autowired
     private ExportService exportService;
 
-
+    @Value("${self-config.is-agent}")
+    private boolean isAgentEnabled;
 
     private final List<ChatQueryParser> chatQueryParsers = ComponentFactory.getChatParsers();
     private final List<ChatQueryExecutor> chatQueryExecutors = ComponentFactory.getChatExecutors();
@@ -127,6 +129,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
         }
 
         ParseContext parseContext = buildParseContext(chatParseReq, new ChatParseResp(queryId));
+        parseContext.setAgentEnabled(isAgentEnabled);
         for (ChatQueryParser parser : chatQueryParsers) {
             if (parser.accept(parseContext)) {
                 parser.parse(parseContext);
@@ -636,7 +639,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
                     chatParseReq.setChatId(Integer.parseInt(chatId.toString()));
                 }
                 List<SearchResult> searchResults = search(chatParseReq);
-               if(searchResults!=null&&searchResults.size()==1){
+               if(searchResults!=null&&searchResults.size()==1&&searchResults.get(0).isComplete()){
                    chatParseReq.setDataSetId(searchResults.get(0).getDataSetId());
                }
                 QueryResult queryResult = parseAndExecute(chatParseReq);

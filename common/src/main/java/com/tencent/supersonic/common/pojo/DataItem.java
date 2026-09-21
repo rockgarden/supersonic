@@ -4,6 +4,8 @@ import com.tencent.supersonic.common.pojo.enums.TypeEnums;
 import lombok.Builder;
 import lombok.Data;
 
+import java.util.List;
+
 @Data
 @Builder
 public class DataItem {
@@ -23,6 +25,8 @@ public class DataItem {
     private String domainId;
 
     private String defaultAgg;
+
+    private String alias;
 
     public String getNewName() {
         return newName == null ? name : newName;

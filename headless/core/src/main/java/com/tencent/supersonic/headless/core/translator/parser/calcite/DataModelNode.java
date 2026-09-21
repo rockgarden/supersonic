@@ -1,5 +1,4 @@
 package com.tencent.supersonic.headless.core.translator.parser.calcite;
-
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.tencent.supersonic.common.calcite.Configuration;
@@ -14,6 +13,7 @@ import com.tencent.supersonic.headless.core.pojo.JoinRelation;
 import com.tencent.supersonic.headless.core.pojo.Ontology;
 import com.tencent.supersonic.headless.core.pojo.OntologyQuery;
 import com.tencent.supersonic.headless.core.translator.parser.Constants;
+import com.tencent.supersonic.headless.core.utils.MultiTableFieldExtractor;
 import com.tencent.supersonic.headless.core.utils.SqlVariableParseUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.calcite.sql.SqlDataTypeSpec;
@@ -26,6 +26,11 @@ import org.springframework.util.CollectionUtils;
 
 import java.util.*;
 import java.util.stream.Collectors;
+import com.alibaba.druid.sql.SQLUtils;
+import com.alibaba.druid.sql.ast.SQLStatement;
+import com.alibaba.druid.sql.dialect.mysql.visitor.MySqlSchemaStatVisitor;
+import com.alibaba.druid.stat.TableStat;
+import com.alibaba.druid.stat.TableStat.Column;
 
 @Slf4j
 public class DataModelNode extends SemanticNode {
@@ -60,6 +65,7 @@ public class DataModelNode extends SemanticNode {
         if (sqlTable.isEmpty()) {
             throw new Exception("DataModelNode build error [tableSqlNode not found]");
         }
+
         SqlNode source = getTable(sqlTable, scope,
                 EngineType.fromString(dataModel.getModelDetail().getDbType()));
         addSchema(scope, dataModel, sqlTable);
@@ -68,7 +74,8 @@ public class DataModelNode extends SemanticNode {
 
     private static void addSchema(SqlValidatorScope scope, ModelResp datasource, String table)
             throws Exception {
-        Map<String, Set<String>> sqlTable = SqlSelectHelper.getFieldsWithSubQuery(table);
+       // Map<String, Set<String>> sqlTable = SqlSelectHelper.getFieldsWithSubQuery(table);
+        Map<String, Set<String>> sqlTable = MultiTableFieldExtractor.getFieldsWithSubQuery(table);
         for (Map.Entry<String, Set<String>> entry : sqlTable.entrySet()) {
             String tb = entry.getKey();
             String db = "";
@@ -421,5 +428,4 @@ public class DataModelNode extends SemanticNode {
         }
         return Lists.newArrayList();
     }
-
 }

@@ -98,7 +98,7 @@ public class S2ChatLayerService implements ChatLayerService {
         Map<Long, List<Long>> modelIdToDataSetIds = dataSetService.getModelIdToDataSetIds();
         queryCtx.setSemanticSchema(semanticSchema);
         queryCtx.setModelIdToDataSetIds(modelIdToDataSetIds);
-
+        queryCtx.setAgentEnabled(queryNLReq.isAgentEnabled());
         return queryCtx;
     }
 

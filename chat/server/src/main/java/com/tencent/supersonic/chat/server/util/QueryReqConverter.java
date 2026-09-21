@@ -21,6 +21,7 @@ public class QueryReqConverter {
         queryNLReq.setDataSetIds(getDataSetIds(parseContext));
         queryNLReq.setChatAppConfig(parseContext.getAgent().getChatAppConfig());
         queryNLReq.setSelectedParseInfo(parseContext.getRequest().getSelectedParse());
+        queryNLReq.setAgentEnabled(parseContext.isAgentEnabled());
         return queryNLReq;
     }
 

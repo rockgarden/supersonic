@@ -16,7 +16,7 @@ import java.util.Map;
 public class ModelProvider {
 
     public static final ChatModelConfig DEMO_CHAT_MODEL = ChatModelConfig.builder()
-            .provider("OPEN_AI").baseUrl("http://211.90.243.162:8300/v1").apiKey("123")
+            .provider("OPEN_AI").baseUrl("http://211.90.243.162:8301/v1").apiKey("hzjtj2026Eastc0m")
             .modelName("Qwen3.5-35B-A3B").temperature(0.0).timeOut(60L).build();
 
     private static final Map<String, ModelFactory> factories = new HashMap<>();

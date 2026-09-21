@@ -736,7 +736,7 @@ public class MetricServiceImpl extends ServiceImpl<MetricDOMapper, MetricDO>
         return DataItem.builder().id(metricResp.getId().toString()).name(metricResp.getName())
                 .bizName(metricResp.getBizName()).modelId(metricResp.getModelId().toString())
                 .domainId(metricResp.getDomainId().toString()).type(TypeEnums.METRIC)
-                .defaultAgg(metricResp.getDefaultAgg()).build();
+                .defaultAgg(metricResp.getDefaultAgg()).alias(metricResp.getAlias()).build();
     }
 
     @Override

@@ -21,7 +21,7 @@ public class TextSegmentConvert {
         return dataItems.stream().map(item -> {
             // suffix with underscore to avoid embedding issue
             DataItem newItem = DataItem.builder().domainId(item.getDomainId())
-                    .bizName(item.getBizName()).type(item.getType()).newName(item.getNewName())
+                    .bizName(item.getBizName()).type(item.getType()).newName(item.getNewName()).alias(item.getAlias())
                     .defaultAgg(item.getDefaultAgg()).name(item.getName())
                     .id(item.getId() + Constants.UNDERLINE)
                     .modelId(item.getModelId() + Constants.UNDERLINE)
