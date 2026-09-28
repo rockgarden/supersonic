@@ -55,6 +55,8 @@ public class SqlBuilder {
 
         Set<ModelResp> dataModels = ontologyQuery.getModels();
         if (dataModels == null || dataModels.isEmpty()) {
+            log.info("OntologyQuery modelMap is empty, ontologyQuery fields: {}, metricMap keys: {}, dimensionMap keys: {}",
+                    ontologyQuery.getFields(), ontologyQuery.getMetricMap().keySet(), ontologyQuery.getDimensionMap().keySet());
             throw new Exception("data model not found");
         }
 

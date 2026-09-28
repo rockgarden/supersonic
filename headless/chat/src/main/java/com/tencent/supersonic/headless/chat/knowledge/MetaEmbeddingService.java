@@ -14,11 +14,7 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
+import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -85,4 +81,44 @@ public class MetaEmbeddingService {
         result.setRetrieval(updatedRetrievals);
         return result;
     }
+
+
+
+    /** ====== 新增：搜索匹配用户查询的维度值 ====== */
+    public List<Retrieval> searchDimensionValues(String queryText, int topK) {
+        if (org.apache.commons.lang3.StringUtils.isBlank(queryText)) {
+            return new ArrayList<>();
+        }
+        try {
+            RetrieveQuery retrieveQuery = RetrieveQuery.builder()
+                    .queryTextsList(Collections.singletonList(queryText))
+                    .build();
+            // 只匹配 type=VALUE 的条目
+            Map<String, Object> filterCondition = new HashMap<>();
+            filterCondition.put("type", "VALUE");
+            retrieveQuery.setFilterCondition(filterCondition);
+
+            String collectionName = embeddingConfig.getMetaCollectionName();
+            List<RetrieveQueryResult> results =
+                    embeddingService.retrieveQuery(collectionName, retrieveQuery, topK);
+
+            if (CollectionUtils.isEmpty(results)) {
+                return new ArrayList<>();
+            }
+
+            return results.stream()
+                    .filter(Objects::nonNull)
+                    .flatMap(r -> r.getRetrieval().stream())
+                    .filter(retrieval -> {
+                        Map<String, Object> meta = retrieval.getMetadata();
+                        return meta != null && "VALUE".equals(meta.get("type"));
+                    })
+                    .collect(Collectors.toList());
+        } catch (Exception e) {
+            log.error("Failed to search dimension values for query: {}", queryText, e);
+            return new ArrayList<>();
+        }
+    }
+
+
 }

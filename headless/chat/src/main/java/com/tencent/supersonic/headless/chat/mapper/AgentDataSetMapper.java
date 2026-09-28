@@ -3,6 +3,7 @@ package com.tencent.supersonic.headless.chat.mapper;
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
+import com.tencent.supersonic.common.util.ContextUtils;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementMatch;
@@ -10,10 +11,12 @@ import com.tencent.supersonic.headless.api.pojo.SchemaElementType;
 import com.tencent.supersonic.headless.api.pojo.SchemaMapInfo;
 import com.tencent.supersonic.headless.api.pojo.SemanticSchema;
 import com.tencent.supersonic.headless.chat.ChatQueryContext;
+import com.tencent.supersonic.headless.chat.knowledge.MetaEmbeddingService;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.model.input.Prompt;
 import dev.langchain4j.model.input.PromptTemplate;
 import dev.langchain4j.provider.ModelProvider;
+import dev.langchain4j.store.embedding.Retrieval;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -36,10 +39,11 @@ public class AgentDataSetMapper extends BaseMapper {
             + "\n#Rules:"
             + "1. Analyze the user query carefully and understand what data they need."
             + "2. Select datasets whose description, name or content matches the user query."
-            + "3. If multiple datasets could match, select the top 3 most relevant ones."
+            + "3. If multiple datasets could match, select the top 4 most relevant ones."
             + "4. Output as a JSON array of objects with fields: dataSetId, dataSetName, score (0~100), reason."
             + "5. Score should reflect how well the dataset matches the query (100 = perfect match)."
             + "6. Return JSON content directly without markdown formatting."
+            + "7. You must always select at least one dataset, never return an empty array."
             + "\n#Available Datasets:\n{{datasets}}"
             + "\n#User Query: {{query}}"
             + "\n#Output:";
@@ -128,6 +132,8 @@ public class AgentDataSetMapper extends BaseMapper {
         // Step 4: Keep only the best dataset, remove others from mapInfo and semanticSchema
         if (candidates.size() > 1) {
             Long bestDataSetId = refineBestDataset(candidates, queryText, semanticSchema);
+           // log.warn("LLM semanticSchema: {}",JSONObject.toJSONString(semanticSchema));
+
             if (bestDataSetId == null) {
                 bestDataSetId = candidates.get(0).getDataSetId();
                 log.warn("LLM refine failed, fallback to top1: {}", bestDataSetId);
@@ -339,6 +345,22 @@ public class AgentDataSetMapper extends BaseMapper {
     private Long refineBestDataset(List<DataSetCandidate> candidates, String queryText,
                                    SemanticSchema semanticSchema) {
         try {
+            // 第一步：从向量库搜索匹配的维度值
+            Map<Long, Integer> dataSetDimValueHits = findMatchingDimensionValues(
+                    queryText, candidates, semanticSchema);
+
+            if (!dataSetDimValueHits.isEmpty()) {
+                log.info("Dimension value hits by dataSet: {}", dataSetDimValueHits);
+                // 如果某数据集命中的维度值明显多于其他，直接胜出
+                Long bestByDimValue = getBestByDimensionValue(dataSetDimValueHits);
+                if (bestByDimValue != null) {
+                    log.info("Selected dataset {} by dimension value vector match", bestByDimValue);
+                    return bestByDimValue;
+                }
+            }
+
+
+
             StringBuilder candidateInfo = buildRefineInfo(candidates, semanticSchema);
 
             Map<String, Object> variable = new HashMap<>();
@@ -366,15 +388,21 @@ public class AgentDataSetMapper extends BaseMapper {
                 candidateInfo.append("\nDataSet ").append(candidate.getDataSetId())
                         .append(" (").append(candidate.getDataSetName()).append("):");
                 candidateInfo.append("\n  Metrics: ").append(dsSchema.getMetrics().stream()
-                        .map(m -> m.getId() + ":" + m.getName()
+                        .map(m -> m.getId() + ":" + m.getName()+" ("
+                                +m.getBizName()+")"+"("+m.getAlias()+")"
                                 + (StringUtils.isNotBlank(m.getDescription())
                                 ? "(" + m.getDescription() + ")" : ""))
                         .collect(Collectors.joining(", ")));
                 candidateInfo.append("\n  Dimensions: ").append(dsSchema.getDimensions().stream()
-                        .map(d -> d.getId() + ":" + d.getName()
+                        .map(d -> d.getId() + ":" + d.getName()+" ("
+                                +d.getBizName()+")"+"("+d.getAlias()+")"
                                 + (StringUtils.isNotBlank(d.getDescription())
                                 ? "(" + d.getDescription() + ")" : ""))
                         .collect(Collectors.joining(", ")));
+               /* candidateInfo.append("\n  dimensionValues: ").append(dsSchema.getDimensionValues().stream()
+                        .map(d -> d.getId() + ":" + d.getName()
+                                + (d.getSchemaValueMaps()!=null?"("+d.getSchemaValueMaps().toString()+")":""))
+                        .collect(Collectors.joining(", ")));*/
             }
         }
         return candidateInfo;
@@ -432,5 +460,68 @@ public class AgentDataSetMapper extends BaseMapper {
                     + ", score=" + score
                     + ", reason='" + reason + '\'' + '}';
         }
+    }
+
+
+    /** ====== 新增：查向量库获取匹配的维度值，按数据集计数 ====== */
+    private Map<Long, Integer> findMatchingDimensionValues(String queryText,
+                                                           List<DataSetCandidate> candidates, SemanticSchema semanticSchema) {
+        Map<Long, Integer> hits = new HashMap<>();
+        try {
+            MetaEmbeddingService metaEmbeddingService = ContextUtils.getBean(MetaEmbeddingService.class);
+            if (metaEmbeddingService == null) {
+                return hits;
+            }
+
+            List<Retrieval> matchedValues = metaEmbeddingService.searchDimensionValues(queryText, 5);
+            if (CollectionUtils.isEmpty(matchedValues)) {
+                return hits;
+            }
+
+            for (Retrieval retrieval : matchedValues) {
+                Map<String, Object> meta = retrieval.getMetadata();
+                if (meta == null) continue;
+
+                String modelIdStr = meta.getOrDefault("modelId", "").toString()
+                        .replace("_", "");
+                if (StringUtils.isBlank(modelIdStr)) continue;
+
+                Long modelId = Long.parseLong(modelIdStr);
+
+                for (DataSetCandidate candidate : candidates) {
+                    DataSetSchema dsSchema = semanticSchema.getDataSetSchema(candidate.getDataSetId());
+                    if (dsSchema == null) continue;
+
+                    boolean belongsToDataSet = dsSchema.getDimensions().stream()
+                            .anyMatch(d -> Objects.equals(d.getModel(), modelId));
+                    if (belongsToDataSet) {
+                        hits.merge(candidate.getDataSetId(), 1, Integer::sum);
+                        break;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.error("Error searching dimension values from vector DB", e);
+        }
+        return hits;
+    }
+
+    /** ====== 新增：唯一领先则直接胜出 ====== */
+    private Long getBestByDimensionValue(Map<Long, Integer> hits) {
+        if (hits.isEmpty()) return null;
+
+        int maxHits = hits.values().stream().mapToInt(Integer::intValue).max().orElse(0);
+        if (maxHits <= 0) return null;
+
+        List<Long> topDataSets = hits.entrySet().stream()
+                .filter(e -> e.getValue() == maxHits)
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toList());
+
+        // 只有唯一领先时才直接返回
+        if (topDataSets.size() == 1) {
+            return topDataSets.get(0);
+        }
+        return null; // 平局或无优势，回退 LLM
     }
 }

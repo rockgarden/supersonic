@@ -30,7 +30,7 @@ public class PromptHelper {
     @Autowired
     private ExemplarService exemplarService;
 
-    public List<List<Text2SQLExemplar>> getFewShotExemplars(LLMReq llmReq) {
+    /*public List<List<Text2SQLExemplar>> getFewShotExemplars(LLMReq llmReq) {
         int exemplarRecallNumber =
                 Integer.parseInt(parserConfig.getParameterValue(PARSER_EXEMPLAR_RECALL_NUMBER));
         int fewShotNumber =
@@ -44,6 +44,77 @@ public class PromptHelper {
         int recallSize = exemplarRecallNumber - llmReq.getDynamicExemplars().size();
         if (recallSize > 0) {
             exemplars.addAll(exemplarService.recallExemplars(llmReq.getQueryText(), recallSize));
+        }
+
+        List<List<Text2SQLExemplar>> results = new ArrayList<>();
+        // use random collection of exemplars for each self-consistency inference
+        for (int i = 0; i < selfConsistencyNumber; i++) {
+            List<Text2SQLExemplar> shuffledList = new ArrayList<>(exemplars);
+            List<Text2SQLExemplar> same = shuffledList.stream() // 相似度极高的话，先找出来
+                    .filter(e -> e.getSimilarity() > 0.989).collect(Collectors.toList());
+            List<Text2SQLExemplar> noSame = shuffledList.stream()
+                    .filter(e -> e.getSimilarity() <= 0.989).collect(Collectors.toList());
+            if ((noSame.size() - same.size()) > fewShotNumber) {// 去除部分最低分
+                noSame.sort(Comparator.comparingDouble(Text2SQLExemplar::getSimilarity));
+                noSame = noSame.subList((noSame.size() - fewShotNumber) / 2, noSame.size());
+            }
+            Text2SQLExemplar mostSimilar = noSame.get(noSame.size() - 1);
+            Collections.shuffle(noSame);
+            List<Text2SQLExemplar> ts;
+            if (same.size() > 0) {// 一样的话，必须作为提示语
+                ts = new ArrayList<>();
+                int needSize = Math.min(noSame.size() + same.size(), fewShotNumber);
+                if (needSize > same.size()) {
+                    ts.addAll(noSame.subList(0, needSize - same.size()));
+                }
+                ts.addAll(same);
+            } else { // 至少要一个最像的
+                ts = noSame.subList(0, Math.min(noSame.size(), fewShotNumber));
+                if (!ts.contains(mostSimilar)) {
+                    ts.remove(ts.size() - 1);
+                    ts.add(mostSimilar);
+                }
+            }
+            results.add(ts);
+        }
+        return results;
+    }
+*/
+
+
+    public List<List<Text2SQLExemplar>> getFewShotExemplars(LLMReq llmReq) {
+        int exemplarRecallNumber =
+                Integer.parseInt(parserConfig.getParameterValue(PARSER_EXEMPLAR_RECALL_NUMBER));
+        int fewShotNumber =
+                Integer.parseInt(parserConfig.getParameterValue(PARSER_FEW_SHOT_NUMBER));
+        int selfConsistencyNumber =
+                Integer.parseInt(parserConfig.getParameterValue(PARSER_SELF_CONSISTENCY_NUMBER));
+
+        List<Text2SQLExemplar> exemplars = Lists.newArrayList();
+        exemplars.addAll(llmReq.getDynamicExemplars());
+
+        int recallSize = exemplarRecallNumber - llmReq.getDynamicExemplars().size();
+        if (recallSize > 0) {
+            List<Text2SQLExemplar> recalled = exemplarService.recallExemplars(llmReq.getQueryText(), recallSize);
+            // 过滤掉相似度过低的示例（阈值 0.7，可调整）
+            recalled.removeIf(e -> e.getSimilarity() < 0.7);
+            // 优先使用同数据集的示例
+            String targetDataset = llmReq.getSchema() != null ? llmReq.getSchema().getDataSetName() : null;
+            if (StringUtils.isNotBlank(targetDataset)) {
+                List<Text2SQLExemplar> sameDataset = recalled.stream()
+                        .filter(e -> e.getDbSchema() != null && e.getDbSchema().contains(targetDataset))
+                        .collect(Collectors.toList());
+                if (sameDataset.size() >= recallSize) {
+                    exemplars.addAll(sameDataset.subList(0, recallSize));
+                } else {
+                    exemplars.addAll(sameDataset);
+                    recalled.removeAll(sameDataset);
+                    int remain = Math.min(recallSize - sameDataset.size(), recalled.size());
+                    exemplars.addAll(recalled.subList(0, remain));
+                }
+            } else {
+                exemplars.addAll(recalled);
+            }
         }
 
         List<List<Text2SQLExemplar>> results = new ArrayList<>();

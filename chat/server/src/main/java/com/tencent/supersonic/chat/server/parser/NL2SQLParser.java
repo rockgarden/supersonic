@@ -183,7 +183,10 @@ public class NL2SQLParser implements ChatQueryParser {
             doParse(queryNLReq, parseResp);
             // for one dataset select the top 1 parse after sorting
             SemanticParseInfo.sort(parseResp.getSelectedParses());
-            candidateParses.add(parseResp.getSelectedParses().get(0));
+            if(!parseResp.getSelectedParses().isEmpty()) {
+                candidateParses.add(parseResp.getSelectedParses().get(0));
+            }
+           // candidateParses.add(parseResp.getSelectedParses().get(0));
             ParserConfig parserConfig = ContextUtils.getBean(ParserConfig.class);
             int parserShowCount =
                     Integer.parseInt(parserConfig.getParameterValue(PARSER_SHOW_COUNT));

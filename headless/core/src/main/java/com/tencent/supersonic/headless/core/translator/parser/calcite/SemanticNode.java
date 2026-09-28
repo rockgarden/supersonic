@@ -426,6 +426,21 @@ public abstract class SemanticNode {
         return null;
     }
 
+
+   /* public static SqlNode optimize(SqlValidatorScope scope, S2CalciteSchema schema, SqlNode sqlNode,
+                                   EngineType engineType) {
+        try {
+            // Only validate the SQL - skip RelToSqlConverter roundtrip which produces
+            // unreliable SQL (table prefixes lost, $f34 aliases, column renaming, etc.)
+            SqlValidator sqlValidator = Configuration.getSqlValidator(
+                    scope.getValidator().getCatalogReader().getRootSchema(), engineType);
+            return sqlValidator.validate(sqlNode);
+        } catch (Exception e) {
+            log.error("optimize error {}", e);
+        }
+        return null;
+    }*/
+
     public static SqlBinaryOperator getBinaryOperator(String val) {
         if (val.equals("=")) {
             return SqlStdOperatorTable.EQUALS;

@@ -74,8 +74,9 @@ public class DataModelNode extends SemanticNode {
 
     private static void addSchema(SqlValidatorScope scope, ModelResp datasource, String table)
             throws Exception {
-       // Map<String, Set<String>> sqlTable = SqlSelectHelper.getFieldsWithSubQuery(table);
+        //Map<String, Set<String>> sqlTable = SqlSelectHelper.getFieldsWithSubQuery(table);
         Map<String, Set<String>> sqlTable = MultiTableFieldExtractor.getFieldsWithSubQuery(table);
+        log.info("sqlTable column {} {}", sqlTable, table);
         for (Map.Entry<String, Set<String>> entry : sqlTable.entrySet()) {
             String tb = entry.getKey();
             String db = "";
@@ -83,11 +84,25 @@ public class DataModelNode extends SemanticNode {
                 db = entry.getKey().substring(0, entry.getKey().lastIndexOf("."));
                 tb = entry.getKey().substring(entry.getKey().lastIndexOf(".") + 1);
             }
+            Set<String> fields = entry.getValue();
+            // 处理 SELECT * 标记：用模型定义的 dimensions/measures 补充字段
+            if (fields.contains("*")) {
+                fields.remove("*");
+                for (Dimension d : datasource.getModelDetail().getDimensions()) {
+                    fields.add(d.getName());
+                }
+                for (Identify i : datasource.getIdentifiers()) {
+                    fields.add(i.getName());
+                }
+                for (Measure m : datasource.getMeasures()) {
+                    fields.add(m.getName());
+                }
+            }
             addSchemaTable(scope, datasource, db, tb, entry.getValue());
         }
     }
 
-    private static void addSchemaTable(SqlValidatorScope scope, ModelResp dataModel, String db,
+   /* private static void addSchemaTable(SqlValidatorScope scope, ModelResp dataModel, String db,
             String tb, Set<String> fields) throws Exception {
         Set<String> dateInfo = new HashSet<>();
         Set<String> dimensions = new HashSet<>();
@@ -122,6 +137,69 @@ public class DataModelNode extends SemanticNode {
         }
         SchemaBuilder.addSourceView(scope.getValidator().getCatalogReader().getRootSchema(), db, tb,
                 dateInfo, dimensions, metrics);
+    }*/
+
+
+
+    private static void addSchemaTable(SqlValidatorScope scope, ModelResp dataModel, String db,
+                                       String tb, Set<String> fields) throws Exception {
+        Set<String> dateInfo = new HashSet<>();
+        Set<String> dimensions = new HashSet<>();
+        Set<String> metrics = new HashSet<>();
+        EngineType engineType = EngineType.fromString(dataModel.getModelDetail().getDbType());
+        boolean allFields = fields.contains("*");
+        for (Dimension d : dataModel.getModelDetail().getDimensions()) {
+            if (allFields || belongsToTable(fields, d.getExpr(), scope, engineType, d.getName())) {
+                List<SqlNode> identifiers =
+                        expand(SemanticNode.parse(d.getExpr(), scope, engineType), scope);
+                identifiers.forEach(i -> dimensions.add(i.toString()));
+                dimensions.add(d.getName());
+            }
+        }
+        for (Identify i : dataModel.getIdentifiers()) {
+            dimensions.add(i.getName());
+        }
+        for (Measure m : dataModel.getMeasures()) {
+            if (allFields || belongsToTable(fields, m.getExpr(), scope, engineType, m.getName())) {
+                List<SqlNode> identifiers =
+                        expand(SemanticNode.parse(m.getExpr(), scope, engineType), scope);
+                identifiers.forEach(i -> {
+                    if (!dimensions.contains(i.toString())) {
+                        metrics.add(i.toString());
+                    }
+                });
+                if (!dimensions.contains(m.getName())) {
+                    metrics.add(m.getName());
+                }
+            }
+        }
+        for (String field : fields) {
+            if (!metrics.contains(field) && !dimensions.contains(field)) {
+                dimensions.add(field);
+                log.info("add column {} {}", dataModel.getName(), field);
+            }
+        }
+        SchemaBuilder.addSourceView(scope.getValidator().getCatalogReader().getRootSchema(), db, tb,
+                dateInfo, dimensions, metrics);
+    }
+
+    private static boolean belongsToTable(Set<String> tableFields, String expr,
+                                          SqlValidatorScope scope, EngineType engineType, String name) throws Exception {
+        List<SqlNode> identifiers =
+                expand(SemanticNode.parse(expr, scope, engineType), scope);
+        if (tableFields.contains(name)) {
+            return true;
+        }
+        for (SqlNode id : identifiers) {
+            String idStr = id.toString();
+            String columnName = idStr.contains(".")
+                    ? idStr.substring(idStr.lastIndexOf(".") + 1)
+                    : idStr;
+            if (tableFields.contains(columnName)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static List<SqlNode> getExtendField(Map<String, String> exprList,
