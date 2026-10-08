@@ -1,9 +1,12 @@
 package com.tencent.supersonic.headless.chat.corrector;
 
+import com.tencent.supersonic.common.jsqlparser.SqlSelectHelper;
 import com.tencent.supersonic.common.pojo.ChatApp;
+import com.tencent.supersonic.common.pojo.Constants;
 import com.tencent.supersonic.common.pojo.Text2SQLExemplar;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
 import com.tencent.supersonic.common.util.ChatAppManager;
+import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
 import com.tencent.supersonic.headless.chat.ChatQueryContext;
 import dev.langchain4j.model.chat.ChatLanguageModel;
@@ -20,8 +23,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 @Slf4j
 public class LLMSqlCorrector extends BaseSemanticCorrector {
@@ -65,6 +70,14 @@ public class LLMSqlCorrector extends BaseSemanticCorrector {
             return;
         }
 
+        String originalSql = semanticParseInfo.getSqlInfo().getCorrectedS2SQL();
+        if (StringUtils.isBlank(originalSql)) {
+            originalSql = semanticParseInfo.getSqlInfo().getParsedS2SQL();
+        }
+        if (StringUtils.isBlank(originalSql)) {
+            return;
+        }
+
         Text2SQLExemplar exemplar = (Text2SQLExemplar) semanticParseInfo.getProperties()
                 .get(Text2SQLExemplar.PROPERTY_KEY);
 
@@ -72,23 +85,147 @@ public class LLMSqlCorrector extends BaseSemanticCorrector {
                 ModelProvider.getChatModel(chatApp.getChatModelConfig());
         SemanticSqlExtractor extractor =
                 AiServices.create(SemanticSqlExtractor.class, chatLanguageModel);
-        Prompt prompt = generatePrompt(chatQueryContext.getRequest().getQueryText(),
-                semanticParseInfo, chatApp.getPrompt(), exemplar);
-        SemanticSql s2Sql = extractor.generateSemanticSql(prompt.toUserMessage().singleText());
-        keyPipelineLog.info("LLMSqlCorrector modelReq:\n{} \nmodelResp:\n{}", prompt.text(), s2Sql);
-        if ("NEGATIVE".equalsIgnoreCase(s2Sql.getOpinion())
-                && StringUtils.isNotBlank(s2Sql.getSql())) {
-            semanticParseInfo.getSqlInfo().setCorrectedS2SQL(s2Sql.getSql());
+        Prompt prompt = generatePrompt(chatQueryContext, semanticParseInfo, chatApp.getPrompt(), exemplar);
+
+        SemanticSql s2Sql = null;
+        try {
+            s2Sql = extractor.generateSemanticSql(prompt.toUserMessage().singleText());
+            keyPipelineLog.info("LLMSqlCorrector modelReq:\n{} \nmodelResp:\n{}", prompt.text(), s2Sql);
+        } catch (Exception e) {
+            log.warn("extractor.generateSemanticSql failed, trying raw text generation: {}", e.getMessage());
+            try {
+                String rawText = chatLanguageModel.generate(prompt.toUserMessage().singleText());
+                if (StringUtils.isNotBlank(rawText)) {
+                    rawText = rawText.trim();
+                    if (rawText.startsWith("```")) {
+                        rawText = rawText.replaceAll("^```[a-zA-Z]*\\s*", "").replaceAll("\\s*```$", "").trim();
+                    }
+                    if (rawText.toUpperCase().startsWith("SELECT") || rawText.toUpperCase().startsWith("WITH")) {
+                        s2Sql = new SemanticSql();
+                        s2Sql.setSql(rawText);
+                        s2Sql.setOpinion("NEGATIVE");
+                    }
+                }
+            } catch (Exception ex) {
+                log.error("chatLanguageModel.generate fallback failed: {}", ex.getMessage());
+            }
         }
+
+        if (s2Sql == null || StringUtils.isBlank(s2Sql.getSql())) {
+            return;
+        }
+
+        if ("POSITIVE".equalsIgnoreCase(s2Sql.getOpinion())) {
+            log.info("LLMSqlCorrector: opinion is POSITIVE, keeping original SQL");
+            return;
+        }
+
+        String candidateSql = s2Sql.getSql().trim();
+        if (candidateSql.startsWith("```")) {
+            candidateSql = candidateSql.replaceAll("^```[a-zA-Z]*\\s*", "").replaceAll("\\s*```$", "").trim();
+        }
+
+        // If candidate SQL is identical to original SQL, no change needed
+        if (candidateSql.equalsIgnoreCase(originalSql.trim())) {
+            return;
+        }
+
+        // 1. Validate if candidate SQL appears in prompt examples (model hallucinating/copying an example)
+        String promptText = prompt.text();
+        if (StringUtils.isNotBlank(promptText) && promptText.contains(candidateSql)
+                && !promptText.contains(originalSql.trim())) {
+            log.warn("LLMSqlCorrector: proposed SQL appears to be copied verbatim from prompt examples. Rejecting: {}", candidateSql);
+            return;
+        }
+
+        // 2. Validate table consistency: candidate SQL must target the same dataset / table
+        Set<String> validTables = new HashSet<>();
+        if (semanticParseInfo.getDataSet() != null) {
+            if (StringUtils.isNotBlank(semanticParseInfo.getDataSet().getName())) {
+                validTables.add(cleanTableName(semanticParseInfo.getDataSet().getName()));
+            }
+            if (StringUtils.isNotBlank(semanticParseInfo.getDataSet().getBizName())) {
+                validTables.add(cleanTableName(semanticParseInfo.getDataSet().getBizName()));
+            }
+        }
+        if (semanticParseInfo.getDataSetId() != null) {
+            validTables.add(cleanTableName(Constants.TABLE_PREFIX + semanticParseInfo.getDataSetId()));
+            validTables.add(cleanTableName("tb_" + semanticParseInfo.getDataSetId()));
+            validTables.add(cleanTableName("t_" + semanticParseInfo.getDataSetId()));
+        }
+        try {
+            String origTable = SqlSelectHelper.getTableName(originalSql);
+            if (StringUtils.isNotBlank(origTable)) {
+                validTables.add(cleanTableName(origTable));
+            }
+        } catch (Exception ignored) {}
+
+        String newTable = null;
+        try {
+            newTable = SqlSelectHelper.getTableName(candidateSql);
+        } catch (Exception e) {
+            log.warn("LLMSqlCorrector: failed to parse proposed SQL: {}, error: {}", candidateSql, e.getMessage());
+            return;
+        }
+
+        if (StringUtils.isNotBlank(newTable) && !validTables.isEmpty()) {
+            String cleanNewTable = cleanTableName(newTable);
+            boolean tableMatches = validTables.contains(cleanNewTable);
+            if (!tableMatches) {
+                log.warn("LLMSqlCorrector: proposed SQL table [{}] does not match dataset [{}] or original table (valid: {}). Rejecting correction. Proposed SQL: {}",
+                        newTable,
+                        semanticParseInfo.getDataSet() != null ? semanticParseInfo.getDataSet().getName() : semanticParseInfo.getDataSetId(),
+                        validTables, candidateSql);
+                return;
+            }
+        }
+
+        log.info("LLMSqlCorrector: successfully corrected SQL from [{}] to [{}]", originalSql, candidateSql);
+        semanticParseInfo.getSqlInfo().setCorrectedS2SQL(candidateSql);
     }
 
-    private Prompt generatePrompt(String queryText, SemanticParseInfo semanticParseInfo,
+    private Prompt generatePrompt(ChatQueryContext chatQueryContext, SemanticParseInfo semanticParseInfo,
             String promptTemplate, Text2SQLExemplar exemplar) {
+        String queryText = chatQueryContext.getRequest().getQueryText();
+        String currentSql = semanticParseInfo.getSqlInfo().getCorrectedS2SQL();
+        if (StringUtils.isBlank(currentSql)) {
+            currentSql = semanticParseInfo.getSqlInfo().getParsedS2SQL();
+        }
+        String schema = (exemplar != null && exemplar.getDbSchema() != null)
+                ? exemplar.getDbSchema() : "";
+        if (StringUtils.isBlank(schema) && semanticParseInfo.getDataSetId() != null) {
+            DataSetSchema dsSchema = chatQueryContext.getDataSetSchema(semanticParseInfo.getDataSetId());
+            if (dsSchema != null) {
+                schema = "Table=[" + (semanticParseInfo.getDataSet() != null
+                        ? semanticParseInfo.getDataSet().getName() : dsSchema.getDataSetId()) + "]";
+            }
+        }
+
+        if (StringUtils.isBlank(promptTemplate)) {
+            promptTemplate = INSTRUCTION;
+        }
+
         Map<String, Object> variable = new HashMap<>();
         variable.put("question", queryText);
-        variable.put("sql", semanticParseInfo.getSqlInfo().getCorrectedS2SQL());
-        variable.put("schema", exemplar.getDbSchema());
+        variable.put("query", queryText);
+        variable.put("sql", currentSql);
+        variable.put("inputSql", currentSql);
+        variable.put("input_sql", currentSql);
+        variable.put("schema", schema);
+
+        boolean hasSql = promptTemplate.contains("{{sql}}") || promptTemplate.contains("{sql}")
+                || promptTemplate.contains("{{inputSql}}") || promptTemplate.contains("{{input_sql}}");
+        if (!hasSql) {
+            promptTemplate = promptTemplate + "\n\n# 输入\n- **用户问题**：{{question}}\n- **Schema**：{{schema}}\n- **待修正SQL**：{{sql}}\n";
+        }
 
         return PromptTemplate.from(promptTemplate).apply(variable);
+    }
+
+    private String cleanTableName(String table) {
+        if (table == null) {
+            return "";
+        }
+        return table.replace("`", "").replace("\"", "").replace("'", "").trim().toLowerCase();
     }
 }

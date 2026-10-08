@@ -88,42 +88,48 @@ public class MultiTableFieldExtractor {
             }
             SQLSelectQueryBlock queryBlock = (SQLSelectQueryBlock) query;
 
-            // 1. 先收集 FROM 和 JOIN 中的表名和别名
-            collectTableSources(queryBlock.getFrom());
+            String prevMainTableName = mainTableName;
+            mainTableName = null;
+            try {
+                // 1. 先收集 FROM 和 JOIN 中的表名和别名
+                collectTableSources(queryBlock.getFrom());
 
-            // 2. 提取 SELECT 列表中的字段和别名
-            for (SQLSelectItem item : queryBlock.getSelectList()) {
-                extractFieldsFromExpr(item.getExpr());
-                // 别名归到主表名下，避免产生 __ambiguous__
-                String alias = item.getAlias();
-                if (alias != null && !alias.isEmpty()) {
-                    String targetTable = mainTableName != null ? mainTableName : AMBIGUOUS_TABLE;
-                    tableFieldsMap.putIfAbsent(targetTable, new LinkedHashSet<>());
-                    tableFieldsMap.get(targetTable).add(alias);
-                }
-            }
-
-            // 3. 提取 WHERE 条件中的字段
-            if (queryBlock.getWhere() != null) {
-                extractFieldsFromExpr(queryBlock.getWhere());
-            }
-
-            // 4. 提取 GROUP BY 中的字段
-            if (queryBlock.getGroupBy() != null) {
-                for (SQLExpr expr : queryBlock.getGroupBy().getItems()) {
-                    extractFieldsFromExpr(expr);
-                }
-                // 5. 提取 HAVING 中的字段
-                if (queryBlock.getGroupBy().getHaving() != null) {
-                    extractFieldsFromExpr(queryBlock.getGroupBy().getHaving());
-                }
-            }
-
-            // 6. 提取 ORDER BY 中的字段
-            if (queryBlock.getOrderBy() != null) {
-                for (SQLSelectOrderByItem item : queryBlock.getOrderBy().getItems()) {
+                // 2. 提取 SELECT 列表中的字段和别名
+                for (SQLSelectItem item : queryBlock.getSelectList()) {
                     extractFieldsFromExpr(item.getExpr());
+                    // 别名归到主表名下，避免产生 __ambiguous__
+                    String alias = item.getAlias();
+                    if (alias != null && !alias.isEmpty()) {
+                        String targetTable = mainTableName != null ? mainTableName : AMBIGUOUS_TABLE;
+                        tableFieldsMap.putIfAbsent(targetTable, new LinkedHashSet<>());
+                        tableFieldsMap.get(targetTable).add(alias);
+                    }
                 }
+
+                // 3. 提取 WHERE 条件中的字段
+                if (queryBlock.getWhere() != null) {
+                    extractFieldsFromExpr(queryBlock.getWhere());
+                }
+
+                // 4. 提取 GROUP BY 中的字段
+                if (queryBlock.getGroupBy() != null) {
+                    for (SQLExpr expr : queryBlock.getGroupBy().getItems()) {
+                        extractFieldsFromExpr(expr);
+                    }
+                    // 5. 提取 HAVING 中的字段
+                    if (queryBlock.getGroupBy().getHaving() != null) {
+                        extractFieldsFromExpr(queryBlock.getGroupBy().getHaving());
+                    }
+                }
+
+                // 6. 提取 ORDER BY 中的字段
+                if (queryBlock.getOrderBy() != null) {
+                    for (SQLSelectOrderByItem item : queryBlock.getOrderBy().getItems()) {
+                        extractFieldsFromExpr(item.getExpr());
+                    }
+                }
+            } finally {
+                mainTableName = prevMainTableName;
             }
         }
 

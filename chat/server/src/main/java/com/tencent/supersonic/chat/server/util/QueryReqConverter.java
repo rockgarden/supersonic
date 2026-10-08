@@ -34,8 +34,10 @@ public class QueryReqConverter {
             if (CollectionUtils.isEmpty(dataSetIds)) {
                 return Collections.singleton(requestDataSetId);
             }
-            dataSetIds.removeIf(dataSetId -> !dataSetId.equals(requestDataSetId));
+            Set<Long> copy = new java.util.HashSet<>(dataSetIds);
+            copy.removeIf(dataSetId -> !dataSetId.equals(requestDataSetId));
+            return copy;
         }
-        return dataSetIds;
+        return dataSetIds != null ? new java.util.HashSet<>(dataSetIds) : Collections.emptySet();
     }
 }

@@ -32,6 +32,7 @@ import dev.langchain4j.model.input.PromptTemplate;
 import dev.langchain4j.model.output.Response;
 import dev.langchain4j.provider.ModelProvider;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -136,7 +137,8 @@ public class NL2SQLParser implements ChatQueryParser {
             queryNLReq.setText2SQLType(Text2SQLType.LLM_OR_RULE);
             SemanticParseInfo userSelectParse = parseContext.getRequest().getSelectedParse();
             queryNLReq.setSelectedParseInfo(Objects.nonNull(userSelectParse) ? userSelectParse
-                    : parseContext.getResponse().getSelectedParses().get(0));
+                    : (CollectionUtils.isNotEmpty(parseContext.getResponse().getSelectedParses())
+                            ? parseContext.getResponse().getSelectedParses().get(0) : null));
             parseContext.setResponse(new ChatParseResp(parseContext.getResponse().getQueryId()));
 
             rewriteMultiTurn(parseContext, queryNLReq);
@@ -213,7 +215,8 @@ public class NL2SQLParser implements ChatQueryParser {
             queryNLReq.setText2SQLType(Text2SQLType.LLM_OR_RULE);
             SemanticParseInfo userSelectParse = parseContext.getRequest().getSelectedParse();
             queryNLReq.setSelectedParseInfo(Objects.nonNull(userSelectParse) ? userSelectParse
-                    : parseContext.getResponse().getSelectedParses().get(0));
+                    : (CollectionUtils.isNotEmpty(parseContext.getResponse().getSelectedParses())
+                            ? parseContext.getResponse().getSelectedParses().get(0) : null));
             parseContext.setResponse(new ChatParseResp(parseContext.getResponse().getQueryId()));
 
             rewriteMultiTurn(parseContext, queryNLReq);

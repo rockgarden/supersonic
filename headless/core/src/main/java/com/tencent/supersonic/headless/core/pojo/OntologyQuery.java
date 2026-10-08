@@ -11,7 +11,9 @@ import lombok.Data;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -21,7 +23,7 @@ import java.util.stream.Collectors;
 @Data
 public class OntologyQuery {
 
-    private Map<String, ModelResp> modelMap = Maps.newHashMap();
+   /* private Map<String, ModelResp> modelMap = Maps.newHashMap();
     private Map<String, Set<MetricSchemaResp>> metricMap = Maps.newHashMap();
     private Map<String, Set<DimSchemaResp>> dimensionMap = Maps.newHashMap();
     private Set<String> fields = Sets.newHashSet();
@@ -33,6 +35,44 @@ public class OntologyQuery {
 
     public Set<ModelResp> getModels() {
         return modelMap.values().stream().collect(Collectors.toSet());
+    }
+
+    public Set<DimSchemaResp> getDimensions() {
+        Set<DimSchemaResp> dimensions = Sets.newHashSet();
+        dimensionMap.entrySet().forEach(entry -> {
+            dimensions.addAll(entry.getValue());
+        });
+        return dimensions;
+    }
+
+    public Set<MetricSchemaResp> getMetrics() {
+        Set<MetricSchemaResp> metrics = Sets.newHashSet();
+        metricMap.entrySet().forEach(entry -> {
+            metrics.addAll(entry.getValue());
+        });
+        return metrics;
+    }
+
+    public Set<MetricSchemaResp> getMetricsByModel(String modelName) {
+        return metricMap.get(modelName);
+    }
+
+    public Set<DimSchemaResp> getDimensionsByModel(String modelName) {
+        return dimensionMap.get(modelName);
+    }
+*/
+   private Map<String, ModelResp> modelMap = new ConcurrentHashMap<>();
+    private Map<String, Set<MetricSchemaResp>> metricMap = new ConcurrentHashMap<>();
+    private Map<String, Set<DimSchemaResp>> dimensionMap = new ConcurrentHashMap<>();
+    private Set<String> fields = Sets.newHashSet();
+    private Long limit;
+    private List<ColumnOrder> order;
+    private boolean nativeQuery = true;
+    private AggOption aggOption = AggOption.NATIVE;
+    private String sql;
+
+    public Set<ModelResp> getModels() {
+        return modelMap.values().stream().filter(Objects::nonNull).collect(Collectors.toSet());
     }
 
     public Set<DimSchemaResp> getDimensions() {

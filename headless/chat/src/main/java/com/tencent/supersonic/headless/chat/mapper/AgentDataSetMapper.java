@@ -69,10 +69,12 @@ public class AgentDataSetMapper extends BaseMapper {
     private static final String REFINE_DATASET_PROMPT = ""
             + "#Role: You are a professional data analyst."
             + "\n#Task: Based on the user query, determine which dataset is the BEST match "
-            + "by analyzing their metrics and dimensions."
+            + "by analyzing their metrics and dimensions and dimensionValues."
             + "\n#Rules:"
             + "1. Output only the dataSetId of the best-matching dataset."
             + "2. Return as a number, no other text."
+            + "3. You MUST return a dataSetId. Never return empty or null."
+            + "4. If no dataset is a perfect match, return the datasetId of the dataset that is most relevant among the candidates."
             + "\n#Candidates: {{candidates}}"
             + "\n#User Query: {{query}}"
             + "\n#Output:";
@@ -149,15 +151,7 @@ public class AgentDataSetMapper extends BaseMapper {
             for (Long removeId : toRemove) {
                 chatQueryContext.getMapInfo().getDataSetElementMatches().remove(removeId);
             }
-
-            // Remove other datasets from semanticSchema
-            Set<Long> allDataSetIds = new HashSet<>(semanticSchema.getDataSetSchemaMap().keySet());
-            for (Long dsId : allDataSetIds) {
-                if (!dsId.equals(bestDataSetId)) {
-                    semanticSchema.removeDataSetSchema(dsId);
-                }
-            }
-            log.info("Agent kept only dataset: {}", bestDataSetId);
+            log.info("Agent kept only dataset in mapInfo: {}", bestDataSetId);
         }
         log.info("Agent mapper completed, matched dataSets: {}",
                 chatQueryContext.getMapInfo().getMatchedDataSetInfos());
@@ -346,7 +340,7 @@ public class AgentDataSetMapper extends BaseMapper {
                                    SemanticSchema semanticSchema) {
         try {
             // 第一步：从向量库搜索匹配的维度值
-            Map<Long, Integer> dataSetDimValueHits = findMatchingDimensionValues(
+           /* Map<Long, Integer> dataSetDimValueHits = findMatchingDimensionValues(
                     queryText, candidates, semanticSchema);
 
             if (!dataSetDimValueHits.isEmpty()) {
@@ -357,7 +351,7 @@ public class AgentDataSetMapper extends BaseMapper {
                     log.info("Selected dataset {} by dimension value vector match", bestByDimValue);
                     return bestByDimValue;
                 }
-            }
+            }*/
 
 
 
@@ -399,10 +393,10 @@ public class AgentDataSetMapper extends BaseMapper {
                                 + (StringUtils.isNotBlank(d.getDescription())
                                 ? "(" + d.getDescription() + ")" : ""))
                         .collect(Collectors.joining(", ")));
-               /* candidateInfo.append("\n  dimensionValues: ").append(dsSchema.getDimensionValues().stream()
+                candidateInfo.append("\n  dimensionValues: ").append(dsSchema.getDimensionValues().stream()
                         .map(d -> d.getId() + ":" + d.getName()
                                 + (d.getSchemaValueMaps()!=null?"("+d.getSchemaValueMaps().toString()+")":""))
-                        .collect(Collectors.joining(", ")));*/
+                        .collect(Collectors.joining(", ")));
             }
         }
         return candidateInfo;

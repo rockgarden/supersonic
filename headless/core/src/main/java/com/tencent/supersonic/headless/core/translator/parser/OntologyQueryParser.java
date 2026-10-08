@@ -25,12 +25,15 @@ public class OntologyQueryParser implements QueryParser {
     @Override
     public void parse(QueryStatement queryStatement) throws Exception {
         Ontology ontology = queryStatement.getOntology();
+        log.info("666666-------ontology: {}", ontology);
         S2CalciteSchema semanticSchema = S2CalciteSchema.builder()
                 .schemaKey("DATASET_" + queryStatement.getDataSetId()).ontology(ontology)
                 .runtimeOptions(RuntimeOptions.builder().minMaxTime(queryStatement.getMinMaxTime())
                         .enableOptimize(queryStatement.getEnableOptimize()).build())
                 .build();
+        log.info("777777-------semanticSchema: {}", semanticSchema);
         SqlBuilder sqlBuilder = new SqlBuilder(semanticSchema);
+
         String sql = sqlBuilder.buildOntologySql(queryStatement);
         queryStatement.getOntologyQuery().setSql(sql);
     }

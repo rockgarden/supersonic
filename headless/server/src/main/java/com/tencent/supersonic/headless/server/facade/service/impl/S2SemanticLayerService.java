@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
+import com.tencent.supersonic.common.jsqlparser.SqlSelectHelper;
 import com.tencent.supersonic.common.pojo.Constants;
 import com.tencent.supersonic.common.pojo.QueryColumn;
 import com.tencent.supersonic.common.pojo.User;
@@ -342,13 +343,13 @@ public class S2SemanticLayerService implements SemanticLayerService {
 
         QueryStatement queryStatement = new QueryStatement();
         queryStatement.setEnableOptimize(queryUtils.enableOptimize());
-        if(!queryReq.getIsLimit()) {
+        if (!queryReq.getIsLimit()) {
             queryStatement.setLimit(100000);
-            if(StringUtils.isNotEmpty(queryReq.getSqlInfo().getQuerySQL())){
-               String newQuerySql = modifyLimit(queryReq.getSqlInfo().getQuerySQL(),queryStatement.getLimit());
+            if (queryReq.getSqlInfo() != null && StringUtils.isNotEmpty(queryReq.getSqlInfo().getQuerySQL())) {
+                String newQuerySql = modifyLimit(queryReq.getSqlInfo().getQuerySQL(), queryStatement.getLimit());
                 queryReq.getSqlInfo().setQuerySQL(newQuerySql);
             }
-        }else{
+        } else {
             queryStatement.setLimit(Integer.parseInt(
                     translatorConfig.getParameterValue(TranslatorConfig.TRANSLATOR_RESULT_LIMIT)));
         }
@@ -376,6 +377,36 @@ public class S2SemanticLayerService implements SemanticLayerService {
     }
 
     private QueryStatement buildSqlQueryStatement(QuerySqlReq querySqlReq, User user) {
+        if (StringUtils.isNotBlank(querySqlReq.getSql())) {
+            try {
+                String tableName = SqlSelectHelper.getTableName(querySqlReq.getSql());
+                if (StringUtils.isNotBlank(tableName)) {
+                    Long sqlDataSetId = dataSetService.getDataSetIdFromSql(querySqlReq.getSql(), user);
+                    if (sqlDataSetId != null && !sqlDataSetId.equals(querySqlReq.getDataSetId())) {
+                        log.info("buildSqlQueryStatement dataset id mismatch: req={}, sqlDataSetId={}",
+                                querySqlReq.getDataSetId(), sqlDataSetId);
+                        querySqlReq.setDataSetId(sqlDataSetId);
+                        DataSetResp dataSetResp = dataSetService.getDataSet(sqlDataSetId);
+                        if (dataSetResp != null) {
+                            querySqlReq.setDataSetName(dataSetResp.getName());
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("getDataSetIdFromSql failed: {}", e.getMessage());
+            }
+        }
+        if (querySqlReq.needGetDataSetId()) {
+            Long dataSetId = dataSetService.getDataSetIdFromSql(querySqlReq.getSql(), user);
+            querySqlReq.setDataSetId(dataSetId);
+        }
+        if (querySqlReq.getDataSetId() != null && StringUtils.isEmpty(querySqlReq.getDataSetName())) {
+            DataSetResp dataSetResp = dataSetService.getDataSet(querySqlReq.getDataSetId());
+            if (dataSetResp != null) {
+                querySqlReq.setDataSetName(dataSetResp.getName());
+            }
+        }
+
         QueryStatement queryStatement = buildQueryStatement(querySqlReq);
         queryStatement.setIsS2SQL(true);
 
@@ -383,16 +414,13 @@ public class S2SemanticLayerService implements SemanticLayerService {
         sqlQuery.setSql(querySqlReq.getSql());
         queryStatement.setSqlQuery(sqlQuery);
 
-        // If dataSetId or DataSetName is empty, parse dataSetId from the SQL
-        if (querySqlReq.needGetDataSetId()) {
-            Long dataSetId = dataSetService.getDataSetIdFromSql(querySqlReq.getSql(), user);
-            querySqlReq.setDataSetId(dataSetId);
-        }
         if (querySqlReq.getDataSetId() != null) {
             DataSetResp dataSetResp = dataSetService.getDataSet(querySqlReq.getDataSetId());
-            queryStatement.setDataSetId(dataSetResp.getId());
-            queryStatement.setDataSetName(dataSetResp.getName());
-            sqlQuery.setTable(Constants.TABLE_PREFIX + dataSetResp.getId());
+            if (dataSetResp != null) {
+                queryStatement.setDataSetId(dataSetResp.getId());
+                queryStatement.setDataSetName(dataSetResp.getName());
+                sqlQuery.setTable(Constants.TABLE_PREFIX + dataSetResp.getId());
+            }
         }
         return queryStatement;
     }

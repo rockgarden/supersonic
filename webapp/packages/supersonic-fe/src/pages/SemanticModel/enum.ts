@@ -85,6 +85,7 @@ export enum TimeModeEnum {
   LAST = 'LAST',
   RECENT = 'RECENT',
   CURRENT = 'CURRENT',
+  NEWRECENT = 'NEWRECENT',
 }
 
 export enum DatePeriod {

@@ -115,6 +115,11 @@ public class S2ChatLayerService implements ChatLayerService {
         if (Objects.isNull(dataSetId)) {
             dataSetId = dataSetService.getDataSetIdFromSql(querySqlReq.getSql(), user);
         }
+        if (semanticSchema == null || semanticSchema.getDataSet(dataSetId) == null) {
+            semanticSchema = schemaService.getSemanticSchema(Sets.newHashSet(dataSetId));
+            queryCtx.setSemanticSchema(semanticSchema);
+        }
+        chatWorkflowEngine.fillLatestDataTime(queryCtx);
         SchemaElement dataSet = semanticSchema.getDataSet(dataSetId);
         semanticParseInfo.setDataSet(dataSet);
         semanticParseInfo.setQueryConfig(semanticSchema.getQueryConfig(dataSetId));

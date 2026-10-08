@@ -598,7 +598,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
         return semanticLayerService.queryDimensionValue(dimensionValueReq, user);
     }
 
-    @Override
+   /* @Override
     public List<ChatPaseAndExecuteResp> parseAndExecuteEncapsulation(
             List<ChatPaseAndExecuteReq> chatPaseAndExecuteReqList, User user) {
 
@@ -672,6 +672,88 @@ public class ChatQueryServiceImpl implements ChatQueryService {
                 .collect(Collectors.toList());
         // chatPaseAndExecuteRespList.addAll(results);
         return results;
+    }*/
+
+
+    @Override
+    public List<ChatPaseAndExecuteResp> parseAndExecuteEncapsulation(
+            List<ChatPaseAndExecuteReq> chatPaseAndExecuteReqList, User user) {
+
+        List<DictDO> dictDOS = dictService.getDictDOList();
+        dictDOS = dictDOS.stream()
+                .filter(dictDO -> dictDO.getType().equalsIgnoreCase("queyChatAgent"))
+                .collect(Collectors.toList());
+       ExecutorService executor = Executors.newFixedThreadPool(
+                Math.min(chatPaseAndExecuteReqList.size(), 7));
+        try {
+            List<DictDO> finalDictDOS = dictDOS;
+            return chatPaseAndExecuteReqList.stream().map(req ->
+                            CompletableFuture.supplyAsync(() -> processSingleRequest(req, finalDictDOS, user), executor))
+                    .collect(Collectors.collectingAndThen(Collectors.toList(), futures -> {
+                        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+                        return futures.stream().map(CompletableFuture::join)
+                                .collect(Collectors.toList());
+                    }));
+        } finally {
+            executor.shutdown();
+        }
+       /* List<ChatPaseAndExecuteResp> respList = new ArrayList<>();
+        for (ChatPaseAndExecuteReq req : chatPaseAndExecuteReqList){
+            ChatPaseAndExecuteResp resp = processSingleRequest(req, dictDOS, user);
+            respList.add(resp);
+         }
+        return respList;*/
+    }
+
+    private ChatPaseAndExecuteResp processSingleRequest(
+            ChatPaseAndExecuteReq req, List<DictDO> dictDOS, User user) {
+        ChatPaseAndExecuteResp resp = new ChatPaseAndExecuteResp();
+        resp.setTheme(req.getTheme());
+        resp.setQuery(req.getQuery());
+
+        ChatParseReq chatParseReq = new ChatParseReq();
+        chatParseReq.setUser(user);
+        chatParseReq.setQueryText(req.getQuery());
+
+        Optional<DictDO> dictDOOption = dictDOS.stream()
+                .filter(e -> e.getLabel().equalsIgnoreCase(req.getTheme()))
+                .findFirst();
+        if (!dictDOOption.isPresent()) {
+            resp.setQueryState(QueryState.INVALID);
+            resp.setErrorMsg("未找到该主题的助理配置");
+            return resp;
+        }
+
+        Integer agentId = Integer.parseInt(dictDOOption.get().getValue());
+        chatParseReq.setAgentId(agentId);
+        Long chatId = chatManageService.addChat(user, req.getTheme() != null ? req.getTheme() : "问答对话", agentId);
+        chatParseReq.setChatId(Integer.parseInt(chatId.toString()));
+
+        List<SearchResult> searchResults = search(chatParseReq);
+        if (searchResults != null && searchResults.size() == 1 && searchResults.get(0).isComplete()) {
+            chatParseReq.setDataSetId(searchResults.get(0).getDataSetId());
+        }
+
+        QueryResult queryResult = parseAndExecute(chatParseReq);
+        if (Objects.nonNull(queryResult)) {
+            try {
+                BeanUtils.copyProperties(resp, queryResult);
+            } catch (IllegalAccessException | InvocationTargetException e) {
+                resp.setQueryState(QueryState.INVALID);
+                resp.setErrorMsg("查询失败");
+                log.error("parseAndExecuteEncapsulation copyProperties error, query={}", req.getQuery(), e);
+            }
+        }
+        return resp;
+    }
+
+    private synchronized Integer getOrCreateChatId(User user, Integer agentId) {
+        List<ChatDO> chaDos = chatManageService.getAll(user.getName(), agentId);
+        if (!CollectionUtils.isEmpty(chaDos)) {
+            return Integer.parseInt(chaDos.get(0).getChatId().toString());
+        }
+        Long chatId = chatManageService.addChat(user, "新问答对话", agentId);
+        return Integer.parseInt(chatId.toString());
     }
 
     public void saveQueryResult(ChatExecuteReq chatExecuteReq, QueryResult queryResult) {

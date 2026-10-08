@@ -45,9 +45,15 @@ public abstract class MetricSemanticQuery extends RuleSemanticQuery {
                 && timeDefaultConfig.getUnit() != -1) {
             DateConf dateInfo = new DateConf();
             dateInfo.setDateField(partitionDimension.getName());
-            int unit = timeDefaultConfig.getUnit();
+           /* int unit = timeDefaultConfig.getUnit();
             Pair<String, String> dateRange =
                     S2SqlDateHelper.calculateDateRange(timeDefaultConfig, null);
+            */
+            int unit = timeDefaultConfig.getUnit();
+            Pair<String, String> dateRange = S2SqlDateHelper.calculateDateRange(
+                    parseInfo.getDataSetId(),
+                    chatQueryContext.getLatestDataTime(parseInfo.getDataSetId()),
+                    timeDefaultConfig, null);
             dateInfo.setDateMode(DateConf.DateMode.BETWEEN);
             dateInfo.setUnit(unit);
             dateInfo.setPeriod(timeDefaultConfig.getPeriod());

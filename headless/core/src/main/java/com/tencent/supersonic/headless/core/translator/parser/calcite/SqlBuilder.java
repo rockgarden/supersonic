@@ -53,11 +53,45 @@ public class SqlBuilder {
             ontologyQuery.setLimit(0L);
         }
 
-        Set<ModelResp> dataModels = ontologyQuery.getModels();
+        /*Set<ModelResp> dataModels = ontologyQuery.getModels();
         if (dataModels == null || dataModels.isEmpty()) {
             log.info("OntologyQuery modelMap is empty, ontologyQuery fields: {}, metricMap keys: {}, dimensionMap keys: {}",
                     ontologyQuery.getFields(), ontologyQuery.getMetricMap().keySet(), ontologyQuery.getDimensionMap().keySet());
             throw new Exception("data model not found");
+        }*/
+        Set<ModelResp> dataModels = ontologyQuery.getModels();
+        if (dataModels == null || dataModels.isEmpty()) {
+            // 防御性重建：当 ontologyQuery 的 modelMap 为空时，
+            // 从 ontology 的 modelMap 中根据 metricMap/dimensionMap 的 key 补齐 model 数据
+            log.warn("OntologyQuery modelMap is empty, trying to rebuild from ontology...");
+            if (!CollectionUtils.isEmpty(Collections.singleton(ontologyQuery.getMetricMap()))) {
+                ontologyQuery.getMetricMap().keySet().forEach(modelName -> {
+                    ModelResp model = ontology.getModelMap().get(modelName);
+                    if (model != null) {
+                        ontologyQuery.getModelMap().put(modelName, model);
+                        log.info("Rebuilt model [{}] for metricMap key [{}]", model.getName(), modelName);
+                    }
+                });
+            }
+            if (!CollectionUtils.isEmpty(Collections.singleton(ontologyQuery.getDimensionMap()))) {
+                ontologyQuery.getDimensionMap().keySet().forEach(modelName -> {
+                    if (!ontologyQuery.getModelMap().containsKey(modelName)) {
+                        ModelResp model = ontology.getModelMap().get(modelName);
+                        if (model != null) {
+                            ontologyQuery.getModelMap().put(modelName, model);
+                            log.info("Rebuilt model [{}] for dimensionMap key [{}]", model.getName(), modelName);
+                        }
+                    }
+                });
+            }
+            dataModels = ontologyQuery.getModels();
+            if (dataModels == null || dataModels.isEmpty()) {
+                log.info("OntologyQuery modelMap still empty after rebuild, fields: {}, metricMap keys: {}, dimensionMap keys: {}",
+                        ontologyQuery.getFields(), ontologyQuery.getMetricMap().keySet(),
+                        ontologyQuery.getDimensionMap().keySet());
+                throw new Exception("data model not found");
+            }
+            log.info("Successfully rebuilt {} data models from ontology", dataModels.size());
         }
 
         TableView tableView;
@@ -178,6 +212,10 @@ public class SqlBuilder {
 
             TableView tableView =
                     renderOne(queryMetrics, queryDimensions, dataModel, scope, schema);
+            if (tableView == null || tableView.getTable() == null) {
+                throw new IllegalStateException(
+                        String.format("Failed to build TableView for data model: %s", dataModel.getName()));
+            }
             log.info("tableView {}", StringUtils.normalizeSpace(tableView.getTable().toString()));
             String alias = Constants.JOIN_TABLE_PREFIX + dataModel.getName();
             tableView.setAlias(alias);
@@ -328,7 +366,7 @@ public class SqlBuilder {
 
     public static TableView renderOne(Set<MetricSchemaResp> queryMetrics,
             Set<DimSchemaResp> queryDimensions, ModelResp dataModel, SqlValidatorScope scope,
-            S2CalciteSchema schema) {
+            S2CalciteSchema schema) throws Exception {
         TableView tableView = new TableView();
         EngineType engineType = EngineType.fromString(schema.getOntology().getDatabase().getType());
         Set<String> queryFields = tableView.getFields();
@@ -345,7 +383,8 @@ public class SqlBuilder {
             }
             tableView.setTable(DataModelNode.build(dataModel, scope));
         } catch (Exception e) {
-            log.error("Failed to create sqlNode for data model {}", dataModel);
+            log.error("Failed to create sqlNode for data model {}", dataModel, e);
+            throw e;
         }
 
         return tableView;

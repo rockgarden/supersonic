@@ -22,7 +22,7 @@ public class SchemaMapInfo implements Serializable {
     }
 
     public Set<Long> getMatchedDataSetInfos() {
-        return dataSetElementMatches.keySet();
+        return new HashSet<>(dataSetElementMatches.keySet());
     }
 
     public List<SchemaElementMatch> getMatchedElements(Long dataSet) {

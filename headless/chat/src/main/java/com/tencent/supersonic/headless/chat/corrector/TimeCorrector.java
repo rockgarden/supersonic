@@ -56,9 +56,12 @@ public class TimeCorrector extends BaseSemanticCorrector {
                 timeConfig = queryConfig.getDetailTypeDefaultConfig().getTimeDefaultConfig();
             }
 
-            String timeFormat = dataSetSchema.getPartitionTimeFormat();
+            /*String timeFormat = dataSetSchema.getPartitionTimeFormat();
             Pair<String, String> dateRange =
-                    S2SqlDateHelper.calculateDateRange(timeConfig, timeFormat);
+                    S2SqlDateHelper.calculateDateRange(timeConfig, timeFormat);*/
+            String timeFormat = dataSetSchema.getPartitionTimeFormat();
+            Pair<String, String> dateRange = S2SqlDateHelper.calculateDateRange(dataSetId,
+                    chatQueryContext.getLatestDataTime(dataSetId), timeConfig, timeFormat);
             if (isValidDateRange(dateRange)) {
                 correctS2SQL = SqlAddHelper.addParenthesisToWhere(correctS2SQL);
                 String startDateLeft = dateRange.getLeft();

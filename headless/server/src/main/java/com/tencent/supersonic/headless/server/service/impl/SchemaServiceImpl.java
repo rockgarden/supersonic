@@ -386,12 +386,16 @@ public class SchemaServiceImpl implements SchemaService {
     @Override
     public SemanticSchemaResp fetchSemanticSchema(SchemaFilterReq schemaFilterReq) {
         SemanticSchemaResp semanticSchemaResp = null;
-        if (schemaCacheEnable) {
+        boolean canCache = schemaFilterReq != null && (schemaFilterReq.getDataSetId() != null
+                || !CollectionUtils.isEmpty(schemaFilterReq.getModelIds()));
+        if (schemaCacheEnable && canCache) {
             semanticSchemaResp = semanticSchemaCache.getIfPresent(schemaFilterReq);
         }
         if (semanticSchemaResp == null) {
             semanticSchemaResp = buildSemanticSchema(schemaFilterReq);
-            semanticSchemaCache.put(schemaFilterReq, semanticSchemaResp);
+            if (canCache && semanticSchemaResp != null) {
+                semanticSchemaCache.put(schemaFilterReq, semanticSchemaResp);
+            }
         }
         return semanticSchemaResp;
     }

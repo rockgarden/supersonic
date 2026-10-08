@@ -33,12 +33,19 @@ public class HeuristicDataSetResolver implements DataSetResolver {
         if (matchedDataSets.size() == 1) {
             return matchedDataSets.stream().findFirst().get();
         }
-        return selectDataSetByMatchSimilarity(mapInfo);
+        return selectDataSetByMatchSimilarity(mapInfo, agentDataSetIds);
     }
 
     protected Long selectDataSetByMatchSimilarity(SchemaMapInfo schemaMap) {
+        return selectDataSetByMatchSimilarity(schemaMap, null);
+    }
+
+    protected Long selectDataSetByMatchSimilarity(SchemaMapInfo schemaMap, Set<Long> agentDataSetIds) {
         Map<Long, SemanticParseInfo.DataSetMatchResult> dataSetMatchRet =
                 getDataSetMatchResult(schemaMap);
+        if (CollectionUtils.isNotEmpty(agentDataSetIds)) {
+            dataSetMatchRet.keySet().retainAll(agentDataSetIds);
+        }
         Entry<Long, SemanticParseInfo.DataSetMatchResult> selectedDataset =
                 dataSetMatchRet.entrySet().stream().sorted((o1, o2) -> {
                     double difference = o1.getValue().getMaxDatesetSimilarity()

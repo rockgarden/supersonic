@@ -173,6 +173,7 @@ const DefaultSettingForm: ForwardRefRenderFunction<any, Props> = (
                 <Select style={{ width: '90px' }}>
                   <Option value={TimeModeEnum.LAST}>前</Option>
                   <Option value={TimeModeEnum.RECENT}>最近</Option>
+                  <Option value={TimeModeEnum.NEWRECENT}>最新</Option>
                   <Option value={TimeModeEnum.CURRENT}>本</Option>
                 </Select>
               </FormItem>

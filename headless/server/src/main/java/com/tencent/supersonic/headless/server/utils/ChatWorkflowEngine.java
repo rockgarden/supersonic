@@ -1,12 +1,21 @@
 package com.tencent.supersonic.headless.server.utils;
 
+import com.google.common.collect.Lists;
+import com.google.common.collect.Sets;
+import com.tencent.supersonic.common.pojo.Constants;
+import com.tencent.supersonic.common.pojo.User;
+import com.tencent.supersonic.common.pojo.enums.TimeMode;
 import com.tencent.supersonic.common.util.ContextUtils;
 import com.tencent.supersonic.common.util.JsonUtil;
+import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
+import com.tencent.supersonic.headless.api.pojo.Dimension;
+import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
+import com.tencent.supersonic.headless.api.pojo.TimeDefaultConfig;
 import com.tencent.supersonic.headless.api.pojo.enums.ChatWorkflowState;
+import com.tencent.supersonic.headless.api.pojo.request.QuerySqlReq;
 import com.tencent.supersonic.headless.api.pojo.request.SemanticQueryReq;
-import com.tencent.supersonic.headless.api.pojo.response.ParseResp;
-import com.tencent.supersonic.headless.api.pojo.response.SemanticTranslateResp;
+import com.tencent.supersonic.headless.api.pojo.response.*;
 import com.tencent.supersonic.headless.chat.ChatQueryContext;
 import com.tencent.supersonic.headless.chat.corrector.LLMPhysicalSqlCorrector;
 import com.tencent.supersonic.headless.chat.corrector.SemanticCorrector;
@@ -15,15 +24,14 @@ import com.tencent.supersonic.headless.chat.parser.SemanticParser;
 import com.tencent.supersonic.headless.chat.query.QueryManager;
 import com.tencent.supersonic.headless.chat.query.SemanticQuery;
 import com.tencent.supersonic.headless.server.facade.service.SemanticLayerService;
+import com.tencent.supersonic.headless.server.service.SchemaService;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.collections.MapUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Objects;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
@@ -37,6 +45,7 @@ public class ChatWorkflowEngine {
 
     public void start(ChatWorkflowState initialState, ChatQueryContext queryCtx) {
         ParseResp parseResult = queryCtx.getParseResp();
+        fillLatestDataTime(queryCtx);   // 新增
         queryCtx.setChatWorkflowState(initialState);
         while (queryCtx.getChatWorkflowState() != ChatWorkflowState.FINISHED) {
             switch (queryCtx.getChatWorkflowState()) {
@@ -109,6 +118,7 @@ public class ChatWorkflowEngine {
     }
 
     private void performCorrecting(ChatQueryContext queryCtx) {
+        fillLatestDataTime(queryCtx);
         List<SemanticQuery> candidateQueries = queryCtx.getCandidateQueries();
         if (CollectionUtils.isNotEmpty(candidateQueries)) {
             for (SemanticQuery semanticQuery : candidateQueries) {
@@ -159,6 +169,7 @@ public class ChatWorkflowEngine {
                         StringUtils.normalizeSpace(parseInfo.getSqlInfo().getQuerySQL()));
             } catch (Exception e) {
                 log.warn("get sql info failed:{}", e);
+                parseResult.setState(ParseResp.ParseState.FAILED);
                 errorMsg.add(String.format("S2SQL:%s %s", parseInfo.getSqlInfo().getParsedS2SQL(),
                         e.getMessage()));
             }
@@ -189,4 +200,117 @@ public class ChatWorkflowEngine {
             }
         }
     }
+
+
+
+    public void fillLatestDataTime(ChatQueryContext queryCtx) {
+        try {
+            SemanticLayerService queryService = ContextUtils.getBean(SemanticLayerService.class);
+            Map<Long, DataSetSchema> schemaMap =
+                    queryCtx.getSemanticSchema().getDataSetSchemaMap();
+            if (MapUtils.isEmpty(schemaMap)) {
+                return;
+            }
+            for (Map.Entry<Long, DataSetSchema> entry : schemaMap.entrySet()) {
+                Long dataSetId = entry.getKey();
+                if (StringUtils.isNotBlank(queryCtx.getLatestDataTime(dataSetId))) {
+                    continue;
+                }
+                DataSetSchema dataSetSchema = entry.getValue();
+                if (Objects.isNull(dataSetSchema) || Objects.isNull(dataSetSchema.getPartitionDimension())) {
+                    continue;
+                }
+                TimeDefaultConfig detailConfig = dataSetSchema.getDetailTypeTimeDefaultConfig();
+                TimeDefaultConfig metricConfig = dataSetSchema.getMetricTypeTimeDefaultConfig();
+                if (!isNewRecent(detailConfig) && !isNewRecent(metricConfig)) {
+                    continue;
+                }
+                String partitionBizName = dataSetSchema.getPartitionDimension().getBizName();
+                Long modelId = dataSetSchema.getPartitionDimension().getModel();
+                if (modelId == null && !CollectionUtils.isEmpty(dataSetSchema.getDimensions())) {
+                    modelId = dataSetSchema.getDimensions().stream()
+                            .map(SchemaElement::getModel)
+                            .filter(Objects::nonNull)
+                            .findFirst().orElse(null);
+                }
+                if (modelId == null) {
+                    continue;
+                }
+                String dataSetName = dataSetSchema.getDataSet() != null ? dataSetSchema.getDataSet().getName() : null;
+                String latestDataTime = queryLatestDataTime(queryService, dataSetId, dataSetName, modelId, partitionBizName);
+                log.info("fillLatestDataTime: dataSetId:{}, dataSetName:{}, partitionBizName:{}, latestDataTime:{}",
+                        dataSetId, dataSetName, partitionBizName, latestDataTime);
+                if (StringUtils.isNotBlank(latestDataTime)) {
+                    queryCtx.setLatestDataTime(dataSetId, latestDataTime);
+                }
+            }
+        } catch (Exception e) {
+            log.info("fill latest data time failed:{}", e);
+        }
+    }
+
+    private boolean isNewRecent(TimeDefaultConfig timeConfig) {
+        return Objects.nonNull(timeConfig)
+                && TimeMode.NEWRECENT.equals(timeConfig.getTimeMode())
+                && Objects.nonNull(timeConfig.getUnit()) && timeConfig.getUnit() >= 0;
+    }
+
+    private String queryLatestDataTime(SemanticLayerService queryService, Long dataSetId,
+                                       String dataSetName, Long modelId,
+                                       String partitionBizName) {
+        try {
+            String tableName = dataSetName;
+            if (StringUtils.isBlank(tableName)) {
+                SchemaService schemaService = ContextUtils.getBean(SchemaService.class);
+                List<ModelResp> modelResps =
+                        schemaService.getModelList(Collections.singletonList(modelId));
+                if (CollectionUtils.isNotEmpty(modelResps)) {
+                    tableName = modelResps.get(0).getName();
+                }
+            }
+            if (StringUtils.isBlank(tableName)) {
+                return null;
+            }
+
+            // 用反引号包裹表名，防止表名含中划线、空格等特殊字符导致 JSqlParser 解析报错
+            String escapedTable = String.format("`%s`", tableName.replace("`", ""));
+            String sql = String.format("select max(%s) as latest_time from %s", partitionBizName,
+                    escapedTable);
+            QuerySqlReq querySqlReq = new QuerySqlReq();
+            querySqlReq.setSql(sql);
+            querySqlReq.getSqlInfo().setCorrectedS2SQL(sql);
+            querySqlReq.setDataSetId(dataSetId);
+            querySqlReq.setDataSetName(dataSetName);
+            if (modelId != null) {
+                querySqlReq.setModelIds(Collections.singleton(modelId));
+            }
+            querySqlReq.setNeedAuth(false);
+            SemanticQueryResp response =
+                    queryService.queryByReq(querySqlReq, User.getDefaultUser());
+            if (Objects.nonNull(response)
+                    && CollectionUtils.isNotEmpty(response.getResultList())) {
+                for (Map<String, Object> line : response.getResultList()) {
+                    if (Objects.isNull(line) || line.isEmpty()) {
+                        continue;
+                    }
+                    Object value = line.values().iterator().next();
+                    if (Objects.nonNull(value)) {
+                        String dateStr = value.toString().trim();
+                        if (dateStr.contains(" ")) {
+                            dateStr = dateStr.split(" ")[0];
+                        } else if (dateStr.contains("T")) {
+                            dateStr = dateStr.split("T")[0];
+                        }
+                        return dateStr;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.info("query latest data time error, modelId:{}, partition:{}", modelId,
+                    partitionBizName, e);
+        }
+        return null;
+    }
+
+
 }

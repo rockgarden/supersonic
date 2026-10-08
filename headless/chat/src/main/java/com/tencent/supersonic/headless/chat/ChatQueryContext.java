@@ -13,11 +13,7 @@ import com.tencent.supersonic.headless.chat.query.SemanticQuery;
 import lombok.Data;
 
 import java.io.Serializable;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Data
@@ -66,5 +62,15 @@ public class ChatQueryContext implements Serializable {
         SemanticSchema semanticSchema = this.getSemanticSchema();
         DataSetSchema dataSetSchema = semanticSchema.getDataSetSchemaMap().get(dataSetId);
         return dataSetSchema.containsPartitionDimensions();
+    }
+    @JsonIgnore
+    private Map<Long, String> dataSetIdToLatestDataTime = new HashMap<>();
+
+    public String getLatestDataTime(Long dataSetId) {
+        return dataSetIdToLatestDataTime.get(dataSetId);
+    }
+
+    public void setLatestDataTime(Long dataSetId, String latestDataTime) {
+        dataSetIdToLatestDataTime.put(dataSetId, latestDataTime);
     }
 }

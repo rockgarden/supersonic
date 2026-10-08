@@ -33,11 +33,23 @@ public class LLMResponseService {
         }
         LLMSemanticQuery semanticQuery = QueryManager.createLLMQuery(LLMSqlQuery.QUERY_MODE);
         SemanticParseInfo parseInfo = semanticQuery.getParseInfo();
-        parseInfo.setDataSet(queryCtx.getSemanticSchema().getDataSet(parseResult.getDataSetId()));
-        parseInfo.setQueryConfig(
-                queryCtx.getSemanticSchema().getQueryConfig(parseResult.getDataSetId()));
-        parseInfo.getElementMatches()
-                .addAll(queryCtx.getMapInfo().getMatchedElements(parseInfo.getDataSetId()));
+        SchemaElement dataSet = queryCtx.getSemanticSchema() != null
+                ? queryCtx.getSemanticSchema().getDataSet(parseResult.getDataSetId())
+                : null;
+        if (dataSet == null && parseResult.getDataSetId() != null) {
+            dataSet = new SchemaElement();
+            dataSet.setId(parseResult.getDataSetId());
+            dataSet.setName(Constants.TABLE_PREFIX + parseResult.getDataSetId());
+        }
+        parseInfo.setDataSet(dataSet);
+        if (queryCtx.getSemanticSchema() != null) {
+            parseInfo.setQueryConfig(
+                    queryCtx.getSemanticSchema().getQueryConfig(parseResult.getDataSetId()));
+        }
+        if (queryCtx.getMapInfo() != null && parseInfo.getDataSetId() != null) {
+            parseInfo.getElementMatches()
+                    .addAll(queryCtx.getMapInfo().getMatchedElements(parseInfo.getDataSetId()));
+        }
 
         Map<String, Object> properties = new HashMap<>();
         properties.put(Constants.CONTEXT, parseResult);
@@ -54,13 +66,18 @@ public class LLMResponseService {
         parseInfo.getSqlInfo().setParsedS2SQL(s2SQL);
         parseInfo.getSqlInfo().setCorrectedS2SQL(s2SQL);
 
-        DataSetSchema dataSetSchema =
-                queryCtx.getSemanticSchema().getDataSetSchemaMap().get(parseInfo.getDataSetId());
-        SchemaElement partitionDimension = dataSetSchema.getPartitionDimension();
-        if (Objects.nonNull(partitionDimension)) {
-            DateConf dateConf = new DateConf();
-            dateConf.setDateField(partitionDimension.getName());
-            parseInfo.setDateInfo(dateConf);
+        DataSetSchema dataSetSchema = (queryCtx.getSemanticSchema() != null
+                && queryCtx.getSemanticSchema().getDataSetSchemaMap() != null
+                && parseInfo.getDataSetId() != null)
+                ? queryCtx.getSemanticSchema().getDataSetSchemaMap().get(parseInfo.getDataSetId())
+                : null;
+        if (dataSetSchema != null) {
+            SchemaElement partitionDimension = dataSetSchema.getPartitionDimension();
+            if (Objects.nonNull(partitionDimension)) {
+                DateConf dateConf = new DateConf();
+                dateConf.setDateField(partitionDimension.getName());
+                parseInfo.setDateInfo(dateConf);
+            }
         }
         queryCtx.getCandidateQueries().add(semanticQuery);
     }

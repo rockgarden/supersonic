@@ -6,5 +6,7 @@ public enum TimeMode {
     // a period of date from N days ago to today
     RECENT,
     // a period of date from the first day of current month/year to today
-    CURRENT
+    CURRENT,
+
+    NEWRECENT
 }

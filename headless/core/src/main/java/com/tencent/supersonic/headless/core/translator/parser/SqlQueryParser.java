@@ -10,16 +10,14 @@ import com.tencent.supersonic.common.pojo.enums.EngineType;
 import com.tencent.supersonic.common.util.ContextUtils;
 import com.tencent.supersonic.headless.api.pojo.SchemaItem;
 import com.tencent.supersonic.headless.api.pojo.enums.AggOption;
-import com.tencent.supersonic.headless.api.pojo.response.DimSchemaResp;
-import com.tencent.supersonic.headless.api.pojo.response.MetricSchemaResp;
-import com.tencent.supersonic.headless.api.pojo.response.QueryState;
-import com.tencent.supersonic.headless.api.pojo.response.SemanticSchemaResp;
+import com.tencent.supersonic.headless.api.pojo.response.*;
 import com.tencent.supersonic.headless.core.pojo.Ontology;
 import com.tencent.supersonic.headless.core.pojo.OntologyQuery;
 import com.tencent.supersonic.headless.core.pojo.QueryStatement;
 import com.tencent.supersonic.headless.core.pojo.SqlQuery;
 import com.tencent.supersonic.headless.core.utils.SqlGenerateUtils;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.springframework.stereotype.Component;
@@ -49,9 +47,14 @@ public class SqlQueryParser implements QueryParser {
         Set<String> queryAliases = SqlSelectHelper.getAliasFields(sqlQuery.getSql());
         List<Pair<String, String>> ontologyMetricsDimensionsAndBizName =
                 Collections.synchronizedList(new ArrayList<>());
-        queryFields.removeAll(queryAliases);
+        Set<String> pureAliases = new HashSet<>(queryAliases);
+        pureAliases.removeAll(queryFields);
+        queryFields.removeAll(pureAliases);
         Ontology ontology = queryStatement.getOntology();
-        OntologyQuery ontologyQuery = buildOntologyQuery(ontology, queryFields);
+       // OntologyQuery ontologyQuery = buildOntologyQuery(ontology, queryFields);
+        List<String> fieldsWithoutAliases = new ArrayList<>(queryFields);
+        fieldsWithoutAliases.removeAll(pureAliases);
+        OntologyQuery ontologyQuery = buildOntologyQuery(ontology, fieldsWithoutAliases, queryFields);
         Set<String> queryFieldsSet = new HashSet<>(queryFields);
         ontologyQuery.getMetrics().forEach(m -> {
             ontologyMetricsDimensionsAndBizName.add(Pair.of(m.getName(), m.getBizName()));
@@ -101,8 +104,23 @@ public class SqlQueryParser implements QueryParser {
 
     private boolean allFieldMatched(Set<String> queryFields,
             List<Pair<String, String>> ontologyMetricsDimensionsAndBizName) {
+        if (CollectionUtils.isEmpty(queryFields)) {
+            return true;
+        }
+        if (CollectionUtils.isEmpty(ontologyMetricsDimensionsAndBizName)) {
+            return false;
+        }
+        Set<String> matchedFields = new HashSet<>();
         for (Pair<String, String> pair : ontologyMetricsDimensionsAndBizName) {
-            if (!(queryFields.contains(pair.getLeft()) || queryFields.contains(pair.getRight()))) {
+            if (pair.getLeft() != null) {
+                matchedFields.add(pair.getLeft());
+            }
+            if (pair.getRight() != null) {
+                matchedFields.add(pair.getRight());
+            }
+        }
+        for (String field : queryFields) {
+            if (!matchedFields.contains(field)) {
                 return false;
             }
         }
@@ -198,7 +216,7 @@ public class SqlQueryParser implements QueryParser {
         queryStatement.getSqlQuery().setSql(newSql);
     }
 
-    private OntologyQuery buildOntologyQuery(Ontology ontology, List<String> queryFields) {
+   /* private OntologyQuery buildOntologyQuery(Ontology ontology, List<String> queryFields) {
         OntologyQuery ontologyQuery = new OntologyQuery();
         Set<String> fields = Sets.newHashSet(queryFields);
 
@@ -278,6 +296,99 @@ public class SqlQueryParser implements QueryParser {
         }
 
         return ontologyQuery;
-    }
+    }*/
+   private OntologyQuery buildOntologyQuery(Ontology ontology, List<String> queryFields,
+                                            List<String> originalQueryFields) {
+       OntologyQuery ontologyQuery = new OntologyQuery();
+       // populate fields for diagnostic logging (was previously empty, causing misleading error logs)
+       if (!CollectionUtils.isEmpty(originalQueryFields)) {
+           ontologyQuery.setFields(Sets.newHashSet(originalQueryFields));
+       }
+       Set<String> fields = Sets.newHashSet(queryFields);
 
+       // find belonging model for every querying metrics
+       ontology.getMetricMap().entrySet().forEach(entry -> {
+           String modelName = entry.getKey();
+           entry.getValue().forEach(m -> {
+               if (fields.contains(m.getName()) || fields.contains(m.getBizName())) {
+                   ModelResp model = ontology.getModelMap().get(modelName);
+                   if (model != null) {
+                       ontologyQuery.getModelMap().put(modelName, model);
+                   }
+                   ontologyQuery.getMetricMap().computeIfAbsent(modelName, k -> Sets.newHashSet())
+                           .add(m);
+                   fields.remove(m.getName());
+                   fields.remove(m.getBizName());
+               }
+           });
+       });
+
+       // first try to find all querying dimensions in the models with querying metrics.
+       ontology.getDimensionMap().entrySet().stream()
+               .filter(entry -> ontologyQuery.getMetricMap().containsKey(entry.getKey()))
+               .forEach(entry -> {
+                   String modelName = entry.getKey();
+                   entry.getValue().forEach(d -> {
+                       if (fields.contains(d.getName()) || fields.contains(d.getBizName())) {
+                           ModelResp model = ontology.getModelMap().get(modelName);
+                           if (model != null) {
+                               ontologyQuery.getModelMap().put(modelName, model);
+                           }
+                           ontologyQuery.getDimensionMap()
+                                   .computeIfAbsent(modelName, k -> Sets.newHashSet()).add(d);
+                           fields.remove(d.getName());
+                           fields.remove(d.getBizName());
+                       }
+                   });
+               });
+
+       // second, try to find a model that has all the remaining fields, such that no further join
+       // is needed.
+       if (!fields.isEmpty()) {
+           Map<String, Set<DimSchemaResp>> model2dims = new HashMap<>();
+           ontology.getDimensionMap().entrySet().forEach(entry -> {
+               String modelName = entry.getKey();
+               entry.getValue().forEach(d -> {
+                   if (fields.contains(d.getName()) || fields.contains(d.getBizName())) {
+                       model2dims.computeIfAbsent(modelName, k -> Sets.newHashSet()).add(d);
+                   }
+               });
+           });
+           Optional<Map.Entry<String, Set<DimSchemaResp>>> modelEntry = model2dims.entrySet()
+                   .stream().filter(entry -> entry.getValue().size() == fields.size()).findFirst();
+           if (modelEntry.isPresent()) {
+               ontologyQuery.getDimensionMap().put(modelEntry.get().getKey(),
+                       modelEntry.get().getValue());
+               ModelResp model = ontology.getModelMap().get(modelEntry.get().getKey());
+               if (model != null) {
+                   ontologyQuery.getModelMap().put(modelEntry.get().getKey(), model);
+               }
+               fields.clear();
+           }
+       }
+
+       // finally if there are still fields not found belonging models, try to find in the models
+       // iteratively
+       if (!fields.isEmpty()) {
+           ontology.getDimensionMap().entrySet().forEach(entry -> {
+               String modelName = entry.getKey();
+               if (!ontologyQuery.getDimensionMap().containsKey(modelName)) {
+                   entry.getValue().forEach(d -> {
+                       if (fields.contains(d.getName()) || fields.contains(d.getBizName())) {
+                           ModelResp model = ontology.getModelMap().get(modelName);
+                           if (model != null) {
+                               ontologyQuery.getModelMap().put(modelName, model);
+                           }
+                           ontologyQuery.getDimensionMap()
+                                   .computeIfAbsent(modelName, k -> Sets.newHashSet()).add(d);
+                           fields.remove(d.getName());
+                           fields.remove(d.getBizName());
+                       }
+                   });
+               }
+           });
+       }
+
+       return ontologyQuery;
+   }
 }

@@ -222,12 +222,16 @@ class SqlReplaceHelperTest {
                 + "AND 数据日期 <= '2024-10-09' GROUP BY 用户";
 
         replaceSql = SqlReplaceHelper.replaceTable(sql, "t_1");
-
         Assert.assertEquals("WITH _部门访问次数_ AS (SELECT 部门, SUM(访问次数) AS _总访问次数_ FROM t_1 "
                 + "WHERE 数据日期 >= '2024-07-11' AND 数据日期 <= '2024-10-09' GROUP BY 部门 HAVING SUM(访问次数) > 100) "
                 + "SELECT 用户, SUM(访问次数) AS _访问次数汇总_ FROM t_1 WHERE 部门 IN (SELECT 部门 FROM _部门访问次数_) "
                 + "AND 数据日期 >= '2024-07-11' AND 数据日期 <= '2024-10-09' GROUP BY 用户", replaceSql);
+
+        String testBacktickSql = "SELECT max(report_month) AS report_month FROM `非现治超点位信息`";
+        String replacedBacktickSql = SqlReplaceHelper.replaceTable(testBacktickSql, "tbl_34");
+        Assert.assertEquals("SELECT max(report_month) AS report_month FROM tbl_34", replacedBacktickSql);
     }
+
 
     @Test
     void testReplaceFunctionName() {

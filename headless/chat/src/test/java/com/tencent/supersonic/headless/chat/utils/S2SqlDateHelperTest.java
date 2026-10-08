@@ -88,4 +88,22 @@ class S2SqlDateHelperTest {
         assert dateRange.getLeft().equals("2021-09-21");
         assert dateRange.getRight().equals("2021-09-21");
     }
+
+    @Test
+    void testNewRecentTimeMode() {
+        TimeDefaultConfig timeDefaultConfig = new TimeDefaultConfig();
+        timeDefaultConfig.setTimeMode(TimeMode.NEWRECENT);
+        timeDefaultConfig.setUnit(7);
+        timeDefaultConfig.setPeriod(DatePeriodEnum.DAY);
+
+        Pair<String, String> dateRange =
+                S2SqlDateHelper.calculateDateRange(1L, "2026-05-01", timeDefaultConfig, "yyyy-MM-dd");
+        assert dateRange.getLeft().equals("2026-04-24");
+        assert dateRange.getRight().equals("2026-05-01");
+
+        Pair<String, String> dateRangeFallback =
+                S2SqlDateHelper.calculateDateRange(1L, "", timeDefaultConfig, "yyyy-MM-dd");
+        assert dateRangeFallback.getLeft() != null;
+        assert dateRangeFallback.getRight() != null;
+    }
 }

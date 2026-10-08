@@ -125,7 +125,8 @@ public class DimValueAspect {
         log.debug("correctorSql after replacing:{}", sql);
         querySqlReq.setSql(sql);
         if (StringUtils.isEmpty(querySqlReq.getSqlInfo().getParsedS2SQL())
-                && StringUtils.isEmpty(querySqlReq.getSqlInfo().getCorrectedS2SQL())) {
+                && StringUtils.isEmpty(querySqlReq.getSqlInfo().getCorrectedS2SQL())
+                && StringUtils.isNotBlank(querySqlReq.getSqlInfo().getQuerySQL())) {
             querySqlReq.getSqlInfo().setQuerySQL(sql);
         }
         Map<String, Map<String, String>> techNameToBizName = getTechNameToBizName(dimensions);

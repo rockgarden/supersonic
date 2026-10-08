@@ -8,6 +8,7 @@ import com.tencent.supersonic.auth.api.authorization.response.AuthorizedResource
 import com.tencent.supersonic.auth.api.authorization.service.AuthService;
 import com.tencent.supersonic.common.jsqlparser.SqlAddHelper;
 import com.tencent.supersonic.common.jsqlparser.SqlReplaceHelper;
+import com.tencent.supersonic.common.jsqlparser.SqlSelectHelper;
 import com.tencent.supersonic.common.pojo.Filter;
 import com.tencent.supersonic.common.pojo.QueryAuthorization;
 import com.tencent.supersonic.common.pojo.User;
@@ -21,9 +22,11 @@ import com.tencent.supersonic.headless.api.pojo.request.QuerySqlReq;
 import com.tencent.supersonic.headless.api.pojo.request.QueryStructReq;
 import com.tencent.supersonic.headless.api.pojo.request.SchemaFilterReq;
 import com.tencent.supersonic.headless.api.pojo.request.SemanticQueryReq;
+import com.tencent.supersonic.headless.api.pojo.response.DataSetResp;
 import com.tencent.supersonic.headless.api.pojo.response.ModelResp;
 import com.tencent.supersonic.headless.api.pojo.response.SemanticQueryResp;
 import com.tencent.supersonic.headless.api.pojo.response.SemanticSchemaResp;
+import com.tencent.supersonic.headless.server.service.DataSetService;
 import com.tencent.supersonic.headless.server.service.ModelService;
 import com.tencent.supersonic.headless.server.service.SchemaService;
 import com.tencent.supersonic.headless.server.utils.QueryStructUtils;
@@ -62,6 +65,8 @@ public class S2DataPermissionAspect {
     private SchemaService schemaService;
     @Autowired
     private AuthService authService;
+    @Autowired
+    private DataSetService dataSetService;
 
     @Pointcut("@annotation(com.tencent.supersonic.headless.server.annotation.S2DataPermission)")
     private void s2PermissionCheck() {}
@@ -72,10 +77,38 @@ public class S2DataPermissionAspect {
         Object[] objects = joinPoint.getArgs();
         boolean needQueryData = true;
         SemanticQueryReq queryReq = null;
+        User user = (User) objects[1];
         if (objects[0] instanceof SemanticQueryReq) {
             queryReq = (SemanticQueryReq) objects[0];
             if (queryReq instanceof QuerySqlReq) {
                 QuerySqlReq sqlReq = (QuerySqlReq) queryReq;
+                if (StringUtils.isNotBlank(sqlReq.getSql())) {
+                    try {
+                        String tableName = SqlSelectHelper.getTableName(sqlReq.getSql());
+                        if (StringUtils.isNotBlank(tableName)) {
+                            Long dataSetId = dataSetService.getDataSetIdFromSql(sqlReq.getSql(), user);
+                            if (dataSetId != null && !dataSetId.equals(sqlReq.getDataSetId())) {
+                                sqlReq.setDataSetId(dataSetId);
+                                DataSetResp dataSetResp = dataSetService.getDataSet(dataSetId);
+                                if (dataSetResp != null) {
+                                    sqlReq.setDataSetName(dataSetResp.getName());
+                                }
+                            }
+                        }
+                    } catch (Exception e) {
+                        log.debug("getDataSetIdFromSql in aspect failed: {}", e.getMessage());
+                    }
+                }
+                if (sqlReq.needGetDataSetId()) {
+                    Long dataSetId = dataSetService.getDataSetIdFromSql(sqlReq.getSql(), user);
+                    sqlReq.setDataSetId(dataSetId);
+                }
+                if (sqlReq.getDataSetId() != null && StringUtils.isEmpty(sqlReq.getDataSetName())) {
+                    DataSetResp dataSetResp = dataSetService.getDataSet(sqlReq.getDataSetId());
+                    if (dataSetResp != null) {
+                        sqlReq.setDataSetName(dataSetResp.getName());
+                    }
+                }
                 if (sqlReq.getDataSetName() != null) {
                     String escapedTable = SqlReplaceHelper.escapeTableName(sqlReq.getDataSetName());
                     sqlReq.setSql(sqlReq.getSql().replaceAll(
@@ -91,7 +124,6 @@ public class S2DataPermissionAspect {
             log.info("needAuth is false, there is no need to check permissions.");
             return joinPoint.proceed();
         }
-        User user = (User) objects[1];
         if (Objects.isNull(user) || StringUtils.isEmpty(user.getName())) {
             throw new RuntimeException("please provide user information");
         }

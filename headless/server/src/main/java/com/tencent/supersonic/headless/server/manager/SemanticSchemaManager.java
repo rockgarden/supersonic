@@ -32,7 +32,7 @@ public class SemanticSchemaManager {
         this.schemaService = schemaService;
     }
 
-    public Ontology buildOntology(SemanticSchemaResp semanticSchemaResp) {
+    public synchronized  Ontology buildOntology(SemanticSchemaResp semanticSchemaResp) {
         Ontology ontology = new Ontology();
         Map<String, List<MetricSchemaResp>> model2Metrics = Maps.newHashMap();
         semanticSchemaResp.getMetrics().forEach(dim -> {
@@ -64,13 +64,29 @@ public class SemanticSchemaManager {
             ontology.setJoinRelations(
                     getJoinRelation(semanticSchemaResp.getModelRelas(), modelIdName));
         }
-        if (!dataModelYamlTpls.isEmpty()) {
+        /*if (!dataModelYamlTpls.isEmpty()) {
             Map<String, ModelResp> dataModelMap =
                     dataModelYamlTpls.stream().map(SemanticSchemaManager::getDataModel).collect(
                             Collectors.toMap(ModelResp::getName, item -> item, (k1, k2) -> k1));
             ontology.setModelMap(dataModelMap);
+        }*/
+        if (!dataModelYamlTpls.isEmpty()) {
+            // 主路径：从 YAML 模板构建
+            // 注意：YAML 模板的 name 来自 modelResp.getBizName()
+            // 所以 getName() 返回的是 bizName，与查询 key 一致
+            Map<String, ModelResp> dataModelMap =
+                    dataModelYamlTpls.stream().map(SemanticSchemaManager::getDataModel).collect(
+                            Collectors.toMap(ModelResp::getName, item -> item, (k1, k2) -> k1));
+            ontology.setModelMap(dataModelMap);
+        } else if (!CollectionUtils.isEmpty(semanticSchemaResp.getModelResps())) {
+            // 深拷贝 ModelResp，避免多线程共享 Guava Cache 中的同一实例
+            Map<String, ModelResp> modelMap = semanticSchemaResp.getModelResps().stream()
+                    .map(m -> Ontology.deepCopyModelResp(m))
+                    .collect(Collectors.toMap(ModelResp::getBizName, m -> m, (k1, k2) -> k1));
+            ontology.setModelMap(modelMap);
+        } else {
+            log.warn("Both dataModelYamlTpls and modelResps are empty...");
         }
-
         return ontology;
     }
 
