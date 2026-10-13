@@ -10,10 +10,12 @@ import com.tencent.supersonic.common.pojo.User;
 import com.tencent.supersonic.common.pojo.enums.AuthType;
 import com.tencent.supersonic.common.pojo.enums.StatusEnum;
 import com.tencent.supersonic.common.pojo.enums.TypeEnums;
+import com.tencent.supersonic.common.pojo.exception.InvalidArgumentException;
 import com.tencent.supersonic.common.util.JsonUtil;
 import com.tencent.supersonic.headless.api.pojo.*;
 import com.tencent.supersonic.headless.api.pojo.enums.SchemaType;
 import com.tencent.supersonic.headless.api.pojo.request.DataSetFilterReq;
+import com.tencent.supersonic.headless.api.pojo.request.DomainSchemaFilterReq;
 import com.tencent.supersonic.headless.api.pojo.request.ItemUseReq;
 import com.tencent.supersonic.headless.api.pojo.request.SchemaFilterReq;
 import com.tencent.supersonic.headless.api.pojo.response.*;
@@ -205,13 +207,21 @@ public class SchemaServiceImpl implements SchemaService {
         return dataSetSchemaResps;
     }
 
+    @Override
     public List<ModelSchemaResp> fetchModelSchemaResps(List<Long> modelIds) {
+        return fetchModelSchemaResps(modelIds, true);
+    }
+
+    @Override
+    public List<ModelSchemaResp> fetchModelSchemaResps(List<Long> modelIds, Boolean onlineOnly) {
         List<ModelSchemaResp> modelSchemaResps = Lists.newArrayList();
         if (CollectionUtils.isEmpty(modelIds)) {
             return modelSchemaResps;
         }
         MetaFilter metaFilter = new MetaFilter(modelIds);
-        metaFilter.setStatus(StatusEnum.ONLINE.getCode());
+        if (Boolean.TRUE.equals(onlineOnly)) {
+            metaFilter.setStatus(StatusEnum.ONLINE.getCode());
+        }
         Map<Long, List<MetricResp>> metricRespMap = metricService.getMetrics(metaFilter).stream()
                 .collect(Collectors.groupingBy(MetricResp::getModelId));
         Map<Long, List<DimensionResp>> dimensionRespsMap =
@@ -222,7 +232,10 @@ public class SchemaServiceImpl implements SchemaService {
         Map<Long, ModelResp> modelMap = modelService.getModelMap(modelFilter);
         for (Long modelId : modelIds) {
             ModelResp modelResp = modelMap.get(modelId);
-            if (modelResp == null || !StatusEnum.ONLINE.getCode().equals(modelResp.getStatus())) {
+            if (modelResp == null) {
+                continue;
+            }
+            if (Boolean.TRUE.equals(onlineOnly) && !StatusEnum.ONLINE.getCode().equals(modelResp.getStatus())) {
                 continue;
             }
             List<MetricResp> metricResps =
@@ -243,6 +256,42 @@ public class SchemaServiceImpl implements SchemaService {
             modelSchemaResps.add(modelSchemaResp);
         }
         return modelSchemaResps;
+    }
+
+    @Override
+    public DomainModelSchemaResp getDomainModelSchema(DomainSchemaFilterReq filterReq) {
+        if (filterReq == null || filterReq.getDomainId() == null) {
+            throw new InvalidArgumentException("domainId 不能为空");
+        }
+        Long domainId = filterReq.getDomainId();
+        DomainResp domainResp = domainService.getDomain(domainId);
+
+        List<Long> domainIds = Lists.newArrayList(domainId);
+        boolean includeChildDomains = filterReq.getIncludeChildDomains() == null || filterReq.getIncludeChildDomains();
+        List<ModelResp> modelResps = includeChildDomains
+                ? modelService.getAllModelByDomainIds(domainIds)
+                : modelService.getModelByDomainIds(domainIds);
+
+        List<Long> modelIds = Lists.newArrayList();
+        if (!CollectionUtils.isEmpty(modelResps)) {
+            modelIds = modelResps.stream().map(ModelResp::getId).collect(Collectors.toList());
+        }
+
+        if (!CollectionUtils.isEmpty(filterReq.getModelIds())) {
+            modelIds.retainAll(filterReq.getModelIds());
+        }
+
+        boolean onlineOnly = filterReq.getOnlineOnly() == null || filterReq.getOnlineOnly();
+        List<ModelSchemaResp> modelSchemaResps = fetchModelSchemaResps(modelIds, onlineOnly);
+
+        DomainModelSchemaResp resp = new DomainModelSchemaResp();
+        resp.setDomainId(domainId);
+        if (domainResp != null) {
+            resp.setDomainName(domainResp.getName());
+            resp.setDomainBizName(domainResp.getBizName());
+        }
+        resp.setModelSchemaResps(modelSchemaResps);
+        return resp;
     }
 
     private void fillCnt(List<DataSetSchemaResp> dataSetSchemaResps, List<ItemUseResp> statInfos) {

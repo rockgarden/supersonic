@@ -7,6 +7,7 @@ import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.ItemDateFilter;
 import com.tencent.supersonic.headless.api.pojo.MetaFilter;
 import com.tencent.supersonic.headless.api.pojo.SemanticSchema;
+import com.tencent.supersonic.headless.api.pojo.request.DomainSchemaFilterReq;
 import com.tencent.supersonic.headless.api.pojo.request.ItemUseReq;
 import com.tencent.supersonic.headless.api.pojo.request.SchemaFilterReq;
 import com.tencent.supersonic.headless.api.pojo.response.*;
@@ -30,6 +31,10 @@ public interface SchemaService {
     SemanticSchemaResp fetchSemanticSchema(SchemaFilterReq schemaFilterReq);
 
     List<ModelSchemaResp> fetchModelSchemaResps(List<Long> modelIds);
+
+    List<ModelSchemaResp> fetchModelSchemaResps(List<Long> modelIds, Boolean onlineOnly);
+
+    DomainModelSchemaResp getDomainModelSchema(DomainSchemaFilterReq filterReq);
 
     List<DimensionResp> getDimensions(MetaFilter metaFilter);
 
