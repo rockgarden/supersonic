@@ -24,7 +24,7 @@ import java.util.Arrays;
 import java.util.List;
 
 @RestController
-@RequestMapping("/api/semantic/dataSet")
+@RequestMapping({"/api/semantic/dataSet","/openapi/semantic/dataSet"})
 public class DataSetController {
 
     @Autowired
