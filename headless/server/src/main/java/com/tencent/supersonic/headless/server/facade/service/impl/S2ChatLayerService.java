@@ -114,15 +114,21 @@ public class S2ChatLayerService implements ChatLayerService {
         Long dataSetId = querySqlReq.getDataSetId();
         if (Objects.isNull(dataSetId)) {
             dataSetId = dataSetService.getDataSetIdFromSql(querySqlReq.getSql(), user);
+            querySqlReq.setDataSetId(dataSetId);
         }
         if (semanticSchema == null || semanticSchema.getDataSet(dataSetId) == null) {
             semanticSchema = schemaService.getSemanticSchema(Sets.newHashSet(dataSetId));
             queryCtx.setSemanticSchema(semanticSchema);
         }
-        chatWorkflowEngine.fillLatestDataTime(queryCtx);
+        queryCtx.setLatestDataTimeProvider(id -> chatWorkflowEngine.fillLatestDataTime(queryCtx, id));
         SchemaElement dataSet = semanticSchema.getDataSet(dataSetId);
         semanticParseInfo.setDataSet(dataSet);
         semanticParseInfo.setQueryConfig(semanticSchema.getQueryConfig(dataSetId));
+        if (dataSetId != null) {
+            chatWorkflowEngine.fillLatestDataTime(queryCtx, dataSetId);
+        } else {
+            chatWorkflowEngine.fillLatestDataTime(queryCtx);
+        }
         ComponentFactory.getSemanticCorrectors().forEach(corrector -> {
             if (!(corrector instanceof GrammarCorrector
                     || (corrector instanceof SchemaCorrector))) {

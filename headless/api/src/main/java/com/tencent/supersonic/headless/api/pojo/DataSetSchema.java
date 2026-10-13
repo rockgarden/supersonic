@@ -86,11 +86,21 @@ public class DataSetSchema implements Serializable {
     }
 
     public boolean containsPartitionDimensions() {
-        return dimensions.stream().anyMatch(SchemaElement::isPartitionTime);
+        return dimensions.stream().anyMatch(this::isPartitionOrTimeDimension);
     }
 
     public SchemaElement getPartitionDimension() {
-        return dimensions.stream().filter(SchemaElement::isPartitionTime).findFirst().orElse(null);
+        return dimensions.stream().filter(SchemaElement::isPartitionTime).findFirst()
+                .orElseGet(() -> dimensions.stream().filter(this::isPartitionOrTimeDimension).findFirst().orElse(null));
+    }
+
+    private boolean isPartitionOrTimeDimension(SchemaElement dimension) {
+        if (dimension == null) {
+            return false;
+        }
+        return dimension.isPartitionTime()
+                || dimension.isTimeDimension()
+                || StringUtils.isNotBlank(dimension.getTimeFormat());
     }
 
     public SchemaElement getPrimaryKey() {
@@ -107,6 +117,12 @@ public class DataSetSchema implements Serializable {
             String partitionTimeFormat = dimension.getPartitionTimeFormat();
             if (StringUtils.isNotBlank(partitionTimeFormat)) {
                 return partitionTimeFormat;
+            }
+        }
+        for (SchemaElement dimension : dimensions) {
+            String timeFormat = dimension.getTimeFormat();
+            if (StringUtils.isNotBlank(timeFormat)) {
+                return timeFormat;
             }
         }
         return null;

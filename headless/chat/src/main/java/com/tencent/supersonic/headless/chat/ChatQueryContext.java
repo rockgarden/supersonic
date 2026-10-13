@@ -12,8 +12,11 @@ import com.tencent.supersonic.headless.api.pojo.response.ParseResp;
 import com.tencent.supersonic.headless.chat.query.SemanticQuery;
 import lombok.Data;
 
+import org.apache.commons.lang3.StringUtils;
+
 import java.io.Serializable;
 import java.util.*;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Data
@@ -25,6 +28,11 @@ public class ChatQueryContext implements Serializable {
     private List<SemanticQuery> candidateQueries = new ArrayList<>();
     private SchemaMapInfo mapInfo = new SchemaMapInfo();
     private boolean isAgentEnabled;
+    /**
+     * AgentDataSetMapper 选出的唯一数据集（refine 后的 bestDataSetId），
+     * HeuristicDataSetResolver 应优先使用此字段，不再重新打分排序。
+     */
+    private Set<Long> agentSelectedDataSetIds;
     @JsonIgnore
     private SemanticSchema semanticSchema;
     private ChatWorkflowState chatWorkflowState;
@@ -59,15 +67,39 @@ public class ChatQueryContext implements Serializable {
     }
 
     public boolean containsPartitionDimensions(Long dataSetId) {
+        if (dataSetId == null) {
+            return false;
+        }
         SemanticSchema semanticSchema = this.getSemanticSchema();
+        if (semanticSchema == null || semanticSchema.getDataSetSchemaMap() == null) {
+            return false;
+        }
         DataSetSchema dataSetSchema = semanticSchema.getDataSetSchemaMap().get(dataSetId);
-        return dataSetSchema.containsPartitionDimensions();
+        return dataSetSchema != null && dataSetSchema.containsPartitionDimensions();
     }
+
     @JsonIgnore
     private Map<Long, String> dataSetIdToLatestDataTime = new HashMap<>();
 
+    @JsonIgnore
+    private Function<Long, String> latestDataTimeProvider;
+
+    public void setLatestDataTimeProvider(Function<Long, String> latestDataTimeProvider) {
+        this.latestDataTimeProvider = latestDataTimeProvider;
+    }
+
     public String getLatestDataTime(Long dataSetId) {
-        return dataSetIdToLatestDataTime.get(dataSetId);
+        if (dataSetId == null) {
+            return null;
+        }
+        String latestTime = dataSetIdToLatestDataTime.get(dataSetId);
+        if (StringUtils.isBlank(latestTime) && latestDataTimeProvider != null) {
+            latestTime = latestDataTimeProvider.apply(dataSetId);
+            if (StringUtils.isNotBlank(latestTime)) {
+                dataSetIdToLatestDataTime.put(dataSetId, latestTime);
+            }
+        }
+        return latestTime;
     }
 
     public void setLatestDataTime(Long dataSetId, String latestDataTime) {

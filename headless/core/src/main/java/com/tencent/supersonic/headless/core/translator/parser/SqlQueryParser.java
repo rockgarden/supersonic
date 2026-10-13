@@ -58,15 +58,37 @@ public class SqlQueryParser implements QueryParser {
         Set<String> queryFieldsSet = new HashSet<>(queryFields);
         ontologyQuery.getMetrics().forEach(m -> {
             ontologyMetricsDimensionsAndBizName.add(Pair.of(m.getName(), m.getBizName()));
+            Set<String> candidateNames = getCandidateNames(m.getName(), m.getBizName(), m.getAlias());
+            candidateNames.forEach(cn -> ontologyMetricsDimensionsAndBizName.add(Pair.of(cn, m.getBizName())));
         });
         ontologyQuery.getDimensions().forEach(d -> {
             ontologyMetricsDimensionsAndBizName.add(Pair.of(d.getName(), d.getBizName()));
+            Set<String> candidateNames = getCandidateNames(d.getName(), d.getBizName(), d.getAlias());
+            candidateNames.forEach(cn -> ontologyMetricsDimensionsAndBizName.add(Pair.of(cn, d.getBizName())));
         });
         // check if there are fields not matched with any metric or dimension
         if (!allFieldMatched(queryFieldsSet, ontologyMetricsDimensionsAndBizName)) {
             List<String> semanticFields = Lists.newArrayList();
-            ontologyQuery.getMetrics().forEach(m -> semanticFields.add(m.getName()));
-            ontologyQuery.getDimensions().forEach(d -> semanticFields.add(d.getName()));
+            ontologyQuery.getMetrics().forEach(m -> {
+                semanticFields.add(m.getName());
+                if (StringUtils.isNotBlank(m.getAlias())) {
+                    semanticFields.add(m.getAlias());
+                }
+                List<String> aliasList = SchemaItem.getAliasList(m.getAlias());
+                if (CollectionUtils.isNotEmpty(aliasList)) {
+                    semanticFields.addAll(aliasList);
+                }
+            });
+            ontologyQuery.getDimensions().forEach(d -> {
+                semanticFields.add(d.getName());
+                if (StringUtils.isNotBlank(d.getAlias())) {
+                    semanticFields.add(d.getAlias());
+                }
+                List<String> aliasList = SchemaItem.getAliasList(d.getAlias());
+                if (CollectionUtils.isNotEmpty(aliasList)) {
+                    semanticFields.addAll(aliasList);
+                }
+            });
             String errMsg =
                     String.format("Querying columns[%s] not matched with semantic fields[%s].",
                             queryFields, semanticFields);
@@ -184,12 +206,8 @@ public class SqlQueryParser implements QueryParser {
             String bizName) {
         Set<Pair<String, String>> elements = new HashSet<>();
         elements.add(Pair.of(name, bizName));
-        if (StringUtils.isNotBlank(aliasStr)) {
-            List<String> aliasList = SchemaItem.getAliasList(aliasStr);
-            for (String alias : aliasList) {
-                elements.add(Pair.of(alias, bizName));
-            }
-        }
+        Set<String> candidateNames = getCandidateNames(name, bizName, aliasStr);
+        candidateNames.forEach(cn -> elements.add(Pair.of(cn, bizName)));
         return elements.stream();
     }
 
@@ -297,98 +315,129 @@ public class SqlQueryParser implements QueryParser {
 
         return ontologyQuery;
     }*/
-   private OntologyQuery buildOntologyQuery(Ontology ontology, List<String> queryFields,
-                                            List<String> originalQueryFields) {
-       OntologyQuery ontologyQuery = new OntologyQuery();
-       // populate fields for diagnostic logging (was previously empty, causing misleading error logs)
-       if (!CollectionUtils.isEmpty(originalQueryFields)) {
-           ontologyQuery.setFields(Sets.newHashSet(originalQueryFields));
-       }
-       Set<String> fields = Sets.newHashSet(queryFields);
+    private OntologyQuery buildOntologyQuery(Ontology ontology, List<String> queryFields,
+                                             List<String> originalQueryFields) {
+        OntologyQuery ontologyQuery = new OntologyQuery();
+        // populate fields for diagnostic logging (was previously empty, causing misleading error logs)
+        if (!CollectionUtils.isEmpty(originalQueryFields)) {
+            ontologyQuery.setFields(Sets.newHashSet(originalQueryFields));
+        }
+        Set<String> fields = Sets.newHashSet(queryFields);
 
-       // find belonging model for every querying metrics
-       ontology.getMetricMap().entrySet().forEach(entry -> {
-           String modelName = entry.getKey();
-           entry.getValue().forEach(m -> {
-               if (fields.contains(m.getName()) || fields.contains(m.getBizName())) {
-                   ModelResp model = ontology.getModelMap().get(modelName);
-                   if (model != null) {
-                       ontologyQuery.getModelMap().put(modelName, model);
-                   }
-                   ontologyQuery.getMetricMap().computeIfAbsent(modelName, k -> Sets.newHashSet())
-                           .add(m);
-                   fields.remove(m.getName());
-                   fields.remove(m.getBizName());
-               }
-           });
-       });
+        // find belonging model for every querying metrics
+        ontology.getMetricMap().entrySet().forEach(entry -> {
+            String modelName = entry.getKey();
+            entry.getValue().forEach(m -> {
+                Set<String> allNames = getCandidateNames(m.getName(), m.getBizName(), m.getAlias());
+                if (allNames.stream().anyMatch(fields::contains)) {
+                    ModelResp model = ontology.getModelMap().get(modelName);
+                    if (model != null) {
+                        ontologyQuery.getModelMap().put(modelName, model);
+                    }
+                    ontologyQuery.getMetricMap().computeIfAbsent(modelName, k -> Sets.newHashSet())
+                            .add(m);
+                    fields.removeAll(allNames);
+                }
+            });
+        });
 
-       // first try to find all querying dimensions in the models with querying metrics.
-       ontology.getDimensionMap().entrySet().stream()
-               .filter(entry -> ontologyQuery.getMetricMap().containsKey(entry.getKey()))
-               .forEach(entry -> {
-                   String modelName = entry.getKey();
-                   entry.getValue().forEach(d -> {
-                       if (fields.contains(d.getName()) || fields.contains(d.getBizName())) {
-                           ModelResp model = ontology.getModelMap().get(modelName);
-                           if (model != null) {
-                               ontologyQuery.getModelMap().put(modelName, model);
-                           }
-                           ontologyQuery.getDimensionMap()
-                                   .computeIfAbsent(modelName, k -> Sets.newHashSet()).add(d);
-                           fields.remove(d.getName());
-                           fields.remove(d.getBizName());
-                       }
-                   });
-               });
+        // first try to find all querying dimensions in the models with querying metrics.
+        ontology.getDimensionMap().entrySet().stream()
+                .filter(entry -> ontologyQuery.getMetricMap().containsKey(entry.getKey()))
+                .forEach(entry -> {
+                    String modelName = entry.getKey();
+                    entry.getValue().forEach(d -> {
+                        Set<String> allNames = getCandidateNames(d.getName(), d.getBizName(), d.getAlias());
+                        if (allNames.stream().anyMatch(fields::contains)) {
+                            ModelResp model = ontology.getModelMap().get(modelName);
+                            if (model != null) {
+                                ontologyQuery.getModelMap().put(modelName, model);
+                            }
+                            ontologyQuery.getDimensionMap()
+                                    .computeIfAbsent(modelName, k -> Sets.newHashSet()).add(d);
+                            fields.removeAll(allNames);
+                        }
+                    });
+                });
 
-       // second, try to find a model that has all the remaining fields, such that no further join
-       // is needed.
-       if (!fields.isEmpty()) {
-           Map<String, Set<DimSchemaResp>> model2dims = new HashMap<>();
-           ontology.getDimensionMap().entrySet().forEach(entry -> {
-               String modelName = entry.getKey();
-               entry.getValue().forEach(d -> {
-                   if (fields.contains(d.getName()) || fields.contains(d.getBizName())) {
-                       model2dims.computeIfAbsent(modelName, k -> Sets.newHashSet()).add(d);
-                   }
-               });
-           });
-           Optional<Map.Entry<String, Set<DimSchemaResp>>> modelEntry = model2dims.entrySet()
-                   .stream().filter(entry -> entry.getValue().size() == fields.size()).findFirst();
-           if (modelEntry.isPresent()) {
-               ontologyQuery.getDimensionMap().put(modelEntry.get().getKey(),
-                       modelEntry.get().getValue());
-               ModelResp model = ontology.getModelMap().get(modelEntry.get().getKey());
-               if (model != null) {
-                   ontologyQuery.getModelMap().put(modelEntry.get().getKey(), model);
-               }
-               fields.clear();
-           }
-       }
+        // second, try to find a model that has all the remaining fields, such that no further join
+        // is needed.
+        if (!fields.isEmpty()) {
+            Map<String, Set<DimSchemaResp>> model2dims = new HashMap<>();
+            ontology.getDimensionMap().entrySet().forEach(entry -> {
+                String modelName = entry.getKey();
+                entry.getValue().forEach(d -> {
+                    Set<String> allNames = getCandidateNames(d.getName(), d.getBizName(), d.getAlias());
+                    if (allNames.stream().anyMatch(fields::contains)) {
+                        model2dims.computeIfAbsent(modelName, k -> Sets.newHashSet()).add(d);
+                    }
+                });
+            });
+            Optional<Map.Entry<String, Set<DimSchemaResp>>> modelEntry = model2dims.entrySet()
+                    .stream().filter(entry -> {
+                        Set<String> matchedFields = new HashSet<>();
+                        for (DimSchemaResp d : entry.getValue()) {
+                            Set<String> allNames = getCandidateNames(d.getName(), d.getBizName(), d.getAlias());
+                            allNames.stream().filter(fields::contains).forEach(matchedFields::add);
+                        }
+                        return matchedFields.containsAll(fields);
+                    }).findFirst();
+            if (modelEntry.isPresent()) {
+                ontologyQuery.getDimensionMap().put(modelEntry.get().getKey(),
+                        modelEntry.get().getValue());
+                ModelResp model = ontology.getModelMap().get(modelEntry.get().getKey());
+                if (model != null) {
+                    ontologyQuery.getModelMap().put(modelEntry.get().getKey(), model);
+                }
+                fields.clear();
+            }
+        }
 
-       // finally if there are still fields not found belonging models, try to find in the models
-       // iteratively
-       if (!fields.isEmpty()) {
-           ontology.getDimensionMap().entrySet().forEach(entry -> {
-               String modelName = entry.getKey();
-               if (!ontologyQuery.getDimensionMap().containsKey(modelName)) {
-                   entry.getValue().forEach(d -> {
-                       if (fields.contains(d.getName()) || fields.contains(d.getBizName())) {
-                           ModelResp model = ontology.getModelMap().get(modelName);
-                           if (model != null) {
-                               ontologyQuery.getModelMap().put(modelName, model);
-                           }
-                           ontologyQuery.getDimensionMap()
-                                   .computeIfAbsent(modelName, k -> Sets.newHashSet()).add(d);
-                           fields.remove(d.getName());
-                           fields.remove(d.getBizName());
-                       }
-                   });
-               }
-           });
-       }
+        // finally if there are still fields not found belonging models, try to find in the models
+        // iteratively
+        if (!fields.isEmpty()) {
+            ontology.getDimensionMap().entrySet().forEach(entry -> {
+                String modelName = entry.getKey();
+                if (!ontologyQuery.getDimensionMap().containsKey(modelName)) {
+                    entry.getValue().forEach(d -> {
+                        Set<String> allNames = getCandidateNames(d.getName(), d.getBizName(), d.getAlias());
+                        if (allNames.stream().anyMatch(fields::contains)) {
+                            ModelResp model = ontology.getModelMap().get(modelName);
+                            if (model != null) {
+                                ontologyQuery.getModelMap().put(modelName, model);
+                            }
+                            ontologyQuery.getDimensionMap()
+                                    .computeIfAbsent(modelName, k -> Sets.newHashSet()).add(d);
+                            fields.removeAll(allNames);
+                        }
+                    });
+                }
+            });
+        }
 
-       return ontologyQuery;
-   }
+        return ontologyQuery;
+    }
+
+    private Set<String> getCandidateNames(String name, String bizName, String alias) {
+        Set<String> names = new HashSet<>();
+        if (StringUtils.isNotBlank(name)) {
+            names.add(name);
+            names.addAll(SchemaItem.generateVariants(name));
+        }
+        if (StringUtils.isNotBlank(bizName)) {
+            names.add(bizName);
+        }
+        if (StringUtils.isNotBlank(alias)) {
+            names.add(alias);
+            names.add(alias.replaceAll("[,;，；]+$", ""));
+            List<String> aliasList = SchemaItem.getAliasList(alias);
+            if (CollectionUtils.isNotEmpty(aliasList)) {
+                names.addAll(aliasList);
+                for (String a : aliasList) {
+                    names.addAll(SchemaItem.generateVariants(a));
+                }
+            }
+        }
+        return names;
+    }
 }

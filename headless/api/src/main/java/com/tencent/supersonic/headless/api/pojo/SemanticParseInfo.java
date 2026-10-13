@@ -146,7 +146,10 @@ public class SemanticParseInfo implements Serializable {
         if (dataSet == null) {
             return null;
         }
-        return dataSet.getDataSetId();
+        if (dataSet.getDataSetId() != null) {
+            return dataSet.getDataSetId();
+        }
+        return dataSet.getId();
     }
 
     public long getDetailLimit() {

@@ -6,6 +6,7 @@ import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.ExpressionVisitorAdapter;
 import net.sf.jsqlparser.schema.Column;
 import net.sf.jsqlparser.statement.select.SelectItem;
+import org.apache.commons.lang3.StringUtils;
 
 import java.util.Set;
 
@@ -21,7 +22,10 @@ public class FieldAcquireVisitor extends ExpressionVisitorAdapter {
     @Override
     public void visit(Column column) {
         String columnName = column.getColumnName();
-        fields.add(columnName);
+        //fields.add(columnName);
+        if (StringUtils.isNotBlank(columnName)&& !"\"\"".equals(columnName)) {
+                       fields.add(columnName);
+        }
     }
 
     @Override

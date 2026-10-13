@@ -44,8 +44,10 @@ public class ChatWorkflowEngine {
             CoreComponentFactory.getSemanticCorrectors();
 
     public void start(ChatWorkflowState initialState, ChatQueryContext queryCtx) {
+        if (queryCtx != null) {
+            queryCtx.setLatestDataTimeProvider(dataSetId -> fillLatestDataTime(queryCtx, dataSetId));
+        }
         ParseResp parseResult = queryCtx.getParseResp();
-        fillLatestDataTime(queryCtx);   // 新增
         queryCtx.setChatWorkflowState(initialState);
         while (queryCtx.getChatWorkflowState() != ChatWorkflowState.FINISHED) {
             switch (queryCtx.getChatWorkflowState()) {
@@ -110,6 +112,7 @@ public class ChatWorkflowEngine {
     }
 
     private void performParsing(ChatQueryContext queryCtx) {
+        fillLatestDataTime(queryCtx);
         semanticParsers.forEach(parser -> {
             parser.parse(queryCtx);
             log.debug("{} result:{}", parser.getClass().getSimpleName(),
@@ -128,6 +131,11 @@ public class ChatWorkflowEngine {
                             .equals(queryCtx.getChatWorkflowState())) {
                         break;
                     }
+                }
+                SemanticParseInfo parseInfo = semanticQuery.getParseInfo();
+                if (parseInfo != null && parseInfo.getSqlInfo() != null
+                        && StringUtils.isNotBlank(parseInfo.getSqlInfo().getCorrectedS2SQL())) {
+                    parseInfo.getSqlInfo().setParsedS2SQL(parseInfo.getSqlInfo().getCorrectedS2SQL());
                 }
             }
         }
@@ -204,49 +212,108 @@ public class ChatWorkflowEngine {
 
 
     public void fillLatestDataTime(ChatQueryContext queryCtx) {
+        if (queryCtx == null) {
+            return;
+        }
+        Set<Long> hitDataSetIds = getHitDataSetIds(queryCtx);
+        fillLatestDataTime(queryCtx, hitDataSetIds);
+    }
+
+    public void fillLatestDataTime(ChatQueryContext queryCtx, Set<Long> dataSetIds) {
+        if (queryCtx == null || CollectionUtils.isEmpty(dataSetIds)) {
+            return;
+        }
+        for (Long dataSetId : dataSetIds) {
+            fillLatestDataTime(queryCtx, dataSetId);
+        }
+    }
+
+    public String fillLatestDataTime(ChatQueryContext queryCtx, Long dataSetId) {
+        if (queryCtx == null || dataSetId == null) {
+            return null;
+        }
         try {
-            SemanticLayerService queryService = ContextUtils.getBean(SemanticLayerService.class);
+            if (queryCtx.getSemanticSchema() == null) {
+                return null;
+            }
             Map<Long, DataSetSchema> schemaMap =
                     queryCtx.getSemanticSchema().getDataSetSchemaMap();
             if (MapUtils.isEmpty(schemaMap)) {
-                return;
+                return null;
             }
-            for (Map.Entry<Long, DataSetSchema> entry : schemaMap.entrySet()) {
-                Long dataSetId = entry.getKey();
-                if (StringUtils.isNotBlank(queryCtx.getLatestDataTime(dataSetId))) {
-                    continue;
-                }
-                DataSetSchema dataSetSchema = entry.getValue();
-                if (Objects.isNull(dataSetSchema) || Objects.isNull(dataSetSchema.getPartitionDimension())) {
-                    continue;
-                }
-                TimeDefaultConfig detailConfig = dataSetSchema.getDetailTypeTimeDefaultConfig();
-                TimeDefaultConfig metricConfig = dataSetSchema.getMetricTypeTimeDefaultConfig();
-                if (!isNewRecent(detailConfig) && !isNewRecent(metricConfig)) {
-                    continue;
-                }
-                String partitionBizName = dataSetSchema.getPartitionDimension().getBizName();
-                Long modelId = dataSetSchema.getPartitionDimension().getModel();
-                if (modelId == null && !CollectionUtils.isEmpty(dataSetSchema.getDimensions())) {
-                    modelId = dataSetSchema.getDimensions().stream()
-                            .map(SchemaElement::getModel)
-                            .filter(Objects::nonNull)
-                            .findFirst().orElse(null);
-                }
-                if (modelId == null) {
-                    continue;
-                }
-                String dataSetName = dataSetSchema.getDataSet() != null ? dataSetSchema.getDataSet().getName() : null;
-                String latestDataTime = queryLatestDataTime(queryService, dataSetId, dataSetName, modelId, partitionBizName);
-                log.info("fillLatestDataTime: dataSetId:{}, dataSetName:{}, partitionBizName:{}, latestDataTime:{}",
-                        dataSetId, dataSetName, partitionBizName, latestDataTime);
-                if (StringUtils.isNotBlank(latestDataTime)) {
-                    queryCtx.setLatestDataTime(dataSetId, latestDataTime);
-                }
+            DataSetSchema dataSetSchema = schemaMap.get(dataSetId);
+            if (Objects.isNull(dataSetSchema) || Objects.isNull(dataSetSchema.getPartitionDimension())) {
+                return null;
+            }
+            TimeDefaultConfig detailConfig = dataSetSchema.getDetailTypeTimeDefaultConfig();
+            TimeDefaultConfig metricConfig = dataSetSchema.getMetricTypeTimeDefaultConfig();
+            if (!isNewRecent(detailConfig) && !isNewRecent(metricConfig)) {
+                return null;
+            }
+            String partitionBizName = dataSetSchema.getPartitionDimension().getBizName();
+            Long modelId = dataSetSchema.getPartitionDimension().getModel();
+            if (modelId == null && !CollectionUtils.isEmpty(dataSetSchema.getDimensions())) {
+                modelId = dataSetSchema.getDimensions().stream()
+                        .map(SchemaElement::getModel)
+                        .filter(Objects::nonNull)
+                        .findFirst().orElse(null);
+            }
+            if (modelId == null) {
+                return null;
+            }
+            String dataSetName = dataSetSchema.getDataSet() != null ? dataSetSchema.getDataSet().getName() : null;
+            SemanticLayerService queryService = ContextUtils.getBean(SemanticLayerService.class);
+            String latestDataTime = queryLatestDataTime(queryService, dataSetId, dataSetName, modelId, partitionBizName);
+            log.info("fillLatestDataTime: dataSetId:{}, dataSetName:{}, partitionBizName:{}, latestDataTime:{}",
+                    dataSetId, dataSetName, partitionBizName, latestDataTime);
+            if (StringUtils.isNotBlank(latestDataTime)) {
+                queryCtx.setLatestDataTime(dataSetId, latestDataTime);
+                return latestDataTime;
             }
         } catch (Exception e) {
-            log.info("fill latest data time failed:{}", e);
+            log.info("fill latest data time failed for dataSetId {}: {}", dataSetId, e);
         }
+        return null;
+    }
+
+    public Set<Long> getHitDataSetIds(ChatQueryContext queryCtx) {
+        Set<Long> hitDataSetIds = new HashSet<>();
+        // 1. 纠错阶段：优先取解析后的候选查询对应的数据集
+        if (CollectionUtils.isNotEmpty(queryCtx.getCandidateQueries())) {
+            for (SemanticQuery query : queryCtx.getCandidateQueries()) {
+                if (query.getParseInfo() != null && query.getParseInfo().getDataSetId() != null) {
+                    hitDataSetIds.add(query.getParseInfo().getDataSetId());
+                }
+            }
+            if (CollectionUtils.isNotEmpty(hitDataSetIds)) {
+                return hitDataSetIds;
+            }
+        }
+        // 2. Agent 模式下已筛选出的明确数据集
+        if (CollectionUtils.isNotEmpty(queryCtx.getAgentSelectedDataSetIds())) {
+            hitDataSetIds.addAll(queryCtx.getAgentSelectedDataSetIds());
+            return hitDataSetIds;
+        }
+        // 3. SchemaMapping 阶段命中的数据集
+        if (queryCtx.getMapInfo() != null
+                && CollectionUtils.isNotEmpty(queryCtx.getMapInfo().getMatchedDataSetInfos())) {
+            hitDataSetIds.addAll(queryCtx.getMapInfo().getMatchedDataSetInfos());
+            return hitDataSetIds;
+        }
+        // 4. 请求中显式指定的数据集（单数据集问答模式）
+        if (queryCtx.getRequest() != null
+                && CollectionUtils.isNotEmpty(queryCtx.getRequest().getDataSetIds())) {
+            hitDataSetIds.addAll(queryCtx.getRequest().getDataSetIds());
+            return hitDataSetIds;
+        }
+        // 5. 若 Schema 仅包含单个数据集（直接针对特定数据集执行查询场景），直接使用
+        if (queryCtx.getSemanticSchema() != null
+                && queryCtx.getSemanticSchema().getDataSetSchemaMap() != null
+                && queryCtx.getSemanticSchema().getDataSetSchemaMap().size() == 1) {
+            hitDataSetIds.addAll(queryCtx.getSemanticSchema().getDataSetSchemaMap().keySet());
+            return hitDataSetIds;
+        }
+        return hitDataSetIds;
     }
 
     private boolean isNewRecent(TimeDefaultConfig timeConfig) {

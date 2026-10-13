@@ -38,6 +38,8 @@ public class LLMRequestService {
         LLMReq.LLMSchema llmSchema = new LLMReq.LLMSchema();
         int fieldCntThreshold =
                 Integer.valueOf(parserConfig.getParameterValue(PARSER_FIELDS_COUNT_THRESHOLD));
+        log.info("----------fieldCntThreshold: {}", fieldCntThreshold);
+
         if (queryCtx.getMapInfo().getMatchedElements(dataSetId).size() <= fieldCntThreshold) {
            /* llmSchema.setMetrics(queryCtx.getSemanticSchema().getMetrics());
             llmSchema.setDimensions(queryCtx.getSemanticSchema().getDimensions());*/

@@ -34,6 +34,14 @@ public class ChatQueryController {
         return chatQueryService.search(chatParseReq);
     }
 
+    @PostMapping("searchAllAgent")
+    public Object searchAllAgent(@RequestBody ChatParseReq chatParseReq, HttpServletRequest request,
+                         HttpServletResponse response) {
+        chatParseReq.setUser(UserHolder.findUser(request, response));
+        return chatQueryService.searchAllAgent(chatParseReq);
+    }
+
+
     @PostMapping("parse")
     public Object parse(@RequestBody ChatParseReq chatParseReq, HttpServletRequest request,
             HttpServletResponse response) throws Exception {

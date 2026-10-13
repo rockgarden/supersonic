@@ -10,6 +10,7 @@ import java.text.SimpleDateFormat;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoField;
 import java.time.temporal.TemporalAdjuster;
@@ -162,10 +163,21 @@ public class DateUtils {
     }
 
     public static LocalDate parseDate(String timeString) {
+        DateTimeFormatter yearMonthFormatter = new DateTimeFormatterBuilder()
+                .appendPattern("yyyy-MM")
+                .parseDefaulting(ChronoField.DAY_OF_MONTH, 1)
+                .toFormatter();
+
+        DateTimeFormatter yearFormatter = new DateTimeFormatterBuilder()
+                .appendPattern("yyyy")
+                .parseDefaulting(ChronoField.MONTH_OF_YEAR, 1)
+                .parseDefaulting(ChronoField.DAY_OF_MONTH, 1)
+                .toFormatter();
         DateTimeFormatter[] dateFormatters =
                 {DateTimeFormatter.ofPattern("yyyyMMdd"), DateTimeFormatter.ofPattern("yyyy-MM-dd"),
                                 DateTimeFormatter.ofPattern("yyyy/MM/dd"),
-                                DateTimeFormatter.ofPattern("yyyy-MM")};
+                                /*DateTimeFormatter.ofPattern("yyyy-MM")*/yearMonthFormatter,yearFormatter};
+
         for (DateTimeFormatter formatter : dateFormatters) {
             try {
                 return LocalDate.parse(timeString, formatter);

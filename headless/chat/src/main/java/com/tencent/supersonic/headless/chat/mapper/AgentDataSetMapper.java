@@ -32,7 +32,7 @@ import java.util.stream.Collectors;
 @Slf4j
 public class AgentDataSetMapper extends BaseMapper {
 
-    private static final String DATASET_MATCH_PROMPT = ""
+   /* private static final String DATASET_MATCH_PROMPT = ""
             + "#Role: You are a professional data analyst."
             + "\n#Task: Given a user query and a list of available datasets, "
             + "select the most relevant datasets that the user is asking about."
@@ -41,12 +41,64 @@ public class AgentDataSetMapper extends BaseMapper {
             + "2. Select datasets whose description, name or content matches the user query."
             + "3. If multiple datasets could match, select the top 4 most relevant ones."
             + "4. Output as a JSON array of objects with fields: dataSetId, dataSetName, score (0~100), reason."
+            + "   IMPORTANT: 'dataSetId' MUST be the numeric ID (integer number, e.g. 1) from the available datasets list, DO NOT use bizName or text."
             + "5. Score should reflect how well the dataset matches the query (100 = perfect match)."
-            + "6. Return JSON content directly without markdown formatting."
-            + "7. You must always select at least one dataset, never return an empty array."
+            + "6. Return ONLY the raw JSON array without markdown formatting (do not wrap with ```json)."
+            + "7. If no dataset perfectly matches the query, you MUST select the closest or most general dataset and give it an appropriate score (e.g. 50). Never return an empty array []."
             + "\n#Available Datasets:\n{{datasets}}"
             + "\n#User Query: {{query}}"
-            + "\n#Output:";
+            + "\n#Output:";*/
+
+
+   /* private static final String DATASET_MATCH_PROMPT = ""
+            + "#Role: You are a professional data routing analyst."
+            + "\n#Task: Given a user query and a list of available datasets, "
+            + "select the most relevant datasets that could potentially answer or relate to the query."
+            + "\n#Rules:"
+            + "\n1. Analyze the core intent of the query, focusing on the target metrics (e.g. counts, amounts), entities, and business domains."
+            + "\n2. Metric & Semantic Generalization:"
+            + "\n   - Match datasets if their metrics match (e.g. '车辆数量' matches '公交车辆数', '营运车辆数')."
+            + "\n   - Consider category hierarchy: specific categories (e.g. '公交', '大巴') belong to broader parent categories (e.g. '公路车辆', '交通运输')."
+            + "\n   - Even if some filter dimensions (e.g. specific company name, department) are not explicitly mentioned in the schema, you MUST still recall datasets that have the matching core metric and domain."
+            + "\n3. Select up to 4 most relevant datasets."
+            + "\n4. Scoring criteria:"
+            + "\n   - 80~100: Highly relevant (metrics and major dimensions match)."
+            + "\n   - 50~79: Partially relevant or parent category match (e.g. core metric matches, but some filter dimensions are broad/missing)."
+            + "\n   - 30~49: Weak match (same domain or general overview)."
+            + "\n5. Output format: A raw JSON array of objects with fields: dataSetId, dataSetName, score (integer), reason."
+            + "\n   IMPORTANT: 'dataSetId' MUST be the exact numeric ID (e.g. 21) from the available datasets list."
+            + "\n6. STRICT CONSTRAINT: You MUST NEVER return an empty array `[]` or text explanation. Always pick the top closest/most relevant dataset(s)."
+            + "\n7. Return ONLY the raw JSON array without markdown formatting (do not wrap with ```json)."
+            + "\n#Available Datasets:\n{{datasets}}"
+            + "\n#User Query: {{query}}"
+            + "\n#Output:";*/
+
+    private static final String DATASET_MATCH_PROMPT = ""
+            + "#Role: You are a professional data routing analyst for a traffic bureau."
+            + "\n#Task: Given a user query and a list of available datasets, select the most relevant datasets."
+            + "\n#Rules:"
+            + "\n1. Extract from the query: (a) target metric, (b) key entities/domains, (c) time/scope filters."
+            + "\n2. Metric Matching Strategy (in priority order):"
+            + "\n   Priority A - Direct match: query metric equals a dataset metric name or its synonym."
+            + "\n     Example: '车辆数量' → matches '公交车辆数', '营运车辆数'."
+            + "\n   Priority B - Domain fallback: if NO dataset has the exact metric, pick datasets in the SAME BUSINESS DOMAIN as the query."
+            + "\n     Example: query='公路数量' → no dataset named '公路数量' exists → pick datasets whose domain is 公路/road, such as 公路路段明细, 桥梁设施, 隧道明细."
+            + "\n     Example: query='航道统计' → no metric called '航道统计' → pick 航道态势数据集."
+            + "\n   Priority C - Parent category fallback: specific → broader category."
+            + "\n     Example: '公交' → domain 公路车辆 → 交通运输."
+            + "\n3. Even if filter dimensions (company, department) are missing from schema, STILL include datasets that match the core metric/domain."
+            + "\n4. Select up to 4 most relevant datasets. Score them:"
+            + "\n   - 80~100: Direct metric match + domain match."
+            + "\n   - 50~79: Domain match but metric name differs (Priority B match)."
+            + "\n   - 30~49: Parent category / weak domain match."
+            + "\n5. Output: raw JSON array only, fields {dataSetId (numeric), dataSetName, score (int), reason}."
+            + "\n   dataSetId MUST be the exact numeric ID from the datasets list below."
+            + "\n6. NEVER return empty array [] — ALWAYS pick at least 1 closest dataset by domain fallback."
+            + "\n7. No markdown (no ```json wrapper), no explanation text outside the JSON."
+            + "\n--- Available Datasets ---\n{{datasets}}"
+            + "\n--- User Query ---\n{{query}}"
+            + "\n--- Output ---";
+
 
     private static final String METRIC_DIMENSION_MATCH_PROMPT = ""
             + "#Role: You are a professional data analyst."
@@ -151,7 +203,16 @@ public class AgentDataSetMapper extends BaseMapper {
             for (Long removeId : toRemove) {
                 chatQueryContext.getMapInfo().getDataSetElementMatches().remove(removeId);
             }
+            // ★ 关键：写入 ChatQueryContext，让下游 HeuristicDataSetResolver 直接使用
+            chatQueryContext.setAgentSelectedDataSetIds(Collections.singleton(bestDataSetId));
+
             log.info("Agent kept only dataset in mapInfo: {}", bestDataSetId);
+        }else {
+            // ★ 候选只有 1 个时，也要记录，避免漏掉
+            chatQueryContext.setAgentSelectedDataSetIds(
+                    Collections.singleton(candidates.get(0).getDataSetId()));
+            log.info("Agent selected single dataset (no refine needed): {}",
+                    candidates.get(0).getDataSetId());
         }
         log.info("Agent mapper completed, matched dataSets: {}",
                 chatQueryContext.getMapInfo().getMatchedDataSetInfos());
@@ -160,51 +221,190 @@ public class AgentDataSetMapper extends BaseMapper {
     // ==================== Step 1: Match datasets ====================
 
     private List<DataSetCandidate> matchDataSets(String queryText, SemanticSchema semanticSchema) {
+        List<SchemaElement> allDataSets = null;
         try {
-            List<SchemaElement> allDataSets = semanticSchema.getDataSets();
+            allDataSets = semanticSchema.getDataSets();
             if (CollectionUtils.isEmpty(allDataSets)) {
+                log.warn("No available datasets found in semanticSchema for query: {}", queryText);
                 return Collections.emptyList();
             }
 
             StringBuilder datasetInfo = buildDatasetInfo(allDataSets, semanticSchema);
-
+            log.info("AgentDataSetMapper built datasetInfo:\n{}", datasetInfo);  // ← 加这行
             Map<String, Object> variable = new HashMap<>();
             variable.put("datasets", datasetInfo.toString());
             variable.put("query", queryText);
 
             String response = callLLM(DATASET_MATCH_PROMPT, variable);
-            if (StringUtils.isBlank(response)) {
-                return Collections.emptyList();
+            List<DataSetCandidate> candidates = new ArrayList<>();
+
+            if (StringUtils.isNotBlank(response)) {
+                String cleanJson = extractJsonArrayString(response);
+                JSONArray jsonArray = null;
+                try {
+                    jsonArray = JSON.parseArray(cleanJson);
+                } catch (Exception parseArrEx) {
+                    try {
+                        JSONObject obj = JSON.parseObject(cleanJson);
+                        for (String key : obj.keySet()) {
+                            if (obj.get(key) instanceof JSONArray) {
+                                jsonArray = obj.getJSONArray(key);
+                                break;
+                            }
+                        }
+                    } catch (Exception parseObjEx) {
+                        log.warn("Failed to parse LLM response as JSON array or object: {}", response);
+                    }
+                }
+
+                if (jsonArray != null) {
+                    for (int i = 0; i < jsonArray.size(); i++) {
+                        try {
+                            JSONObject obj = jsonArray.getJSONObject(i);
+                            if (obj == null) {
+                                continue;
+                            }
+                            Long dataSetId = resolveDataSetId(obj, allDataSets);
+                            if (dataSetId == null) {
+                                log.warn("Could not resolve dataSetId from LLM candidate: {}", obj);
+                                continue;
+                            }
+                            DataSetCandidate candidate = new DataSetCandidate();
+                            candidate.setDataSetId(dataSetId);
+                            String dataSetName = obj.getString("dataSetName");
+                            if (StringUtils.isBlank(dataSetName)) {
+                                SchemaElement matchedDs = semanticSchema.getDataSet(dataSetId);
+                                dataSetName = matchedDs != null ? matchedDs.getName() : "";
+                            }
+                            candidate.setDataSetName(dataSetName);
+                            candidate.setScore(obj.getDoubleValue("score"));
+                            candidate.setReason(obj.getString("reason"));
+                            candidates.add(candidate);
+                        } catch (Exception itemEx) {
+                            log.warn("Error parsing dataset candidate item", itemEx);
+                        }
+                    }
+                }
             }
 
-            JSONArray jsonArray = JSON.parseArray(response);
-            List<DataSetCandidate> candidates = new ArrayList<>();
-            for (int i = 0; i < jsonArray.size(); i++) {
-                JSONObject obj = jsonArray.getJSONObject(i);
-                DataSetCandidate candidate = new DataSetCandidate();
-                candidate.setDataSetId(obj.getLong("dataSetId"));
-                candidate.setDataSetName(obj.getString("dataSetName"));
-                candidate.setScore(obj.getDoubleValue("score"));
-                candidate.setReason(obj.getString("reason"));
-                candidates.add(candidate);
+            // 如果 LLM 匹配为空或解析失败，代码层强制使用可用数据集中的第 1 个作为兜底，避免全流程中断
+            if (CollectionUtils.isEmpty(candidates) && CollectionUtils.isNotEmpty(allDataSets)) {
+                log.warn("LLM matched no datasets for query: '{}', applying code-level fallback to top-1 dataset", queryText);
+                SchemaElement fallbackDs = allDataSets.get(0);
+                DataSetCandidate fallback = new DataSetCandidate();
+                fallback.setDataSetId(fallbackDs.getDataSetId());
+                fallback.setDataSetName(fallbackDs.getName());
+                fallback.setScore(50.0);
+                fallback.setReason("Code-level fallback to default available dataset");
+                candidates.add(fallback);
             }
+
             candidates.sort((a, b) -> Double.compare(b.getScore(), a.getScore()));
             return candidates;
 
         } catch (Exception e) {
             log.error("Error matching datasets with Agent", e);
+            if (CollectionUtils.isNotEmpty(allDataSets)) {
+                log.warn("Applying code-level fallback to top-1 dataset after exception");
+                SchemaElement fallbackDs = allDataSets.get(0);
+                DataSetCandidate fallback = new DataSetCandidate();
+                fallback.setDataSetId(fallbackDs.getDataSetId());
+                fallback.setDataSetName(fallbackDs.getName());
+                fallback.setScore(50.0);
+                fallback.setReason("Exception fallback to default available dataset");
+                return Collections.singletonList(fallback);
+            }
             return Collections.emptyList();
         }
     }
 
-    private StringBuilder buildDatasetInfo(List<SchemaElement> allDataSets,
+    private Long resolveDataSetId(JSONObject obj, List<SchemaElement> allDataSets) {
+        if (obj == null) {
+            return null;
+        }
+        for (String key : new String[]{"dataSetId", "datasetId", "id"}) {
+            Object val = obj.get(key);
+            if (val instanceof Number) {
+                return ((Number) val).longValue();
+            }
+            if (val instanceof String) {
+                String str = ((String) val).trim();
+                if (StringUtils.isNumeric(str)) {
+                    try {
+                        return Long.parseLong(str);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+
+        String idStr = obj.getString("dataSetId");
+        if (StringUtils.isBlank(idStr)) {
+            idStr = obj.getString("datasetId");
+        }
+        if (StringUtils.isBlank(idStr)) {
+            idStr = obj.getString("id");
+        }
+        String nameStr = obj.getString("dataSetName");
+        if (StringUtils.isBlank(nameStr)) {
+            nameStr = obj.getString("name");
+        }
+
+        if (CollectionUtils.isNotEmpty(allDataSets)) {
+            if (StringUtils.isNotBlank(idStr)) {
+                String trimmedId = idStr.trim();
+                for (SchemaElement ds : allDataSets) {
+                    if (StringUtils.equalsIgnoreCase(ds.getBizName(), trimmedId)
+                            || StringUtils.equalsIgnoreCase(ds.getName(), trimmedId)) {
+                        return ds.getDataSetId();
+                    }
+                }
+            }
+            if (StringUtils.isNotBlank(nameStr)) {
+                String trimmedName = nameStr.trim();
+                for (SchemaElement ds : allDataSets) {
+                    if (StringUtils.equalsIgnoreCase(ds.getName(), trimmedName)
+                            || StringUtils.equalsIgnoreCase(ds.getBizName(), trimmedName)) {
+                        return ds.getDataSetId();
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String extractJsonArrayString(String response) {
+        if (StringUtils.isBlank(response)) {
+            return "";
+        }
+        String clean = response.trim();
+        if (clean.startsWith("```json")) {
+            clean = clean.substring(7);
+        } else if (clean.startsWith("```JSON")) {
+            clean = clean.substring(7);
+        } else if (clean.startsWith("```")) {
+            clean = clean.substring(3);
+        }
+        if (clean.endsWith("```")) {
+            clean = clean.substring(0, clean.length() - 3);
+        }
+        clean = clean.trim();
+        int start = clean.indexOf('[');
+        int end = clean.lastIndexOf(']');
+        if (start != -1 && end != -1 && end > start) {
+            return clean.substring(start, end + 1);
+        }
+        return clean;
+    }
+
+   /* private StringBuilder buildDatasetInfo(List<SchemaElement> allDataSets,
                                            SemanticSchema semanticSchema) {
         StringBuilder datasetInfo = new StringBuilder();
         for (SchemaElement ds : allDataSets) {
             DataSetSchema dsSchema = semanticSchema.getDataSetSchema(ds.getDataSetId());
-            datasetInfo.append("\n").append(ds.getDataSetId())
-                    .append(". ").append(ds.getName())
-                    .append(" (").append(ds.getBizName()).append(")");
+            datasetInfo.append("\n- DataSet ID: ").append(ds.getDataSetId())
+                    .append(", Name: ").append(ds.getName())
+                    .append(" (bizName: ").append(ds.getBizName()).append(")");
             if (StringUtils.isNotBlank(ds.getDescription())) {
                 datasetInfo.append(" - ").append(ds.getDescription());
             }
@@ -218,6 +418,46 @@ public class AgentDataSetMapper extends BaseMapper {
                                 .map(SchemaElement::getName)
                                 .collect(Collectors.joining(", ")))
                         .append("]");
+            }
+        }
+        return datasetInfo;
+    }*/
+
+    private StringBuilder buildDatasetInfo(List<SchemaElement> allDataSets,
+                                           SemanticSchema semanticSchema) {
+        StringBuilder datasetInfo = new StringBuilder();
+        for (SchemaElement ds : allDataSets) {
+            datasetInfo.append("\n")
+                    .append("DataSet #").append(ds.getDataSetId()).append("\n")
+                    .append("  Name: ").append(ds.getName())
+                    .append(" (bizName: ").append(ds.getBizName()).append(")\n");
+
+            if (StringUtils.isNotBlank(ds.getDescription())) {
+                datasetInfo.append("  Description: ").append(ds.getDescription()).append("\n");
+            }
+
+            DataSetSchema dsSchema = semanticSchema.getDataSetSchema(ds.getDataSetId());
+            if (dsSchema == null) {
+                datasetInfo.append("  Metrics: (unknown, schema not loaded)\n")
+                        .append("  Dimensions: (unknown, schema not loaded)\n");
+                log.warn("DataSetSchema is null for dataSetId={}", ds.getDataSetId());
+            } else {
+                String metrics = dsSchema.getMetrics().stream()
+                        .map(SchemaElement::getName)
+                        .collect(Collectors.joining(", "));
+                String dimensions = dsSchema.getDimensions().stream()
+                        .map(SchemaElement::getName)
+                        .collect(Collectors.joining(", "));
+                if (StringUtils.isBlank(metrics)) {
+                    metrics = "(none)";
+                    log.warn("No metrics for dataSetId={}", ds.getDataSetId());
+                }
+                if (StringUtils.isBlank(dimensions)) {
+                    dimensions = "(none)";
+                    log.warn("No dimensions for dataSetId={}", ds.getDataSetId());
+                }
+                datasetInfo.append("  Metrics: ").append(metrics).append("\n")
+                        .append("  Dimensions: ").append(dimensions).append("\n");
             }
         }
         return datasetInfo;
@@ -245,7 +485,10 @@ public class AgentDataSetMapper extends BaseMapper {
             if (metrics != null) {
                 for (int i = 0; i < metrics.size(); i++) {
                     JSONObject metricObj = metrics.getJSONObject(i);
-                    Long metricId = metricObj.getLong("id");
+                    Long metricId = resolveElementId(metricObj, dataSetSchema.getMetrics());
+                    if (metricId == null) {
+                        continue;
+                    }
                     double similarity = metricObj.getDoubleValue("similarity");
                     addElementToMap(dataSetSchema, dataSetId, SchemaElementType.METRIC,
                             metricId, queryText, similarity, mapInfo);
@@ -256,7 +499,10 @@ public class AgentDataSetMapper extends BaseMapper {
             if (dimensions != null) {
                 for (int i = 0; i < dimensions.size(); i++) {
                     JSONObject dimObj = dimensions.getJSONObject(i);
-                    Long dimId = dimObj.getLong("id");
+                    Long dimId = resolveElementId(dimObj, dataSetSchema.getDimensions());
+                    if (dimId == null) {
+                        continue;
+                    }
                     double similarity = dimObj.getDoubleValue("similarity");
                     addElementToMap(dataSetSchema, dataSetId, SchemaElementType.DIMENSION,
                             dimId, queryText, similarity, mapInfo);
@@ -294,6 +540,34 @@ public class AgentDataSetMapper extends BaseMapper {
         } catch (Exception e) {
             log.error("Error matching metrics/dimensions with Agent for dataset {}", dataSetId, e);
         }
+    }
+
+    private Long resolveElementId(JSONObject obj, Set<SchemaElement> elements) {
+        if (obj == null) {
+            return null;
+        }
+        Object idVal = obj.get("id");
+        if (idVal instanceof Number) {
+            return ((Number) idVal).longValue();
+        }
+        if (idVal instanceof String) {
+            String str = ((String) idVal).trim();
+            if (StringUtils.isNumeric(str)) {
+                try {
+                    return Long.parseLong(str);
+                } catch (Exception ignored) {
+                }
+            }
+            if (CollectionUtils.isNotEmpty(elements)) {
+                for (SchemaElement elem : elements) {
+                    if (StringUtils.equalsIgnoreCase(elem.getBizName(), str)
+                            || StringUtils.equalsIgnoreCase(elem.getName(), str)) {
+                        return elem.getId();
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private StringBuilder buildMetricDimensionInfo(DataSetSchema dataSetSchema) {
@@ -365,7 +639,18 @@ public class AgentDataSetMapper extends BaseMapper {
             log.info("Agent refine response: {}", response);
 
             if (StringUtils.isNotBlank(response)) {
-                return Long.parseLong(response.trim());
+                String cleanNum = response.replaceAll("[^0-9]", "").trim();
+                if (StringUtils.isNotBlank(cleanNum)) {
+                    return Long.parseLong(cleanNum);
+                }
+                String trimmed = response.trim();
+                for (DataSetCandidate candidate : candidates) {
+                    SchemaElement ds = semanticSchema.getDataSet(candidate.getDataSetId());
+                    if (ds != null && (StringUtils.containsIgnoreCase(trimmed, ds.getBizName())
+                            || StringUtils.containsIgnoreCase(trimmed, ds.getName()))) {
+                        return candidate.getDataSetId();
+                    }
+                }
             }
         } catch (Exception e) {
             log.error("Error refining dataset selection with Agent", e);
@@ -422,11 +707,21 @@ public class AgentDataSetMapper extends BaseMapper {
 
     // ==================== LLM invocation ====================
 
-    private String callLLM(String promptTemplate, Map<String, Object> variables) {
+ /*   private String callLLM(String promptTemplate, Map<String, Object> variables) {
         Prompt prompt = PromptTemplate.from(promptTemplate).apply(variables);
         ChatLanguageModel chatLanguageModel = ModelProvider.getChatModel();
         String response = chatLanguageModel.generate(prompt.toUserMessage().singleText());
-        log.debug("LLM request: {}, response: {}", prompt.text(), response);
+        log.info("AgentDataSetMapper LLM query: {}, response: {}", variables.get("query"), response);
+        return response;
+    }*/
+
+    private String callLLM(String promptTemplate, Map<String, Object> variables) {
+        Prompt prompt = PromptTemplate.from(promptTemplate).apply(variables);
+        String fullPrompt = prompt.toUserMessage().singleText();
+        log.info("AgentDataSetMapper FULL PROMPT:\n{}", fullPrompt);
+        ChatLanguageModel chatLanguageModel = ModelProvider.getChatModel();
+        String response = chatLanguageModel.generate(fullPrompt);
+        log.info("AgentDataSetMapper LLM query: {}, response: {}", variables.get("query"), response);
         return response;
     }
 

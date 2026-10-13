@@ -25,6 +25,15 @@ import java.util.Set;
 public class HeuristicDataSetResolver implements DataSetResolver {
 
     public Long resolve(ChatQueryContext chatQueryContext, Set<Long> agentDataSetIds) {
+
+        // ★ 最高优先级：AgentDataSetMapper 已通过 LLM 明确选出了唯一数据集，直接返回
+        Set<Long> agentSelected = chatQueryContext.getAgentSelectedDataSetIds();
+        if (CollectionUtils.isNotEmpty(agentSelected)) {
+            Long selected = agentSelected.iterator().next();
+            log.info("HeuristicDataSetResolver: using Agent-selected dataSetId={}, "
+                    + "skip heuristic ranking", selected);
+            return selected;
+        }
         SchemaMapInfo mapInfo = chatQueryContext.getMapInfo();
         Set<Long> matchedDataSets = mapInfo.getMatchedDataSetInfos();
         if (CollectionUtils.isNotEmpty(agentDataSetIds)) {

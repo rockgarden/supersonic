@@ -195,8 +195,7 @@ public class PromptHelper {
             metricStr.append("<");
             metricStr.append(metric.getName());
             if (!CollectionUtils.isEmpty(metric.getAlias())) {
-                StringBuilder alias = new StringBuilder();
-                metric.getAlias().forEach(a -> alias.append(a).append(","));
+                String alias = String.join(",", metric.getAlias());
                 metricStr.append(" ALIAS '").append(alias).append("'");
             }
             if (StringUtils.isNotEmpty(metric.getDataFormatType())) {
@@ -223,8 +222,7 @@ public class PromptHelper {
             dimensionStr.append("<");
             dimensionStr.append(dimension.getName());
             if (!CollectionUtils.isEmpty(dimension.getAlias())) {
-                StringBuilder alias = new StringBuilder();
-                dimension.getAlias().forEach(a -> alias.append(a).append(";"));
+                String alias = String.join(";", dimension.getAlias());
                 dimensionStr.append(" ALIAS '").append(alias).append("'");
             }
             if (Objects.nonNull(dimension.getExtInfo().get(DIMENSION_DATA_TYPE))) {

@@ -15,6 +15,8 @@ public interface ChatQueryService {
 
     List<SearchResult> search(ChatParseReq chatParseReq);
 
+    List<SearchResult> searchAllAgent(ChatParseReq chatParseReq);
+
     ChatParseResp parse(ChatParseReq chatParseReq);
 
     QueryResult execute(ChatExecuteReq chatExecuteReq) throws Exception;

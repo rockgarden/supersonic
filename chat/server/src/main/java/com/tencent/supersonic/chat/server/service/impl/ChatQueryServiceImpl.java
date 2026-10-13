@@ -120,6 +120,36 @@ public class ChatQueryServiceImpl implements ChatQueryService {
         return chatLayerService.retrieve(queryNLReq);
     }
 
+
+    @Override
+    public List<SearchResult> searchAllAgent(ChatParseReq chatParseReq) {
+        // 1. 获取所有启用的助手
+        List<Agent> agents = agentService.getAgents();
+        if (CollectionUtils.isEmpty(agents)) {
+            return Collections.emptyList();
+        }
+        // 2. 收集所有启用助手的数据集 ID（取并集）
+        Set<Long> allDataSetIds = agents.stream()
+                .filter(Objects::nonNull)
+                .filter(agent -> Objects.equals(agent.getStatus(), 1)) // 上线
+                .filter(Agent::enableSearch)                          // 启用检索
+                .map(Agent::getDataSetIds)
+                .filter(Objects::nonNull)
+                .flatMap(Collection::stream)
+                .collect(Collectors.toSet());
+        if (CollectionUtils.isEmpty(allDataSetIds)) {
+            return Collections.emptyList();
+        }
+        // 3. 构建单次批量查询请求，只需检索 1 次！
+        QueryNLReq queryNLReq = new QueryNLReq();
+        queryNLReq.setQueryText(chatParseReq.getQueryText());
+        queryNLReq.setDataSetIds(allDataSetIds);
+        queryNLReq.setUser(chatParseReq.getUser());
+        queryNLReq.setQueryFilters(chatParseReq.getQueryFilters());
+        return chatLayerService.retrieve(queryNLReq);
+    }
+
+
     @Override
     public ChatParseResp parse(ChatParseReq chatParseReq) {
         Long queryId = chatParseReq.getQueryId();

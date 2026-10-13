@@ -39,6 +39,7 @@ public class LLMResponseService {
         if (dataSet == null && parseResult.getDataSetId() != null) {
             dataSet = new SchemaElement();
             dataSet.setId(parseResult.getDataSetId());
+            dataSet.setDataSetId(parseResult.getDataSetId());
             dataSet.setName(Constants.TABLE_PREFIX + parseResult.getDataSetId());
         }
         parseInfo.setDataSet(dataSet);

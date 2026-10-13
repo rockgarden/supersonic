@@ -5,10 +5,12 @@ import com.tencent.supersonic.common.jsqlparser.SqlRemoveHelper;
 import com.tencent.supersonic.common.pojo.enums.AggregateTypeEnum;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
+import com.tencent.supersonic.headless.api.pojo.SchemaItem;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
 import com.tencent.supersonic.headless.api.pojo.SemanticSchema;
 import com.tencent.supersonic.headless.chat.ChatQueryContext;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.springframework.util.CollectionUtils;
 
@@ -54,16 +56,56 @@ public abstract class BaseSemanticCorrector implements SemanticCorrector {
         dbAllFields.addAll(semanticSchema.getMetrics());
         dbAllFields.addAll(semanticSchema.getDimensions());
 
-        // support fieldName and field alias
-        return dbAllFields.stream().filter(entry -> dataSetId.equals(entry.getDataSetId()))
-                .flatMap(schemaElement -> {
-                    Set<String> elements = new HashSet<>();
-                    elements.add(schemaElement.getName());
-                    if (!CollectionUtils.isEmpty(schemaElement.getAlias())) {
-                        elements.addAll(schemaElement.getAlias());
+        // support fieldName and field alias -> standard name
+        Map<String, String> fieldNameMap = new HashMap<>();
+        Map<String, Set<String>> variantToStandardMap = new HashMap<>();
+
+        dbAllFields.stream().filter(entry -> dataSetId.equals(entry.getDataSetId()))
+                .forEach(schemaElement -> {
+                    String standardName = schemaElement.getName();
+                    if (StringUtils.isNotBlank(standardName)) {
+                        fieldNameMap.put(standardName, standardName);
+                        addVariants(standardName, standardName, variantToStandardMap);
                     }
-                    return elements.stream();
-                }).collect(Collectors.toMap(a -> a, a -> a, (k1, k2) -> k1));
+                    if (!CollectionUtils.isEmpty(schemaElement.getAlias())) {
+                        for (String a : schemaElement.getAlias()) {
+                            if (StringUtils.isNotBlank(a)) {
+                                fieldNameMap.put(a, standardName);
+                                addVariants(a, standardName, variantToStandardMap);
+                                for (String sub : a.split("[,;，；]")) {
+                                    if (StringUtils.isNotBlank(sub)) {
+                                        fieldNameMap.put(sub.trim(), standardName);
+                                        addVariants(sub.trim(), standardName, variantToStandardMap);
+                                    }
+                                }
+                            }
+                        }
+                        String joinedComma = String.join(",", schemaElement.getAlias());
+                        fieldNameMap.put(joinedComma, standardName);
+                        fieldNameMap.put(joinedComma + ",", standardName);
+                        String joinedSemi = String.join(";", schemaElement.getAlias());
+                        fieldNameMap.put(joinedSemi, standardName);
+                        fieldNameMap.put(joinedSemi + ";", standardName);
+                    }
+                });
+
+        // Add unambiguous candidate variants
+        variantToStandardMap.forEach((variant, standardSet) -> {
+            if (standardSet.size() == 1 && !fieldNameMap.containsKey(variant)) {
+                fieldNameMap.put(variant, standardSet.iterator().next());
+            }
+        });
+        return fieldNameMap;
+    }
+
+    private static void addVariants(String text, String standardName,
+            Map<String, Set<String>> variantToStandardMap) {
+        Set<String> variants = SchemaItem.generateVariants(text);
+        for (String v : variants) {
+            if (StringUtils.isNotBlank(v)) {
+                variantToStandardMap.computeIfAbsent(v, k -> new HashSet<>()).add(standardName);
+            }
+        }
     }
 
     protected void addAggregateToMetric(ChatQueryContext chatQueryContext,
@@ -117,9 +159,12 @@ public abstract class BaseSemanticCorrector implements SemanticCorrector {
     protected boolean containsPartitionDimensions(ChatQueryContext chatQueryContext,
             SemanticParseInfo semanticParseInfo) {
         Long dataSetId = semanticParseInfo.getDataSetId();
-        SemanticSchema semanticSchema = chatQueryContext.getSemanticSchema();
-        DataSetSchema dataSetSchema = semanticSchema.getDataSetSchemaMap().get(dataSetId);
-        return dataSetSchema.containsPartitionDimensions();
+        if (dataSetId == null || chatQueryContext == null || chatQueryContext.getSemanticSchema() == null
+                || chatQueryContext.getSemanticSchema().getDataSetSchemaMap() == null) {
+            return false;
+        }
+        DataSetSchema dataSetSchema = chatQueryContext.getSemanticSchema().getDataSetSchemaMap().get(dataSetId);
+        return dataSetSchema != null && dataSetSchema.containsPartitionDimensions();
     }
 
     protected void removeDateIfExist(ChatQueryContext chatQueryContext,
