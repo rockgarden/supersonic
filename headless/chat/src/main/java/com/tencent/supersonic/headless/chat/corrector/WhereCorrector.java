@@ -68,7 +68,7 @@ public class WhereCorrector extends BaseSemanticCorrector {
                 getAliasAndBizNameToTechName(dimensions);
         String correctedS2SQL = semanticParseInfo.getSqlInfo().getCorrectedS2SQL();
         String replaceSql =
-                SqlReplaceHelper.replaceValue(correctedS2SQL, aliasAndBizNameToTechName);
+                SqlReplaceHelper.replaceValue(correctedS2SQL, aliasAndBizNameToTechName, false);
         semanticParseInfo.getSqlInfo().setCorrectedS2SQL(replaceSql);
     }
 
@@ -84,6 +84,7 @@ public class WhereCorrector extends BaseSemanticCorrector {
                                         && StringUtils.isNotEmpty(valueMap.getTechName()))
                                 .flatMap(valueMap -> {
                                     Map<String, String> map = new HashMap<>();
+                                    map.put(valueMap.getTechName(), valueMap.getTechName());
                                     if (StringUtils.isNotEmpty(valueMap.getBizName())) {
                                         map.put(valueMap.getBizName(), valueMap.getTechName());
                                     }
@@ -94,6 +95,6 @@ public class WhereCorrector extends BaseSemanticCorrector {
                                     }
                                     return map.entrySet().stream();
                                 }).collect(
-                                        Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue))));
+                                        Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (v1, v2) -> v1))));
     }
 }

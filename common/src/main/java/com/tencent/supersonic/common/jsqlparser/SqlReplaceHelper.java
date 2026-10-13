@@ -36,7 +36,7 @@ import java.util.stream.Collectors;
 @Slf4j
 public class SqlReplaceHelper {
 
-    private final static double replaceColumnThreshold = 0.4;
+    private final static double replaceColumnThreshold = 0.5;
 
     public static String escapeTableName(String table) {
         return String.format("`%s`", table);
@@ -862,23 +862,33 @@ public class SqlReplaceHelper {
         if (exactReplace) {
             return null;
         }
+
+        // 比对输入与命中的别名(key)或技术名(value)的最大相似度进行降序排序
         Optional<Map.Entry<String, String>> first =
                 valueMap.entrySet().stream().sorted((k1, k2) -> {
-                    String k1Value = k1.getKey();
-                    String k2Value = k2.getKey();
-                    Double k1Similarity = EditDistanceUtils.getSimilarity(beforeValue, k1Value);
-                    Double k2Similarity = EditDistanceUtils.getSimilarity(beforeValue, k2Value);
+                    Double k1Similarity = Math.max(
+                            EditDistanceUtils.getSimilarity(beforeValue, k1.getKey()),
+                            EditDistanceUtils.getSimilarity(beforeValue, k1.getValue())
+                    );
+                    Double k2Similarity = Math.max(
+                            EditDistanceUtils.getSimilarity(beforeValue, k2.getKey()),
+                            EditDistanceUtils.getSimilarity(beforeValue, k2.getValue())
+                    );
                     return k2Similarity.compareTo(k1Similarity);
-                }).collect(Collectors.toList()).stream().findFirst();
+                }).findFirst();
 
         if (first.isPresent()) {
             replaceValue = first.get().getValue();
-            double similarity = EditDistanceUtils.getSimilarity(beforeValue, replaceValue);
+            // 同时比对与别名(key)和标准名(value)的相似度，取最大值
+            double keySimilarity = EditDistanceUtils.getSimilarity(beforeValue, first.get().getKey());
+            double valSimilarity = EditDistanceUtils.getSimilarity(beforeValue, replaceValue);
+            double similarity = Math.max(keySimilarity, valSimilarity);
             if (similarity > replaceColumnThreshold) {
                 return replaceValue;
             }
         }
         return beforeValue;
+
     }
 
 }
