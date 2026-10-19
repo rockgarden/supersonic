@@ -11,6 +11,7 @@ import dev.langchain4j.model.input.PromptTemplate;
 import dev.langchain4j.model.output.Response;
 import dev.langchain4j.provider.ModelProvider;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -23,6 +24,18 @@ import java.util.Map;
 public class AliasGenerateHelper {
 
     private static final Logger keyPipelineLog = LoggerFactory.getLogger("keyPipeline");
+
+    private static final String DIMENSION_DESC_INSTRUCTION = ""
+            + "#Role: 你是一位专业的数据建模专家和数据分析师。"
+            + "\n#Task: 请根据提供的维度元数据（维度名称、英文名/字段名、别名、维度类型、敏感度等级）以及当前的已有描述，生成一段清晰、规范、专业的业务维度描述。"
+            + "\n#Rules:"
+            + "1. 准确表达维度的业务含义、统计口径和典型使用场景；"
+            + "2. 如果已有维度描述，可在其基础上进行润色、扩充和优化，使其更严谨规范；若已有描述为空，请依据名称和元数据进行合理推断；"
+            + "3. 结合敏感度和类型补充格式规范或使用注意（如适用）；"
+            + "4. {{customPrompt}}"
+            + "5. 语言精炼通顺，请直接输出最终生成的维度描述正文文本，不要包含任何前缀、问候语、Markdown格式说明或解释性废话。"
+            + "\n#Metadata: {'name':'{{name}}', 'field':'{{field}}', 'alias':'{{alias}}', 'type':'{{type}}', 'sensitiveLevel':'{{sensitiveLevel}}', 'currentDesc':'{{desc}}'}"
+            + "\n#Output:";
 
     private static final String NAME_ALIAS_INSTRUCTION = ""
             + "#Role: You are a professional data analyst specializing in metrics and dimensions."
@@ -77,6 +90,29 @@ public class AliasGenerateHelper {
 
 
         return response;
+    }
+
+    public String generateDimensionDescription(String name, String bizName, String alias,
+            String type, Integer sensitiveLevel, String desc, String customPrompt) {
+        Map<String, Object> variable = new HashMap<>();
+        variable.put("name", name != null ? name : "");
+        variable.put("field", bizName != null ? bizName : "");
+        variable.put("alias", alias != null ? alias : "");
+        variable.put("type", type != null ? type : "");
+        variable.put("sensitiveLevel", sensitiveLevel != null ? sensitiveLevel : 0);
+        variable.put("desc", desc != null ? desc : "");
+
+        if (StringUtils.isNotBlank(customPrompt)) {
+            variable.put("customPrompt", "补充提示词要求: " + customPrompt + "；");
+        } else {
+            variable.put("customPrompt", "");
+        }
+
+        Prompt prompt = PromptTemplate.from(DIMENSION_DESC_INSTRUCTION).apply(variable);
+        String response = getChatCompletion(prompt);
+        keyPipelineLog.info("AliasGenerateHelper.generateDimensionDescription modelReq:\n{} \nmodelResp:\n{}",
+                prompt.text(), response);
+        return response != null ? response.trim() : "";
     }
 
     private String getChatCompletion(Prompt prompt) {

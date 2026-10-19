@@ -3,6 +3,7 @@ package com.tencent.supersonic.headless.chat;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.tencent.supersonic.common.pojo.enums.Text2SQLType;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
+import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.SchemaMapInfo;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
 import com.tencent.supersonic.headless.api.pojo.SemanticSchema;
@@ -33,6 +34,12 @@ public class ChatQueryContext implements Serializable {
      * HeuristicDataSetResolver 应优先使用此字段，不再重新打分排序。
      */
     private Set<Long> agentSelectedDataSetIds;
+    /**
+     * AgentDataSetMapper 选出的相似数据集列表（排除命中项后的 Top N），
+     * 过滤仅保留 dataSet、metrics、dimensions、dimensionValues，
+     * 供下游流程组装至 QueryResult 中返回
+     */
+    private List<DataSetSchema> similarDataSets = new ArrayList<>();
     @JsonIgnore
     private SemanticSchema semanticSchema;
     private ChatWorkflowState chatWorkflowState;
@@ -46,6 +53,9 @@ public class ChatQueryContext implements Serializable {
         SemanticParseInfo parseInfo = request.getSelectedParseInfo();
         if (Objects.nonNull(parseInfo) && Objects.nonNull(parseInfo.getDataSetId())) {
             mapInfo.setMatchedElements(parseInfo.getDataSetId(), parseInfo.getElementMatches());
+        }
+        if (Objects.nonNull(parseInfo) && org.apache.commons.collections.CollectionUtils.isNotEmpty(parseInfo.getSimilarDataSets())) {
+            this.similarDataSets = new ArrayList<>(parseInfo.getSimilarDataSets());
         }
     }
 

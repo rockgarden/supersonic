@@ -3,7 +3,9 @@ package com.tencent.supersonic.headless.server.rest;
 import com.tencent.supersonic.auth.api.authentication.utils.UserHolder;
 import com.tencent.supersonic.common.pojo.User;
 import com.tencent.supersonic.common.pojo.enums.AuthType;
+import com.tencent.supersonic.headless.api.pojo.request.DataSetFilterReq;
 import com.tencent.supersonic.headless.api.pojo.request.DomainSchemaFilterReq;
+import com.tencent.supersonic.headless.api.pojo.response.DataSetSchemaResp;
 import com.tencent.supersonic.headless.api.pojo.response.DomainModelSchemaResp;
 import com.tencent.supersonic.headless.api.pojo.response.DomainResp;
 import com.tencent.supersonic.headless.api.pojo.response.ModelResp;
@@ -12,6 +14,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -47,4 +50,21 @@ public class SchemaController {
         return schemaService.getDomainModelSchema(filterReq);
     }
 
+    @GetMapping("/dataset/all")
+    public List<DataSetSchemaResp> getAllDataSetSchema() {
+        return schemaService.fetchAllDataSetSchema();
+    }
+
+    @GetMapping("/dataset/{dataSetId}")
+    public DataSetSchemaResp getDataSetSchema(@PathVariable("dataSetId") Long dataSetId) {
+        return schemaService.fetchDataSetSchema(dataSetId);
+    }
+
+    @PostMapping("/dataset/list")
+    public List<DataSetSchemaResp> getDataSetSchemaList(@RequestBody(required = false) DataSetFilterReq filterReq) {
+        if (filterReq == null) {
+            return schemaService.fetchAllDataSetSchema();
+        }
+        return schemaService.fetchDataSetSchema(filterReq);
+    }
 }

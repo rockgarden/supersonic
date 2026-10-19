@@ -99,6 +99,12 @@ export function mockDimensionAlias(data: any): Promise<any> {
   });
 }
 
+export function mockDimensionDescription(data: any): Promise<any> {
+  return request.post(`${process.env.API_BASE_URL}dimension/mockDimensionDescription`, {
+    data,
+  });
+}
+
 export function mockDimensionValuesAlias(data: any): Promise<any> {
   return request.post(`${process.env.API_BASE_URL}dimension/mockDimensionValuesAlias`, {
     data,

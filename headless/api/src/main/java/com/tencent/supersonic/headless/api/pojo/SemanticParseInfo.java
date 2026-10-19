@@ -48,6 +48,7 @@ public class SemanticParseInfo implements Serializable {
     private SqlInfo sqlInfo = new SqlInfo();
     private String textInfo;
     private SqlEvaluation sqlEvaluation = new SqlEvaluation();
+    private List<DataSetSchema> similarDataSets = Lists.newArrayList();
     private Map<String, Object> properties = Maps.newHashMap();
 
     @Data

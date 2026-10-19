@@ -91,6 +91,13 @@ public class DimensionController {
         return dimensionService.mockAlias(dimensionReq, "dimension", user);
     }
 
+    @PostMapping("/mockDimensionDescription")
+    public String mockDimensionDescription(@RequestBody DimensionReq dimensionReq,
+            HttpServletRequest request, HttpServletResponse response) {
+        User user = UserHolder.findUser(request, response);
+        return dimensionService.mockDimensionDescription(dimensionReq, user);
+    }
+
     @PostMapping("/mockDimensionValuesAlias")
     public List<DimValueMap> mockDimensionValuesAlias(@RequestBody DimensionReq dimensionReq,
             HttpServletRequest request, HttpServletResponse response) {

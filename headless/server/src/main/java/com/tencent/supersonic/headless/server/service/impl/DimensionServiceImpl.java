@@ -371,6 +371,23 @@ public class DimensionServiceImpl extends ServiceImpl<DimensionDOMapper, Dimensi
     }
 
     @Override
+    public String mockDimensionDescription(DimensionReq dimensionReq, User user) {
+        String customPrompt = null;
+        if (dimensionReq.getExt() != null && dimensionReq.getExt().containsKey("prompt")) {
+            customPrompt = String.valueOf(dimensionReq.getExt().get("prompt"));
+        }
+        return aliasGenerateHelper.generateDimensionDescription(
+                dimensionReq.getName(),
+                dimensionReq.getBizName(),
+                dimensionReq.getAlias(),
+                dimensionReq.getType(),
+                dimensionReq.getSensitiveLevel(),
+                dimensionReq.getDescription(),
+                customPrompt
+        );
+    }
+
+    @Override
     public List<DimValueMap> mockDimensionValueAlias(DimensionReq dimensionReq, User user) {
         ModelResp modelResp = modelService.getModel(dimensionReq.getModelId());
         ModelDetail modelDetail = modelResp.getModelDetail();

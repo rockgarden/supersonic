@@ -7,6 +7,7 @@ import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.ItemDateFilter;
 import com.tencent.supersonic.headless.api.pojo.MetaFilter;
 import com.tencent.supersonic.headless.api.pojo.SemanticSchema;
+import com.tencent.supersonic.headless.api.pojo.request.DataSetFilterReq;
 import com.tencent.supersonic.headless.api.pojo.request.DomainSchemaFilterReq;
 import com.tencent.supersonic.headless.api.pojo.request.ItemUseReq;
 import com.tencent.supersonic.headless.api.pojo.request.SchemaFilterReq;
@@ -21,6 +22,12 @@ import java.util.Set;
 import java.util.concurrent.ExecutionException;
 
 public interface SchemaService {
+
+    List<DataSetSchemaResp> fetchAllDataSetSchema();
+
+    DataSetSchemaResp fetchDataSetSchema(Long dataSetId);
+
+    List<DataSetSchemaResp> fetchDataSetSchema(DataSetFilterReq filter);
 
     DataSetSchema getDataSetSchema(Long dataSetId);
 

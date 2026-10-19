@@ -14,6 +14,8 @@ import com.tencent.supersonic.common.pojo.enums.Text2SQLType;
 import com.tencent.supersonic.common.service.impl.ExemplarServiceImpl;
 import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.common.util.ContextUtils;
+import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
+import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementMatch;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementType;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
@@ -125,6 +127,23 @@ public class NL2SQLParser implements ChatQueryParser {
             }
         }
 
+        List<DataSetSchema> originalSimilarDataSets = null;
+        for (SemanticParseInfo p : allParses) {
+            if (CollectionUtils.isNotEmpty(p.getSimilarDataSets())) {
+                originalSimilarDataSets = p.getSimilarDataSets();
+                break;
+            }
+        }
+        if (CollectionUtils.isEmpty(originalSimilarDataSets)
+                && CollectionUtils.isNotEmpty(parseContext.getResponse().getSelectedParses())) {
+            for (SemanticParseInfo p : parseContext.getResponse().getSelectedParses()) {
+                if (CollectionUtils.isNotEmpty(p.getSimilarDataSets())) {
+                    originalSimilarDataSets = p.getSimilarDataSets();
+                    break;
+                }
+            }
+        }
+
         // next go with llm-based parsers unless LLM is disabled or use feedback is needed.
         if (parseContext.needLLMParse() && !parseContext.needFeedback()) {
             // either the user or the system selects one parse from the candidate parses.
@@ -152,6 +171,22 @@ public class NL2SQLParser implements ChatQueryParser {
                 doParse(queryNLReq, parseContext.getResponse());
             }
         }
+
+        if (CollectionUtils.isNotEmpty(originalSimilarDataSets)) {
+            if (CollectionUtils.isNotEmpty(parseContext.getResponse().getSelectedParses())) {
+                for (SemanticParseInfo parse : parseContext.getResponse().getSelectedParses()) {
+                    if (CollectionUtils.isEmpty(parse.getSimilarDataSets())) {
+                        parse.setSimilarDataSets(originalSimilarDataSets);
+                    }
+                }
+            }
+            parseContext.getResponse().setSimilarDataSets(originalSimilarDataSets);
+        } else if (CollectionUtils.isNotEmpty(parseContext.getResponse().getSelectedParses())
+                && CollectionUtils.isNotEmpty(parseContext.getResponse().getSelectedParses().get(0).getSimilarDataSets())) {
+            parseContext.getResponse().setSimilarDataSets(
+                    parseContext.getResponse().getSelectedParses().get(0).getSimilarDataSets());
+        }
+
         parseContext.getResponse().setAllParses(allParses);
 
     }
@@ -203,6 +238,23 @@ public class NL2SQLParser implements ChatQueryParser {
             }
         }
 
+        List<DataSetSchema> agentSimilarDataSets = null;
+        for (SemanticParseInfo p : allParses) {
+            if (CollectionUtils.isNotEmpty(p.getSimilarDataSets())) {
+                agentSimilarDataSets = p.getSimilarDataSets();
+                break;
+            }
+        }
+        if (CollectionUtils.isEmpty(agentSimilarDataSets)
+                && CollectionUtils.isNotEmpty(parseContext.getResponse().getSelectedParses())) {
+            for (SemanticParseInfo p : parseContext.getResponse().getSelectedParses()) {
+                if (CollectionUtils.isNotEmpty(p.getSimilarDataSets())) {
+                    agentSimilarDataSets = p.getSimilarDataSets();
+                    break;
+                }
+            }
+        }
+
         // next go with llm-based parsers unless LLM is disabled or use feedback is needed.
         if (parseContext.needLLMParse() && !parseContext.needFeedback()) {
             // either the user or the system selects one parse from the candidate parses.
@@ -230,6 +282,22 @@ public class NL2SQLParser implements ChatQueryParser {
                 doParse(queryNLReq, parseContext.getResponse());
             }
         }
+
+        if (CollectionUtils.isNotEmpty(agentSimilarDataSets)) {
+            if (CollectionUtils.isNotEmpty(parseContext.getResponse().getSelectedParses())) {
+                for (SemanticParseInfo parse : parseContext.getResponse().getSelectedParses()) {
+                    if (CollectionUtils.isEmpty(parse.getSimilarDataSets())) {
+                        parse.setSimilarDataSets(agentSimilarDataSets);
+                    }
+                }
+            }
+            parseContext.getResponse().setSimilarDataSets(agentSimilarDataSets);
+        } else if (CollectionUtils.isNotEmpty(parseContext.getResponse().getSelectedParses())
+                && CollectionUtils.isNotEmpty(parseContext.getResponse().getSelectedParses().get(0).getSimilarDataSets())) {
+            parseContext.getResponse().setSimilarDataSets(
+                    parseContext.getResponse().getSelectedParses().get(0).getSimilarDataSets());
+        }
+
         parseContext.getResponse().setAllParses(allParses);
 
     }

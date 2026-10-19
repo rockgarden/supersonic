@@ -199,6 +199,24 @@ public class ChatQueryServiceImpl implements ChatQueryService {
 
         executeContext.setResponse(queryResult);
         if (queryResult != null) {
+            List<DataSetSchema> similarDataSets = null;
+            if (executeContext.getParseInfo() != null
+                    && !CollectionUtils.isEmpty(executeContext.getParseInfo().getSimilarDataSets())) {
+                similarDataSets = executeContext.getParseInfo().getSimilarDataSets();
+            } else if (chatExecuteReq.getQueryId() != null) {
+                List<SemanticParseInfo> parseInfos = chatManageService.getParseInfos(chatExecuteReq.getQueryId());
+                if (!CollectionUtils.isEmpty(parseInfos)) {
+                    for (SemanticParseInfo p : parseInfos) {
+                        if (!CollectionUtils.isEmpty(p.getSimilarDataSets())) {
+                            similarDataSets = p.getSimilarDataSets();
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!CollectionUtils.isEmpty(similarDataSets)) {
+                queryResult.setSimilarDataSets(similarDataSets);
+            }
             for (ExecuteResultProcessor processor : executeResultProcessors) {
                 if (processor.accept(executeContext)) {
                     processor.process(executeContext);

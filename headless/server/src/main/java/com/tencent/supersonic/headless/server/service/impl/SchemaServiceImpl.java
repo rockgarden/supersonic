@@ -86,6 +86,12 @@ public class SchemaServiceImpl implements SchemaService {
         this.databaseService = databaseService;
     }
 
+    @Override
+    public List<DataSetSchemaResp> fetchAllDataSetSchema() {
+        return fetchDataSetSchema(new DataSetFilterReq());
+    }
+
+    @Override
     public List<DataSetSchemaResp> fetchDataSetSchema(DataSetFilterReq filter) {
         List<DataSetSchemaResp> dataSetList = Lists.newArrayList();
         if (schemaCacheEnable) {
@@ -98,6 +104,7 @@ public class SchemaServiceImpl implements SchemaService {
         return dataSetList;
     }
 
+    @Override
     public DataSetSchemaResp fetchDataSetSchema(Long dataSetId) {
         if (dataSetId == null) {
             return null;

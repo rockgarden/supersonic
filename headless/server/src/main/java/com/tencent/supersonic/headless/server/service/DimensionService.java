@@ -50,6 +50,8 @@ public interface DimensionService {
 
     List<String> mockAlias(DimensionReq dimensionReq, String mockType, User user);
 
+    String mockDimensionDescription(DimensionReq dimensionReq, User user);
+
     List<DimValueMap> mockDimensionValueAlias(DimensionReq dimensionReq, User user);
 
     void sendDimensionEventBatch(List<Long> modelIds, EventType eventType, User user);

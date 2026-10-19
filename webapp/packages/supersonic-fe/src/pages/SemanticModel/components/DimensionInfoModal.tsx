@@ -17,6 +17,7 @@ import {
   createDimension,
   updateDimension,
   mockDimensionAlias,
+  mockDimensionDescription,
   batchCreateTag,
   batchDeleteTag,
 } from '../service';
@@ -56,6 +57,7 @@ const DimensionInfoModal: React.FC<CreateFormProps> = ({
   const [form] = Form.useForm();
   const { setFieldsValue, resetFields } = form;
   const [llmLoading, setLlmLoading] = useState<boolean>(false);
+  const [descLlmLoading, setDescLlmLoading] = useState<boolean>(false);
   const [formData, setFormData] = useState<ISemantic.IDimensionItem>();
 
   const handleSubmit = async (
@@ -183,6 +185,33 @@ const DimensionInfoModal: React.FC<CreateFormProps> = ({
       form.setFieldValue('alias', Array.from(new Set([...formAlias, ...data])));
     } else {
       message.error('大语言模型解析异常');
+    }
+  };
+
+  const generatorDimensionDescription = async () => {
+    const name = form.getFieldValue('name');
+    if (!name) {
+      message.warning('请先输入维度名称');
+      return;
+    }
+    const fieldsValue = form.getFieldsValue();
+    setDescLlmLoading(true);
+    try {
+      const { code, data, msg } = await mockDimensionDescription({
+        ...dimensionItem,
+        ...fieldsValue,
+        alias: Array.isArray(fieldsValue.alias) ? fieldsValue.alias.join(',') : fieldsValue.alias,
+      });
+      if (code === 200 && data) {
+        form.setFieldValue('description', data);
+        message.success('维度描述已生成');
+      } else {
+        message.error(msg || '大语言模型解析异常');
+      }
+    } catch (e) {
+      message.error('生成维度描述失败，请稍后重试');
+    } finally {
+      setDescLlmLoading(false);
     }
   };
 
@@ -325,12 +354,36 @@ const DimensionInfoModal: React.FC<CreateFormProps> = ({
         >
           <Switch />
         </Form.Item>
-        <FormItem
-          name="description"
-          label="维度描述"
-          rules={[{ required: true, message: '请输入维度描述' }]}
-        >
-          <TextArea placeholder="请输入维度描述" />
+        <FormItem label="维度描述" required>
+          <Row gutter={8}>
+            <Col flex="1 1 200px">
+              <FormItem
+                name="description"
+                noStyle
+                rules={[{ required: true, message: '请输入维度描述' }]}
+              >
+                <TextArea placeholder="请输入维度描述" rows={3} />
+              </FormItem>
+            </Col>
+            <Col flex="0 1 75px">
+              <Button
+                type="link"
+                size="small"
+                loading={descLlmLoading}
+                style={{ top: '2px' }}
+                onClick={() => {
+                  generatorDimensionDescription();
+                }}
+              >
+                <Space>
+                  智能填充
+                  <Tooltip title="将根据维度名称、别名、类型、敏感度及已有描述，使用AI大模型生成规范的业务维度描述">
+                    <InfoCircleOutlined />
+                  </Tooltip>
+                </Space>
+              </Button>
+            </Col>
+          </Row>
         </FormItem>
         <FormItem
           name="expr"

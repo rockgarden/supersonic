@@ -73,7 +73,7 @@ public class AgentDataSetMapper extends BaseMapper {
             + "\n#User Query: {{query}}"
             + "\n#Output:";*/
 
-    private static final String DATASET_MATCH_PROMPT = ""
+   /* private static final String DATASET_MATCH_PROMPT = ""
             + "#Role: You are a professional data routing analyst for a traffic bureau."
             + "\n#Task: Given a user query and a list of available datasets, select the most relevant datasets."
             + "\n#Rules:"
@@ -97,7 +97,34 @@ public class AgentDataSetMapper extends BaseMapper {
             + "\n7. No markdown (no ```json wrapper), no explanation text outside the JSON."
             + "\n--- Available Datasets ---\n{{datasets}}"
             + "\n--- User Query ---\n{{query}}"
-            + "\n--- Output ---";
+            + "\n--- Output ---";*/
+   private static final String DATASET_MATCH_PROMPT = ""
+           + "#Role: You are a professional data routing analyst for a traffic bureau."
+           + "\n#Task: Given a user query and a list of available datasets, select ALL relevant datasets."
+           + "\n#Rules:"
+           + "\n1. Extract from the query: (a) target metric, (b) key entities/domains, (c) time/scope filters."
+           + "\n2. Match datasets in THREE dimensions simultaneously, collect ALL candidates:"
+           + "\n   (a) Direct metric match: query metric equals a dataset metric name or synonym."
+           + "\n     Example: '车辆数量' → add BOTH '公交车辆数' AND '营运车辆数'."
+           + "\n   (b) Same business domain: even if exact metric not found, add ALL datasets in the SAME DOMAIN."
+           + "\n     Example: query='公路数量' → no dataset named '公路数量' → add 公路路段明细, 桥梁设施, 隧道明细 (all 公路 domain)."
+           + "\n     Example: query='航道统计' → add 航道态势数据集 AND 航道船舶数据集 AND 航道航标数据集."
+           + "\n   (c) Parent category: also add datasets from the broader parent category."
+           + "\n     Example: '公交' → add domain 公路车辆 datasets + 交通运输 overview datasets."
+           + "\n3. Even if filter dimensions (company, department) are missing from schema, STILL include datasets that match the core metric/domain."
+           + "\n4. CRITICAL: You MUST return 2~4 datasets. Do NOT return only 1 unless there is truly only one in the entire system."
+           + "\n   Return ALL datasets that are even remotely related — recall is more important than precision here."
+           + "\n5. Score them:"
+           + "\n   - 80~100: Direct metric match + domain match."
+           + "\n   - 50~79: Domain match but metric name differs."
+           + "\n   - 30~49: Parent category / weak domain match."
+           + "\n6. Output: raw JSON array only, fields {dataSetId (numeric), dataSetName, score (int), reason}."
+           + "\n   dataSetId MUST be the exact numeric ID from the datasets list below."
+           + "\n7. NEVER return empty array []."
+           + "\n8. No markdown (no ```json wrapper), no explanation text outside the JSON."
+           + "\n--- Available Datasets ---\n{{datasets}}"
+           + "\n--- User Query ---\n{{query}}"
+           + "\n--- Output ---";
 
 
     private static final String METRIC_DIMENSION_MATCH_PROMPT = ""
@@ -184,6 +211,7 @@ public class AgentDataSetMapper extends BaseMapper {
         }
 
         // Step 4: Keep only the best dataset, remove others from mapInfo and semanticSchema
+        Long hitDataSetId;
         if (candidates.size() > 1) {
             Long bestDataSetId = refineBestDataset(candidates, queryText, semanticSchema);
            // log.warn("LLM semanticSchema: {}",JSONObject.toJSONString(semanticSchema));
@@ -192,6 +220,7 @@ public class AgentDataSetMapper extends BaseMapper {
                 bestDataSetId = candidates.get(0).getDataSetId();
                 log.warn("LLM refine failed, fallback to top1: {}", bestDataSetId);
             }
+            hitDataSetId = bestDataSetId;
 
             // Boost the best dataset
             boostBestDataset(bestDataSetId, chatQueryContext.getMapInfo());
@@ -207,13 +236,55 @@ public class AgentDataSetMapper extends BaseMapper {
             chatQueryContext.setAgentSelectedDataSetIds(Collections.singleton(bestDataSetId));
 
             log.info("Agent kept only dataset in mapInfo: {}", bestDataSetId);
-        }else {
+        } else {
             // ★ 候选只有 1 个时，也要记录，避免漏掉
+            hitDataSetId = candidates.get(0).getDataSetId();
             chatQueryContext.setAgentSelectedDataSetIds(
-                    Collections.singleton(candidates.get(0).getDataSetId()));
-            log.info("Agent selected single dataset (no refine needed): {}",
-                    candidates.get(0).getDataSetId());
+                    Collections.singleton(hitDataSetId));
+            log.info("Agent selected single dataset (no refine needed): {}", hitDataSetId);
         }
+
+        // Step 5: 获取命中数据集的相似数据集（排除命中项后按评分降序取，仅保留指标、维度、维度值及数据集基础信息）
+        if (CollectionUtils.isNotEmpty(candidates)) {
+            List<DataSetSchema> similarDataSets = candidates.stream()
+                    .filter(c -> !Objects.equals(c.getDataSetId(), hitDataSetId))
+                    .sorted((a, b) -> Double.compare(b.getScore(), a.getScore()))
+                    .limit(1)
+                    .map(c -> {
+                        DataSetSchema originSchema = semanticSchema.getDataSetSchema(c.getDataSetId());
+                        DataSetSchema filteredSchema = new DataSetSchema();
+                        if (originSchema != null) {
+                            filteredSchema.setDataSet(originSchema.getDataSet());
+                            filteredSchema.setMetrics(originSchema.getMetrics());
+                            filteredSchema.setDimensions(originSchema.getDimensions());
+                            filteredSchema.setDimensionValues(originSchema.getDimensionValues());
+                        } else {
+                            SchemaElement ds = semanticSchema.getDataSet(c.getDataSetId());
+                            if (ds == null) {
+                                ds = SchemaElement.builder()
+                                        .dataSetId(c.getDataSetId())
+                                        .name(c.getDataSetName())
+                                        .build();
+                                ds.setId(c.getDataSetId());
+                            }
+                            filteredSchema.setDataSet(ds);
+                        }
+                        filteredSchema.setTags(null);
+                        filteredSchema.setTerms(null);
+                        filteredSchema.setQueryConfig(null);
+                        filteredSchema.setDatabaseType(null);
+                        filteredSchema.setDatabaseVersion(null);
+                        return filteredSchema;
+                    })
+                    .filter(Objects::nonNull)
+                    .collect(Collectors.toList());
+            chatQueryContext.setSimilarDataSets(similarDataSets);
+            log.info("AgentDataSetMapper similar datasets (top 1): {}",
+                    similarDataSets.stream()
+                            .map(s -> s.getDataSet() != null ? s.getDataSet().getName() : "")
+                            .collect(Collectors.toList()));
+        }
+
         log.info("Agent mapper completed, matched dataSets: {}",
                 chatQueryContext.getMapInfo().getMatchedDataSetInfos());
     }

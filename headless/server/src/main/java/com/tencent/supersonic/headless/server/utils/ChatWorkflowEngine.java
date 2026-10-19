@@ -71,6 +71,9 @@ public class ChatWorkflowEngine {
                     } else {
                         List<SemanticParseInfo> parseInfos = queryCtx.getCandidateQueries().stream()
                                 .map(SemanticQuery::getParseInfo).collect(Collectors.toList());
+                        if (CollectionUtils.isNotEmpty(queryCtx.getSimilarDataSets())) {
+                            parseInfos.forEach(info -> info.setSimilarDataSets(queryCtx.getSimilarDataSets()));
+                        }
                         parseResult.setSelectedParses(parseInfos);
                         if (queryCtx.needSQL()) {
                             queryCtx.setChatWorkflowState(ChatWorkflowState.S2SQL_CORRECTING);
@@ -100,6 +103,22 @@ public class ChatWorkflowEngine {
                     }
                     queryCtx.setChatWorkflowState(ChatWorkflowState.FINISHED);
                     break;
+            }
+        }
+        if (CollectionUtils.isNotEmpty(queryCtx.getSimilarDataSets())) {
+            if (CollectionUtils.isNotEmpty(parseResult.getSelectedParses())) {
+                parseResult.getSelectedParses().forEach(info -> {
+                    if (CollectionUtils.isEmpty(info.getSimilarDataSets())) {
+                        info.setSimilarDataSets(queryCtx.getSimilarDataSets());
+                    }
+                });
+            }
+            if (CollectionUtils.isNotEmpty(queryCtx.getCandidateQueries())) {
+                queryCtx.getCandidateQueries().forEach(q -> {
+                    if (q.getParseInfo() != null && CollectionUtils.isEmpty(q.getParseInfo().getSimilarDataSets())) {
+                        q.getParseInfo().setSimilarDataSets(queryCtx.getSimilarDataSets());
+                    }
+                });
             }
         }
     }
