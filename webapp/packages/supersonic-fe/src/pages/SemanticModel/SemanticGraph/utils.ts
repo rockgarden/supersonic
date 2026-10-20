@@ -1,12 +1,145 @@
 import { ISemantic } from '../data';
+import G6 from '@antv/g6';
 import { SemanticNodeType } from '../enum';
 import { TreeGraphData } from '@antv/g6-core';
+
+export enum GraphLayoutType {
+  Dendrogram = 'dendrogram',
+  CompactBox = 'compactBox',
+  Mindmap = 'mindmap',
+  Indented = 'indented',
+}
+
+export const GraphLayoutMap = {
+  dendrogram: {
+    defaultEdge: {
+      type: 'cubic-horizontal',
+      style: {
+        stroke: '#A3B1BF',
+        lineWidth: 1,
+      },
+    },
+    layout: {
+      type: 'dendrogram',
+      direction: 'LR',
+      animate: false,
+      nodeSep: 300,
+      rankSep: 200,
+      radial: true,
+      preventOverlap: true,
+      getSide: () => 'right',
+    },
+  },
+  compactBox: {
+    defaultEdge: {
+      type: 'cubic-horizontal',
+      style: {
+        stroke: '#A3B1BF',
+        lineWidth: 1,
+      },
+    },
+    layout: {
+      type: 'compactBox',
+      direction: 'LR',
+      animate: false,
+      preventOverlap: true,
+      nodeSize: (d: any) => {
+        const label = d?.label || '';
+        const len = label.length;
+        return [Math.max(80, len * 14 + 40), 32];
+      },
+      getVGap: () => 12,
+      getHGap: () => 60,
+    },
+  },
+  mindmap: {
+    defaultEdge: {
+      type: 'cubic-horizontal',
+      style: {
+        stroke: '#A3B1BF',
+        lineWidth: 1,
+      },
+    },
+    layout: {
+      type: 'mindmap',
+      animate: false,
+      direction: 'H',
+      preventOverlap: true,
+      getVGap: () => 10,
+      getHGap: () => 50,
+      getHeight: () => 32,
+      getWidth: (d: any) => {
+        const label = d?.label || '';
+        return Math.max(80, label.length * 14 + 40);
+      },
+    },
+  },
+  indented: {
+    defaultEdge: {
+      type: 'line',
+      style: {
+        stroke: '#A3B1BF',
+        lineWidth: 1,
+      },
+    },
+    layout: {
+      type: 'indented',
+      direction: 'LR',
+      preventOverlap: true,
+      animate: false,
+      indent: 80,
+      getHeight: () => 32,
+      getWidth: (d: any) => {
+        const label = d?.label || '';
+        return Math.max(80, label.length * 14 + 40);
+      },
+      getVGap: () => 8,
+      isHorizontal: true,
+    },
+  },
+};
+
+// 更新图数据是否收起
+export const updateGraphDataCollapsed = (graphData: TreeGraphData, collapsed: boolean) => {
+  G6.Util.traverseTree(graphData, (node: any) => {
+    if (node.id === 'root') {
+      node.collapsed = false;
+    } else if (node.children && node.children?.length) {
+      node.collapsed = collapsed;
+    }
+  });
+};
 
 export const typeConfigs = {
   datasource: {
     type: 'circle',
     size: 10,
   },
+};
+
+// 缩放并移动到中心点
+export const lessNodeZoomRealAndMoveCenter = (graphRef: any) => {
+  const bbox = graphRef.get('group').getBBox();
+
+  // 计算图形的中心点
+  const centerX = (bbox.minX + bbox.maxX) / 2;
+  const centerY = (bbox.minY + bbox.maxY) / 2;
+
+  // 获取画布的中心点
+  const canvasWidth = graphRef.get('width');
+  const canvasHeight = graphRef.get('height');
+  const canvasCenterX = canvasWidth / 2;
+  const canvasCenterY = canvasHeight / 2;
+
+  // 计算画布需要移动的距离
+  const dx = canvasCenterX - centerX;
+  const dy = canvasCenterY - centerY;
+
+  // 将画布移动到中心点
+  graphRef.translate(dx, dy);
+
+  // 将缩放比例设置为 1，以画布中心点为中心进行缩放
+  graphRef.zoomTo(1, { x: canvasCenterX, y: canvasCenterY });
 };
 
 export const getDimensionChildren = (
@@ -24,7 +157,7 @@ export const getDimensionChildren = (
         id: `${dataSourceNodeId}-${SemanticNodeType.DIMENSION}-${id}`,
         uid: id,
         style: {
-          lineWidth: 2,
+          lineWidth: 1,
           fill: '#f0f7ff',
           stroke: '#a6ccff',
         },
@@ -51,7 +184,7 @@ export const getMetricChildren = (
         id: `${dataSourceNodeId}-${SemanticNodeType.METRIC}-${id}`,
         uid: id,
         style: {
-          lineWidth: 2,
+          lineWidth: 1,
           fill: '#f0f7ff',
           stroke: '#a6ccff',
         },
@@ -97,7 +230,7 @@ export const formatterRelationData = (params: {
           size: 40,
           children: [...childrenList],
           style: {
-            lineWidth: 2,
+            lineWidth: 1,
             fill: '#BDEFDB',
             stroke: '#5AD8A6',
           },
@@ -129,37 +262,32 @@ export const getNodeConfigByType = (nodeData: any, defaultConfig = {}) => {
     case SemanticNodeType.DATASOURCE: {
       return {
         ...defaultConfig,
-        labelCfg: { position: 'bottom', ...labelCfg },
-        // type: 'rect',
-        size: [80, 40],
-        // linkPoints: {
-        //   // top: true,
-        //   right: true,
-        //   // bottom: true,
-        //   left: true,
-        //   /* linkPoints' size, 8 by default */
-        //   //   size: 5,
-        //   /* linkPoints' style */
-        //   //   fill: '#ccc',
-        //   //   stroke: '#333',
-        //   //   lineWidth: 2,
-        // },
-        // style: {
-        //   fill: '#eee',
-        //   stroke: '#ccc',
-        // },
+        labelCfg: { position: 'center', ...labelCfg },
+        type: 'rect-node',
+        size: [120, 32],
+        style: {
+          lineWidth: 1,
+          radius: 4,
+          fill: '#BDEFDB',
+          stroke: '#5AD8A6',
+        },
       };
     }
     case SemanticNodeType.DIMENSION:
       return {
         ...defaultConfig,
+        style: {
+          lineWidth: 1,
+          fill: '#f0f7ff',
+          stroke: '#a6ccff',
+        },
         labelCfg: { position: 'right', ...labelCfg },
       };
     case SemanticNodeType.METRIC:
       return {
         ...defaultConfig,
         style: {
-          lineWidth: 2,
+          lineWidth: 1,
           fill: '#fffbe6',
           stroke: '#ffe58f',
         },

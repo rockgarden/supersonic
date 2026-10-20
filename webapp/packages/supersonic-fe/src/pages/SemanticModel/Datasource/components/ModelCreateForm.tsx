@@ -640,16 +640,6 @@ const ModelCreateForm: React.FC<CreateFormProps> = ({
             >
               保 存
             </Button>
-            <Button
-              type="primary"
-              icon={<BulbOutlined />}
-              loading={smartSaveLoading}
-              onClick={() => {
-                handleNext(true, true);
-              }}
-            >
-              智能保存
-            </Button>
           </>
         )}
       </>

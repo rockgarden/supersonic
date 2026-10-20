@@ -24,6 +24,7 @@ import initContextMenu from './components/ContextMenu';
 import { SemanticNodeType } from '../enum';
 import G6 from '@antv/g6';
 import { ISemantic, IDataSource } from '../data';
+
 import NodeInfoDrawer from './components/NodeInfoDrawer';
 import DimensionInfoModal from '../components/DimensionInfoModal';
 import MetricInfoCreateForm from '../components/MetricInfoCreateForm';
@@ -34,6 +35,13 @@ import GraphLegend from './components/GraphLegend';
 import GraphLegendVisibleModeItem from './components/GraphLegendVisibleModeItem';
 import ModelRelationFormDrawer from './components/ModelRelationFormDrawer';
 import ControlToolBar from './components/ControlToolBar';
+
+import {
+  GraphLayoutType,
+  GraphLayoutMap,
+  updateGraphDataCollapsed,
+  lessNodeZoomRealAndMoveCenter,
+} from './utils';
 
 type Props = {};
 
@@ -407,45 +415,6 @@ const SemanticGraph: React.FC<Props> = ({}) => {
     setInfoDrawerVisible(true);
   };
 
-  const graphConfigMap = {
-    dendrogram: {
-      defaultEdge: {
-        type: 'cubic-horizontal',
-      },
-      layout: {
-        type: 'dendrogram',
-        direction: 'LR',
-        animate: false,
-        nodeSep: 200,
-        rankSep: 300,
-        radial: true,
-      },
-    },
-    mindmap: {
-      defaultEdge: {
-        // type: 'polyline',
-        type: 'cubic-horizontal',
-      },
-      layout: {
-        type: 'mindmap',
-        animate: false,
-        direction: 'H',
-        getHeight: () => {
-          return 50;
-        },
-        getWidth: () => {
-          return 50;
-        },
-        getVGap: () => {
-          return 10;
-        },
-        getHGap: () => {
-          return 50;
-        },
-      },
-    },
-  };
-
   function handleToolBarClick(code: string) {
     if (code === 'visibleMode') {
       visibleModeOpenRef.current = !visibleModeOpenRef.current;
@@ -455,30 +424,6 @@ const SemanticGraph: React.FC<Props> = ({}) => {
     visibleModeOpenRef.current = false;
     setVisibleModeOpen(false);
   }
-
-  const lessNodeZoomRealAndMoveCenter = () => {
-    const bbox = graphRef.current.get('group').getBBox();
-
-    // 计算图形的中心点
-    const centerX = (bbox.minX + bbox.maxX) / 2;
-    const centerY = (bbox.minY + bbox.maxY) / 2;
-
-    // 获取画布的中心点
-    const canvasWidth = graphRef.current.get('width');
-    const canvasHeight = graphRef.current.get('height');
-    const canvasCenterX = canvasWidth / 2;
-    const canvasCenterY = canvasHeight / 2;
-
-    // 计算画布需要移动的距离
-    const dx = canvasCenterX - centerX;
-    const dy = canvasCenterY - centerY;
-
-    // 将画布移动到中心点
-    graphRef.current.translate(dx, dy);
-
-    // 将缩放比例设置为 1，以画布中心点为中心进行缩放
-    graphRef.current.zoomTo(1, { x: canvasCenterX, y: canvasCenterY });
-  };
 
   useEffect(() => {
     if (!Array.isArray(graphData?.children)) {
@@ -491,8 +436,9 @@ const SemanticGraph: React.FC<Props> = ({}) => {
     const graph = graphRef.current;
 
     if (!graph && graphData) {
-      const graphNodeList = flatGraphDataNode(graphData.children);
-      const graphConfigKey = graphNodeList.length > 20 ? 'dendrogram' : 'mindmap';
+      // const graphNodeList = flatGraphDataNode(graphData.children);
+      const graphConfigKey = GraphLayoutType.Mindmap;
+      // graphNodeList.length > 20 ? GraphLayoutType.Dendrogram : GraphLayoutType.Mindmap;
       // const graphConfigKey = 'mindmap';
       // const graphConfigKey = 'dendrogram';
       // getLegendDataFilterFunctions();
@@ -505,50 +451,21 @@ const SemanticGraph: React.FC<Props> = ({}) => {
       G6.registerNode(
         'rect-node',
         {
-          width: 220,
-          height: 80,
           afterDraw(cfg, group) {
-            group.addShape('circle', {
-              attrs: {
-                r: 8,
-                x: 80 / 2,
-                y: 0,
-                fill: '#fff',
-                stroke: '#5F95FF',
-              },
-              // must be assigned in G6 3.3 and later versions. it can be any string you want, but should be unique in a custom item type
-              name: `anchor-point`, // the name, for searching by group.find(ele => ele.get('name') === 'anchor-point')
-              anchorPointIdx: 1, // flag the idx of the anchor-point circle
-              links: 0, // cache the number of edges connected to this shape
-              visible: false, // invisible by default, shows up when links > 1 or the node is in showAnchors state
-              draggable: true, // allow to catch the drag events on this shape
-            });
-
-            group.addShape('circle', {
-              attrs: {
-                r: 8,
-                x: -80 / 2,
-                y: 0,
-                fill: '#fff',
-                stroke: '#5F95FF',
-              },
-              // must be assigned in G6 3.3 and later versions. it can be any string you want, but should be unique in a custom item type
-              name: `anchor-point`, // the name, for searching by group.find(ele => ele.get('name') === 'anchor-point')
-              anchorPointIdx: 2, // flag the idx of the anchor-point circle
-              links: 0, // cache the number of edges connected to this shape
-              visible: false, // invisible by default, shows up when links > 1 or the node is in showAnchors state
-              draggable: true, // allow to catch the drag events on this shape
-            });
-          },
-          setState(name, value, item) {
-            if (name === 'showAnchors') {
-              const anchorPoints = item
-                .getContainer()
-                .findAll((ele) => ele.get('name') === 'anchor-point');
-              anchorPoints.forEach((point) => {
-                // if (value || point.get('links') > 0) point.show();
-                if (value) point.show();
-                else point.hide();
+            // 只有有子节点时才显示展开/收起图标
+            if (cfg!.children?.length) {
+              group!.addShape('marker', {
+                attrs: {
+                  x: -45,
+                  y: 0,
+                  r: 6,
+                  symbol: cfg!.collapsed ? G6.Marker.expand : G6.Marker.collapse,
+                  fill: '#fff',
+                  stroke: '#999',
+                  lineWidth: 1,
+                  cursor: 'pointer',
+                },
+                name: 'collapse-icon',
               });
             }
           },
@@ -559,109 +476,27 @@ const SemanticGraph: React.FC<Props> = ({}) => {
       let sourceAnchorIdx: any;
       let targetAnchorIdx: any;
 
-      // graphRef.current = new G6.TreeGraph({
-      //   container: 'semanticGraph',
-      //   width,
-      //   height,
-      //   modes: {
-      //     default: [
-      //       // {
-      //       //   type: 'collapse-expand',
-      //       //   onChange: function onChange(item, collapsed) {
-      //       //     const data = item!.get('model');
-      //       //     data.collapsed = collapsed;
-      //       //     return true;
-      //       //   },
-      //       // },
-      //       // 'drag-node',
-      //       {
-      //         type: 'drag-node',
-      //         shouldBegin: (e) => {
-      //           if (e.target.get('name') === 'anchor-point') return false;
-      //           return true;
-      //         },
-      //       },
-      //       'drag-canvas',
-      //       {
-      //         type: 'create-edge',
-      //         trigger: 'drag', // set the trigger to be drag to make the create-edge triggered by drag
-      //         shouldBegin: (e) => {
-      //           // avoid beginning at other shapes on the node
-      //           if (e.target && e.target.get('name') !== 'anchor-point') return false;
-      //           sourceAnchorIdx = e.target.get('anchorPointIdx');
-      //           e.target.set('links', e.target.get('links') + 1); // cache the number of edge connected to this anchor-point circle
-      //           return true;
-      //         },
-      //         shouldEnd: (e) => {
-      //           // avoid ending at other shapes on the node
-      //           if (e.target && e.target.get('name') !== 'anchor-point') return false;
-      //           if (e.target) {
-      //             targetAnchorIdx = e.target.get('anchorPointIdx');
-      //             e.target.set('links', e.target.get('links') + 1); // cache the number of edge connected to this anchor-point circle
-      //             return true;
-      //           }
-      //           targetAnchorIdx = undefined;
-      //           return true;
-      //         },
-      //       },
-      //       // 'activate-relations',
-      //       {
-      //         type: 'zoom-canvas',
-      //         sensitivity: 0.3, // 设置缩放灵敏度，值越小，缩放越不敏感，默认值为 1
-      //       },
-      //       {
-      //         type: 'activate-relations',
-      //         trigger: 'mouseenter', // 触发方式，可以是 'mouseenter' 或 'click'
-      //         resetSelected: true, // 点击空白处时，是否取消高亮
-      //       },
-      //     ],
-      //   },
-      //   // defaultNode: {
-      //   //   size: 26,
-      //   //   anchorPoints: [
-      //   //     [0, 0.5],
-      //   //     [1, 0.5],
-      //   //   ],
-      //   //   labelCfg: {
-      //   //     position: 'right',
-      //   //     offset: 5,
-      //   //     style: {
-      //   //       stroke: '#fff',
-      //   //       lineWidth: 4,
-      //   //     },
-      //   //   },
-      //   // },
-
-      //   // defaultEdge: {
-      //   //   type: graphConfigMap[graphConfigKey].defaultEdge.type,
-      //   // },
-      //   defaultNode: {
-      //     type: 'rect-node',
-      //     style: {
-      //       fill: '#eee',
-      //       stroke: '#ccc',
-      //     },
-      //   },
-      //   defaultEdge: {
-      //     type: 'quadratic',
-      //     style: {
-      //       stroke: '#F6BD16',
-      //       lineWidth: 2,
-      //     },
-      //   },
-      //   layout: {
-      //     ...graphConfigMap[graphConfigKey].layout,
-      //   },
-      //   plugins: [tooltip, toolbar, contextMenu],
-      //   // plugins: [legend, tooltip, toolbar, contextMenu],
-      // });
-
       graphRef.current = new G6.TreeGraph({
         container: 'semanticGraph',
         width,
         height,
         modes: {
           default: [
+            {
+              type: 'collapse-expand',
+              onChange: function onChange(item, collapsed) {
+                const data = item!.get('model');
+                data.collapsed = collapsed;
+
+                const group = item!.getContainer();
+                const icon = group.find((e) => e.get('name') === 'collapse-icon');
+
+                if (icon) {
+                  icon.attr('symbol', data.collapsed ? G6.Marker.expand : G6.Marker.collapse);
+                }
+                return true;
+              },
+            },
             // config the shouldBegin for drag-node to avoid node moving while dragging on the anchor-point circles
             {
               type: 'drag-node',
@@ -706,11 +541,7 @@ const SemanticGraph: React.FC<Props> = ({}) => {
             },
           ],
         },
-        layout: {
-          ...graphConfigMap[graphConfigKey].layout,
-        },
         plugins: [tooltip, contextMenu],
-
         defaultNode: {
           type: 'rect-node',
           style: {
@@ -719,9 +550,15 @@ const SemanticGraph: React.FC<Props> = ({}) => {
           },
         },
         defaultEdge: {
-          type: graphConfigMap[graphConfigKey].defaultEdge.type,
+          ...GraphLayoutMap[graphConfigKey].defaultEdge,
+        },
+        layout: {
+          ...GraphLayoutMap[graphConfigKey].layout,
         },
       });
+
+      // 预处理：所有子节点默认折叠
+      updateGraphDataCollapsed(graphData, true);
 
       graphRef.current.set('initGraphData', graphData);
       graphRef.current.set('initDataSource', dataSourceRef.current);
@@ -882,7 +719,7 @@ const SemanticGraph: React.FC<Props> = ({}) => {
 
       // const nodeCount = graphRef.current.getNodes().length;
       // if (nodeCount < 10) {
-      lessNodeZoomRealAndMoveCenter();
+      lessNodeZoomRealAndMoveCenter(graphRef.current);
       // } else {
       // graphRef.current.fitView([80, 80]);
       // }
@@ -930,8 +767,8 @@ const SemanticGraph: React.FC<Props> = ({}) => {
         setModelRelationDrawerOpen(false);
       });
 
-      const rootNode = graphRef.current.findById('root');
-      graphRef.current.hideItem(rootNode);
+      // const rootNode = graphRef.current.findById('root');
+      // graphRef.current.hideItem(rootNode);
       getRelationConfig(selectDomainId);
       if (typeof window !== 'undefined')
         window.onresize = () => {
@@ -954,11 +791,11 @@ const SemanticGraph: React.FC<Props> = ({}) => {
 
   const refreshGraphData = (graphRootData: TreeGraphData) => {
     graphRef.current.changeData(graphRootData);
-    const rootNode = graphRef.current.findById('root');
-    graphRef.current.hideItem(rootNode);
+    // const rootNode = graphRef.current.findById('root');
+    // graphRef.current.hideItem(rootNode);
     // graphRef.current.fitView();
     drawerEdgeFromConfig(relationConfig);
-    lessNodeZoomRealAndMoveCenter();
+    lessNodeZoomRealAndMoveCenter(graphRef.current);
   };
 
   const saveModelRelationEdges = () => {
@@ -995,6 +832,7 @@ const SemanticGraph: React.FC<Props> = ({}) => {
 
       <ControlToolBar
         graph={graphRef.current}
+        updateGraphDataCollapsed={updateGraphDataCollapsed}
         onSearch={(text) => {
           handleSeachNode(text);
         }}
@@ -1005,7 +843,6 @@ const SemanticGraph: React.FC<Props> = ({}) => {
           refreshGraphData(rootGraphData);
         }}
         onAutoZoom={() => {
-          // lessNodeZoomRealAndMoveCenter();
           const rootGraphData = changeGraphData(dataSourceRef.current);
           refreshGraphData(rootGraphData);
         }}
