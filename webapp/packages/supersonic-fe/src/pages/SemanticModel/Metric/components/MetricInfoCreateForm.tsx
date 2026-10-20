@@ -33,7 +33,8 @@ import MetricMetricFormTable from '../../components/MetricMetricFormTable';
 import MetricFieldFormTable from '../../components/MetricFieldFormTable';
 import DimensionAndMetricRelationModal from '../../components/DimensionAndMetricRelationModal';
 import TableTitleTooltips from '../../components/TableTitleTooltips';
-import { createMetric, updateMetric, mockMetricAlias, getMetricTags } from '../../service';
+import { createMetric, updateMetric, mockMetricAlias, mockMetricDescription, getMetricTags } from '../../service';
+import { InfoCircleOutlined } from '@ant-design/icons';
 import { MetricSettingKey, MetricSettingWording } from '../constants';
 import { ISemantic } from '../../data';
 import { history } from '@umijs/max';
@@ -109,6 +110,7 @@ const MetricInfoCreateForm: React.FC<CreateFormProps> = ({
   const [isDecimalState, setIsDecimalState] = useState<boolean>(false);
   const [hasMeasuresState, setHasMeasuresState] = useState<boolean>(true);
   const [llmLoading, setLlmLoading] = useState<boolean>(false);
+  const [descLlmLoading, setDescLlmLoading] = useState<boolean>(false);
 
   const [tagOptions, setTagOptions] = useState<{ label: string; value: string }[]>([]);
 
@@ -428,6 +430,34 @@ const MetricInfoCreateForm: React.FC<CreateFormProps> = ({
     }
   };
 
+  const generatorMetricDescription = async () => {
+    const name = form.getFieldValue('name');
+    if (!name) {
+      message.warning('请先输入指标名称');
+      return;
+    }
+    const fieldsValue = form.getFieldsValue();
+    setDescLlmLoading(true);
+    try {
+      const aliasVal = fieldsValue.alias;
+      const { code, data, msg } = await mockMetricDescription({
+        ...metricItem,
+        ...fieldsValue,
+        alias: Array.isArray(aliasVal) ? aliasVal.join(',') : (aliasVal || ''),
+      });
+      if (code === 200 && data) {
+        form.setFieldValue('description', data);
+        message.success('业务口径已生成并填充');
+      } else {
+        message.error(msg || '大语言模型解析异常');
+      }
+    } catch (e) {
+      message.error('生成业务口径失败，请稍后重试');
+    } finally {
+      setDescLlmLoading(false);
+    }
+  };
+
   const queryMetricTags = async () => {
     const { code, data } = await getMetricTags();
     if (code === 200) {
@@ -669,7 +699,6 @@ const MetricInfoCreateForm: React.FC<CreateFormProps> = ({
           </Row>
 
           <FormItem
-            name="description"
             label={
               <TableTitleTooltips
                 title="业务口径"
@@ -692,9 +721,37 @@ const MetricInfoCreateForm: React.FC<CreateFormProps> = ({
                 }
               />
             }
-            rules={[{ required: true, message: '请输入业务口径' }]}
+            required
           >
-            <TextArea placeholder="请输入业务口径" style={{ minHeight: 173 }} />
+            <Row gutter={8}>
+              <Col flex="1 1 200px">
+                <FormItem
+                  name="description"
+                  noStyle
+                  rules={[{ required: true, message: '请输入业务口径' }]}
+                >
+                  <TextArea placeholder="请输入业务口径" style={{ minHeight: 120 }} />
+                </FormItem>
+              </Col>
+              <Col flex="0 1 75px">
+                <Button
+                  type="link"
+                  size="small"
+                  loading={descLlmLoading}
+                  style={{ top: '2px' }}
+                  onClick={() => {
+                    generatorMetricDescription();
+                  }}
+                >
+                  <Space>
+                    智能填充
+                    <Tooltip title="将根据指标中文名、英文名、别名，使用AI大模型智能生成规范的业务口径">
+                      <InfoCircleOutlined />
+                    </Tooltip>
+                  </Space>
+                </Button>
+              </Col>
+            </Row>
           </FormItem>
 
           <FormItem label="别名">
