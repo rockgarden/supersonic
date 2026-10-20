@@ -99,6 +99,7 @@ public class ModelConverter {
         dimensionReq.setName(dim.getName());
         dimensionReq.setBizName(dim.getBizName());
         dimensionReq.setDescription(dim.getName());
+        dimensionReq.setAlias(dim.getAlias());
         if (DimensionType.isTimeDimension(dim.getType())) {
             dimensionReq.setSemanticType(SemanticType.DATE.name());
             Map<String, Object> map = new HashMap<>();
@@ -122,7 +123,8 @@ public class ModelConverter {
         MetricReq metricReq = new MetricReq();
         metricReq.setName(measure.getName());
         metricReq.setBizName(measure.getBizName());
-        metricReq.setDescription(measure.getName());
+        metricReq.setDescription(StringUtils.isNotBlank(measure.getDescription()) ? measure.getDescription() : measure.getName());
+        metricReq.setAlias(measure.getAlias());
         metricReq.setModelId(modelDO.getId());
         MetricDefineByMeasureParams exprTypeParams = new MetricDefineByMeasureParams();
         exprTypeParams.setExpr(measure.getExpr());

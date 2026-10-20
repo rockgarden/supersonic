@@ -311,6 +311,7 @@ public class DatabaseServiceImpl extends ServiceImpl<DatabaseDOMapper, DatabaseD
             DBColumn dbColumn = new DBColumn();
             dbColumn.setColumnName(queryColumn.getBizName());
             dbColumn.setDataType(queryColumn.getType());
+            dbColumn.setComment(queryColumn.getComment());
             dbColumns.add(dbColumn);
         }
         return dbColumns;

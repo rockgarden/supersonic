@@ -244,12 +244,41 @@ public class AgentDataSetMapper extends BaseMapper {
             log.info("Agent selected single dataset (no refine needed): {}", hitDataSetId);
         }
 
-        // Step 5: 获取命中数据集的相似数据集（排除命中项后按评分降序取，仅保留指标、维度、维度值及数据集基础信息）
+        // Step 5: 获取命中数据集以及与命中数据集分数相差10%以内的数据集（仅保留指标、维度、维度值及数据集基础信息）
         if (CollectionUtils.isNotEmpty(candidates)) {
+            final Long targetHitId = hitDataSetId;
+            DataSetCandidate hitCandidate = candidates.stream()
+                    .filter(c -> Objects.equals(c.getDataSetId(), targetHitId))
+                    .findFirst()
+                    .orElse(null);
+            final double hitScore = hitCandidate != null ? hitCandidate.getScore() : 0.0;
+
+            Set<Long> seenIds = new HashSet<>();
             List<DataSetSchema> similarDataSets = candidates.stream()
-                    .filter(c -> !Objects.equals(c.getDataSetId(), hitDataSetId))
-                    .sorted((a, b) -> Double.compare(b.getScore(), a.getScore()))
-                    .limit(1)
+                    .filter(c -> {
+                        if (c == null || c.getDataSetId() == null) {
+                            return false;
+                        }
+                        if (Objects.equals(c.getDataSetId(), targetHitId)) {
+                            return true;
+                        }
+                        if (hitScore > 0) {
+                            double diffRatio = Math.abs(c.getScore() - hitScore) / hitScore;
+                            return diffRatio <= 0.10 + 1e-6;
+                        } else {
+                            return Math.abs(c.getScore() - hitScore) <= 1e-6;
+                        }
+                    })
+                    .filter(c -> seenIds.add(c.getDataSetId()))
+                    .sorted((a, b) -> {
+                        if (Objects.equals(a.getDataSetId(), targetHitId)) {
+                            return -1;
+                        }
+                        if (Objects.equals(b.getDataSetId(), targetHitId)) {
+                            return 1;
+                        }
+                        return Double.compare(b.getScore(), a.getScore());
+                    })
                     .map(c -> {
                         DataSetSchema originSchema = semanticSchema.getDataSetSchema(c.getDataSetId());
                         DataSetSchema filteredSchema = new DataSetSchema();
@@ -278,8 +307,27 @@ public class AgentDataSetMapper extends BaseMapper {
                     })
                     .filter(Objects::nonNull)
                     .collect(Collectors.toList());
+
+            // 若候选列表中未包含命中的数据集，则兜底将其加到首位
+            boolean containsHit = similarDataSets.stream()
+                    .anyMatch(s -> s.getDataSet() != null && Objects.equals(s.getDataSet().getDataSetId(), targetHitId));
+            if (!containsHit && targetHitId != null) {
+                DataSetSchema hitSchema = semanticSchema.getDataSetSchema(targetHitId);
+                DataSetSchema filteredHitSchema = new DataSetSchema();
+                if (hitSchema != null) {
+                    filteredHitSchema.setDataSet(hitSchema.getDataSet());
+                    filteredHitSchema.setMetrics(hitSchema.getMetrics());
+                    filteredHitSchema.setDimensions(hitSchema.getDimensions());
+                    filteredHitSchema.setDimensionValues(hitSchema.getDimensionValues());
+                } else {
+                    SchemaElement ds = semanticSchema.getDataSet(targetHitId);
+                    filteredHitSchema.setDataSet(ds);
+                }
+                similarDataSets.add(0, filteredHitSchema);
+            }
+
             chatQueryContext.setSimilarDataSets(similarDataSets);
-            log.info("AgentDataSetMapper similar datasets (top 1): {}",
+            log.info("AgentDataSetMapper hit dataset and similar datasets (within 10% diff): {}",
                     similarDataSets.stream()
                             .map(s -> s.getDataSet() != null ? s.getDataSet().getName() : "")
                             .collect(Collectors.toList()));

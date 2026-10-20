@@ -28,6 +28,8 @@ import com.tencent.supersonic.headless.server.utils.NameCheckUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.BeanUtils;
+import com.tencent.supersonic.headless.server.utils.ModelSchemaAIHelper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
@@ -64,6 +66,9 @@ public class ModelServiceImpl implements ModelService {
     private final ModelRelaService modelRelaService;
 
     private final ApplicationEventPublisher eventPublisher;
+
+    @Autowired
+    private ModelSchemaAIHelper modelSchemaAIHelper;
 
     ExecutorService executor =
             new ThreadPoolExecutor(0, 5, 5L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
@@ -133,6 +138,19 @@ public class ModelServiceImpl implements ModelService {
         metricService.alterMetricBatch(metricReqs, modelDO.getId(), user);
         sendEvent(modelDO, EventType.UPDATE, user);
         return ModelConverter.convert(modelDO);
+    }
+
+    @Override
+    @Transactional
+    public ModelResp smartSave(ModelReq modelReq, User user) throws Exception {
+        if (modelSchemaAIHelper != null) {
+            modelSchemaAIHelper.enrichModelReqByAI(modelReq);
+        }
+        if (modelReq.getId() != null && modelReq.getId() > 0) {
+            return updateModel(modelReq, user);
+        } else {
+            return createModel(modelReq, user);
+        }
     }
 
     @Override
@@ -543,11 +561,15 @@ public class ModelServiceImpl implements ModelService {
                     dimension.setType(DimensionType.valueOf(dimensionReq.getType()));
                     dimension.setDescription(dimensionReq.getDescription());
                     dimension.setDateFormat(dateFormat);
+                    if (StringUtils.isNotBlank(dimensionReq.getAlias())) {
+                        dimension.setAlias(dimensionReq.getAlias());
+                    }
                 } else {
                     Dimension dimension = Dimension.builder().name(dimensionReq.getName())
                             .bizName(dimensionReq.getBizName()).expr(dimensionReq.getExpr())
                             .type(DimensionType.valueOf(dimensionReq.getType()))
                             .dateFormat(dateFormat).description(dimensionReq.getDescription())
+                            .alias(dimensionReq.getAlias())
                             .build();
                     modelDetail.getDimensions().add(dimension);
                 }

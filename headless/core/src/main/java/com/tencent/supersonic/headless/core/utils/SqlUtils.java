@@ -109,10 +109,53 @@ public class SqlUtils {
             }
 
             ResultSetMetaData metaData = rs.getMetaData();
+            Map<String, String> columnComments = new HashMap<>();
+            try {
+                if (rs.getStatement() != null && rs.getStatement().getConnection() != null) {
+                    java.sql.DatabaseMetaData dbMeta = rs.getStatement().getConnection().getMetaData();
+                    Set<String> tables = new HashSet<>();
+                    for (int i = 1; i <= metaData.getColumnCount(); i++) {
+                        String tableName = metaData.getTableName(i);
+                        if (tableName != null && !tableName.trim().isEmpty()) {
+                            tables.add(tableName.trim());
+                        }
+                    }
+                    for (String tbl : tables) {
+                        try (ResultSet colRs = dbMeta.getColumns(null, null, tbl, null)) {
+                            while (colRs.next()) {
+                                String colName = colRs.getString("COLUMN_NAME");
+                                String remarks = colRs.getString("REMARKS");
+                                if (remarks != null && !remarks.trim().isEmpty()) {
+                                    columnComments.put(tbl.toLowerCase() + "." + colName.toLowerCase(), remarks.trim());
+                                    columnComments.put(colName.toLowerCase(), remarks.trim());
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("Failed to extract column comments from db metadata", e);
+            }
+
             List<QueryColumn> queryColumns = new ArrayList<>();
             for (int i = 1; i <= metaData.getColumnCount(); i++) {
                 String key = metaData.getColumnLabel(i);
-                queryColumns.add(new QueryColumn(key, metaData.getColumnTypeName(i)));
+                String colName = metaData.getColumnName(i);
+                String tableName = metaData.getTableName(i);
+                QueryColumn queryColumn = new QueryColumn(key, metaData.getColumnTypeName(i));
+                String comment = null;
+                if (tableName != null && colName != null) {
+                    comment = columnComments.get(tableName.toLowerCase() + "." + colName.toLowerCase());
+                }
+                if (comment == null && colName != null) {
+                    comment = columnComments.get(colName.toLowerCase());
+                }
+                if (comment == null && key != null) {
+                    comment = columnComments.get(key.toLowerCase());
+                }
+                queryColumn.setComment(comment);
+                queryColumns.add(queryColumn);
             }
             queryResultWithColumns.setColumns(queryColumns);
 

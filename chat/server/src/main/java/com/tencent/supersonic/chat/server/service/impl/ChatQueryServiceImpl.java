@@ -215,7 +215,82 @@ public class ChatQueryServiceImpl implements ChatQueryService {
                 }
             }
             if (!CollectionUtils.isEmpty(similarDataSets)) {
-                queryResult.setSimilarDataSets(similarDataSets);
+                List<Map<String, Object>> restructuredSimilarDataSets = new ArrayList<>();
+                for (DataSetSchema schema : similarDataSets) {
+                    if (schema == null) {
+                        continue;
+                    }
+                    Map<String, Object> schemaMap = new LinkedHashMap<>();
+
+                    // 1. dataSet
+                    Long dataSetId = null;
+                    String dataSetName = null;
+                    if (schema.getDataSet() != null) {
+                        SchemaElement ds = schema.getDataSet();
+                        dataSetId = ds.getDataSetId() != null ? ds.getDataSetId() : ds.getId();
+                        dataSetName = ds.getDataSetName() != null ? ds.getDataSetName() : ds.getName();
+                        Map<String, Object> dsMap = new LinkedHashMap<>();
+                        dsMap.put("dataSetId", dataSetId);
+                        dsMap.put("dataSetName", dataSetName);
+                        dsMap.put("id", ds.getId());
+                        dsMap.put("name", ds.getName());
+                        dsMap.put("bizName", ds.getBizName());
+                        dsMap.put("type", ds.getType() != null ? ds.getType().name() : "DATASET");
+                        dsMap.put("description", ds.getDescription());
+                        schemaMap.put("dataSet", dsMap);
+                    } else {
+                        schemaMap.put("dataSet", null);
+                    }
+
+                    // 2. metrics
+                    List<Map<String, Object>> metricList = new ArrayList<>();
+                    if (!CollectionUtils.isEmpty(schema.getMetrics())) {
+                        for (SchemaElement m : schema.getMetrics()) {
+                            if (m == null) {
+                                continue;
+                            }
+                            Map<String, Object> mMap = new LinkedHashMap<>();
+                            mMap.put("dataSetId", m.getDataSetId() != null ? m.getDataSetId() : dataSetId);
+                            mMap.put("dataSetName", m.getDataSetName() != null ? m.getDataSetName() : dataSetName);
+                            mMap.put("id", m.getId());
+                            mMap.put("name", m.getName());
+                            mMap.put("bizName", m.getBizName());
+                            mMap.put("type", m.getType() != null ? m.getType().name() : "METRIC");
+                            mMap.put("alias", m.getAlias());
+                            mMap.put("schemaValueMaps", m.getSchemaValueMaps());
+                            mMap.put("description", m.getDescription());
+                            mMap.put("unit", m.getUnit());
+                            metricList.add(mMap);
+                        }
+                    }
+                    schemaMap.put("metrics", metricList);
+
+                    // 3. dimensions
+                    List<Map<String, Object>> dimList = new ArrayList<>();
+                    if (!CollectionUtils.isEmpty(schema.getDimensions())) {
+                        for (SchemaElement d : schema.getDimensions()) {
+                            if (d == null) {
+                                continue;
+                            }
+                            Map<String, Object> dMap = new LinkedHashMap<>();
+                            dMap.put("dataSetId", d.getDataSetId() != null ? d.getDataSetId() : dataSetId);
+                            dMap.put("dataSetName", d.getDataSetName() != null ? d.getDataSetName() : dataSetName);
+                            dMap.put("id", d.getId());
+                            dMap.put("name", d.getName());
+                            dMap.put("bizName", d.getBizName());
+                            dMap.put("type", d.getType() != null ? d.getType().name() : "DIMENSION");
+                            dMap.put("alias", d.getAlias());
+                            dMap.put("schemaValueMaps", d.getSchemaValueMaps());
+                            dMap.put("description", d.getDescription());
+                            dMap.put("unit", d.getUnit());
+                            dimList.add(dMap);
+                        }
+                    }
+                    schemaMap.put("dimensions", dimList);
+
+                    restructuredSimilarDataSets.add(schemaMap);
+                }
+                queryResult.setSimilarDataSets(restructuredSimilarDataSets);
             }
             for (ExecuteResultProcessor processor : executeResultProcessors) {
                 if (processor.accept(executeContext)) {

@@ -129,7 +129,7 @@ public class NL2SQLParser implements ChatQueryParser {
 
         List<DataSetSchema> originalSimilarDataSets = null;
         for (SemanticParseInfo p : allParses) {
-            if (CollectionUtils.isNotEmpty(p.getSimilarDataSets())) {
+            if (!CollectionUtils.isEmpty(p.getSimilarDataSets())) {
                 originalSimilarDataSets = p.getSimilarDataSets();
                 break;
             }
@@ -137,7 +137,7 @@ public class NL2SQLParser implements ChatQueryParser {
         if (CollectionUtils.isEmpty(originalSimilarDataSets)
                 && CollectionUtils.isNotEmpty(parseContext.getResponse().getSelectedParses())) {
             for (SemanticParseInfo p : parseContext.getResponse().getSelectedParses()) {
-                if (CollectionUtils.isNotEmpty(p.getSimilarDataSets())) {
+                if (!CollectionUtils.isEmpty(p.getSimilarDataSets())) {
                     originalSimilarDataSets = p.getSimilarDataSets();
                     break;
                 }

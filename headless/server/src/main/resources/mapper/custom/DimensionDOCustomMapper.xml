@@ -61,14 +61,14 @@
     <sql id="Base_Column_List">
         id
         , name, biz_name, description, status, model_id, type, type_params, expr,
-    created_at, created_by, updated_by, updated_at, semantic_type
+    created_at, created_by, updated_by, updated_at, semantic_type, alias
     </sql>
 
     <insert id="batchInsert" parameterType="java.util.List" useGeneratedKeys="true" keyProperty="id">
         insert into s2_dimension (name, biz_name,
         description, status, model_id,
         type, type_params, expr,created_at, created_by,
-        updated_by, updated_at, semantic_type,sensitive_level, is_tag, ext)
+        updated_by, updated_at, semantic_type,sensitive_level, is_tag, ext, alias)
         values
         <foreach collection="list" item="dimension" separator=",">
             (#{dimension.name,jdbcType=VARCHAR}, #{dimension.bizName,jdbcType=VARCHAR},
@@ -80,7 +80,7 @@
             #{dimension.updatedBy,jdbcType=VARCHAR}, #{dimension.updatedAt,jdbcType=TIMESTAMP},
             #{dimension.semanticType,jdbcType=VARCHAR},
             #{dimension.sensitiveLevel,jdbcType=INTEGER}, #{dimension.isTag, jdbcType=INTEGER},
-            #{dimension.ext, jdbcType=VARCHAR})
+            #{dimension.ext, jdbcType=VARCHAR}, #{dimension.alias, jdbcType=VARCHAR})
         </foreach>
     </insert>
 
@@ -111,6 +111,7 @@
             <if test="dimension.sensitiveLevel != null and dimension.sensitiveLevel !=''">sensitive_level =
                 #{dimension.sensitiveLevel,jdbcType=INTEGER},
             </if>
+            <if test="dimension.alias != null and dimension.alias !=''">alias = #{dimension.alias,jdbcType=VARCHAR},</if>
             <if test="dimension.expr != null and dimension.expr !=''">expr = #{dimension.expr,jdbcType=LONGVARCHAR},
             </if>
             <if test="dimension.updatedBy != null and dimension.updatedBy !=''">updated_by =

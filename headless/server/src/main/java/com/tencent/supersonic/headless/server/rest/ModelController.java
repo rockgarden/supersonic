@@ -65,6 +65,14 @@ public class ModelController {
         return true;
     }
 
+    @PostMapping("/smartSave")
+    public Boolean smartSave(@RequestBody ModelReq modelReq, HttpServletRequest request,
+            HttpServletResponse response) throws Exception {
+        User user = UserHolder.findUser(request, response);
+        modelService.smartSave(modelReq, user);
+        return true;
+    }
+
     @DeleteMapping("/deleteModel/{modelId}")
     public Boolean deleteModel(@PathVariable("modelId") Long modelId, HttpServletRequest request,
             HttpServletResponse response) {

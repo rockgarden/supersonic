@@ -71,7 +71,7 @@
         insert into s2_metric (model_id, name,
         biz_name, description, type,status,sensitive_level,
         created_at, created_by, updated_at,
-        updated_by, type_params, define_type,is_publish
+        updated_by, type_params, define_type,is_publish, alias
         )
         values
         <foreach collection="list" item="metric" separator=",">
@@ -82,7 +82,8 @@
             #{metric.createdAt,jdbcType=TIMESTAMP}, #{metric.createdBy,jdbcType=VARCHAR},
             #{metric.updatedAt,jdbcType=TIMESTAMP},
             #{metric.updatedBy,jdbcType=VARCHAR}, #{metric.typeParams,jdbcType=LONGVARCHAR},
-            #{metric.defineType,jdbcType=VARCHAR},#{metric.isPublish,jdbcType=VARCHAR}
+            #{metric.defineType,jdbcType=VARCHAR},#{metric.isPublish,jdbcType=VARCHAR},
+            #{metric.alias,jdbcType=VARCHAR}
             )
         </foreach>
     </insert>
@@ -114,10 +115,11 @@
                 #{metric.typeParams,jdbcType=VARCHAR},
             </if>
             <if test="metric.createdAt != null">created_at = #{metric.createdAt,jdbcType=TIMESTAMP},</if>
-            <if test="metric.createdBy != null and dimension.createdBy !=''">created_by =
+            <if test="metric.createdBy != null and metric.createdBy !=''">created_by =
                 #{metric.createdBy,jdbcType=VARCHAR},
             </if>
             <if test="metric.sensitiveLevel != null">sensitive_level = #{metric.sensitiveLevel,jdbcType=INTEGER},</if>
+            <if test="metric.alias != null and metric.alias !=''">alias = #{metric.alias,jdbcType=VARCHAR},</if>
             <if test="metric.updatedBy != null and metric.updatedBy !=''">updated_by =
                 #{metric.updatedBy,jdbcType=VARCHAR},
             </if>

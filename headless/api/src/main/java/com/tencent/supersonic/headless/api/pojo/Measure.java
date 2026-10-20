@@ -25,6 +25,8 @@ public class Measure {
 
     private String unit;
 
+    private String description;
+
     public Measure(String name, String bizName, String expr, String agg, String unit,
             Integer isCreateMetric) {
         this.name = name;

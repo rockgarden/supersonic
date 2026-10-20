@@ -27,7 +27,7 @@ public class QueryResult {
     private String textSummary;
     private Long queryTimeCost;
     private List<SchemaElement> recommendedDimensions;
-    private List<DataSetSchema> similarDataSets;
+    private List similarDataSets;
     private AggregateInfo aggregateInfo;
     private String errorMsg;
 }

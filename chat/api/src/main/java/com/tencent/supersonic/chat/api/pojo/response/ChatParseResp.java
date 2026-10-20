@@ -18,7 +18,7 @@ public class ChatParseResp {
     private ParseResp.ParseState state = ParseResp.ParseState.PENDING;
     private String errorMsg;
     private List<SemanticParseInfo> selectedParses = Lists.newArrayList();
-    private List<DataSetSchema> similarDataSets;
+    private List similarDataSets;
     private ParseTimeCostResp parseTimeCost = new ParseTimeCostResp();
     private List<Text2SQLExemplar> usedExemplars;
     private List<SemanticParseInfo> allParses = Lists.newArrayList();
