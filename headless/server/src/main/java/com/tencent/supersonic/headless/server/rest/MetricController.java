@@ -99,6 +99,13 @@ public class MetricController {
         return metricService.mockAlias(metricReq, "indicator", user);
     }
 
+    @PostMapping("/mockMetricDescription")
+    public String mockMetricDescription(@RequestBody MetricBaseReq metricReq,
+            HttpServletRequest request, HttpServletResponse response) {
+        User user = UserHolder.findUser(request, response);
+        return metricService.mockMetricDescription(metricReq, user);
+    }
+
     @GetMapping("/getMetricList/{modelId}")
     public List<MetricResp> getMetricList(@PathVariable("modelId") Long modelId) {
         MetaFilter metaFilter = new MetaFilter(Lists.newArrayList(modelId));

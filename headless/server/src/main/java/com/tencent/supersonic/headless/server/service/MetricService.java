@@ -62,6 +62,8 @@ public interface MetricService {
 
     List<String> mockAlias(MetricBaseReq metricReq, String mockType, User user);
 
+    String mockMetricDescription(MetricBaseReq metricReq, User user);
+
     Set<String> getMetricTags();
 
     List<DrillDownDimension> getDrillDownDimension(Long metricId);

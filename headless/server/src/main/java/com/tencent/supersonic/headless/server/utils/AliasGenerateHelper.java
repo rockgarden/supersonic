@@ -37,6 +37,18 @@ public class AliasGenerateHelper {
             + "\n#Metadata: {'name':'{{name}}', 'field':'{{field}}', 'alias':'{{alias}}', 'type':'{{type}}', 'sensitiveLevel':'{{sensitiveLevel}}', 'currentDesc':'{{desc}}'}"
             + "\n#Output:";
 
+    private static final String METRIC_DESC_INSTRUCTION = ""
+            + "#Role: 你是一位专业的数据建模专家、企业指标体系架构师与数据分析师。"
+            + "\n#Task: 请根据提供的指标元数据（指标名称、英文名称、别名）以及当前的已有口径，生成一段清晰、规范、专业的指标业务口径描述。"
+            + "\n#Rules:"
+            + "1. 准确阐述指标的业务定义、统计含义与度量逻辑（说明该指标度量了什么、如何统计与聚合）；"
+            + "2. 结合业务场景说明该指标在日常经营分析、报表统计或监控中的典型应用价值；"
+            + "3. 如果已有业务口径，可在其基础上进行润色、扩充和专业优化；若已有口径为空，请依据指标名称、英文名称和别名进行合理推断；"
+            + "4. {{customPrompt}}"
+            + "5. 语言精炼通顺，请直接输出最终生成的指标业务口径正文文本，不要包含任何前缀、问候语、Markdown格式标记或解释性说明。"
+            + "\n#Metadata: {'name':'{{name}}', 'bizName':'{{bizName}}', 'alias':'{{alias}}', 'currentDesc':'{{desc}}'}"
+            + "\n#Output:";
+
     private static final String NAME_ALIAS_INSTRUCTION = ""
             + "#Role: You are a professional data analyst specializing in metrics and dimensions."
             + "\n#Task: You will be provided with metadata about a metric or dimension, please help "
@@ -111,6 +123,27 @@ public class AliasGenerateHelper {
         Prompt prompt = PromptTemplate.from(DIMENSION_DESC_INSTRUCTION).apply(variable);
         String response = getChatCompletion(prompt);
         keyPipelineLog.info("AliasGenerateHelper.generateDimensionDescription modelReq:\n{} \nmodelResp:\n{}",
+                prompt.text(), response);
+        return response != null ? response.trim() : "";
+    }
+
+    public String generateMetricDescription(String name, String bizName, String alias,
+            String desc, String customPrompt) {
+        Map<String, Object> variable = new HashMap<>();
+        variable.put("name", name != null ? name : "");
+        variable.put("bizName", bizName != null ? bizName : "");
+        variable.put("alias", alias != null ? alias : "");
+        variable.put("desc", desc != null ? desc : "");
+
+        if (StringUtils.isNotBlank(customPrompt)) {
+            variable.put("customPrompt", "补充提示词要求: " + customPrompt + "；");
+        } else {
+            variable.put("customPrompt", "");
+        }
+
+        Prompt prompt = PromptTemplate.from(METRIC_DESC_INSTRUCTION).apply(variable);
+        String response = getChatCompletion(prompt);
+        keyPipelineLog.info("AliasGenerateHelper.generateMetricDescription modelReq:\n{} \nmodelResp:\n{}",
                 prompt.text(), response);
         return response != null ? response.trim() : "";
     }
