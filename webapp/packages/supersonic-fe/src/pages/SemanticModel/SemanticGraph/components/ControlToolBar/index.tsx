@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ControlOutlined,
   ZoomInOutlined,
@@ -7,7 +7,10 @@ import {
   OneToOneOutlined,
 } from '@ant-design/icons';
 import { FloatButton, Tooltip, Input } from 'antd';
+import { TreeGraphData } from '@antv/g6-core';
 import GraphLegendVisibleModeItem from '../GraphLegendVisibleModeItem';
+import GraphLayout from './GraphLayout';
+import GraphCollapse from './GraphCollapse';
 import { SemanticNodeType } from '../../../enum';
 import styles from './style.less';
 
@@ -15,6 +18,7 @@ const { Search } = Input;
 
 type Props = {
   graph: any;
+  updateGraphDataCollapsed: (graphData: TreeGraphData, collapsed: boolean) => void;
   onSearch?: (text: string) => void;
   onShowTypeChange?: (nodeType: SemanticNodeType) => void;
   onZoomIn?: () => void;
@@ -22,7 +26,7 @@ type Props = {
   onAutoZoom?: () => void;
 };
 
-function zoomGraph(graph, ratio: number) {
+function zoomGraph(graph: any, ratio: number) {
   const width = graph.get('width');
   const height = graph.get('height');
   const centerX = width / 2;
@@ -41,12 +45,13 @@ const ControlToolBar: React.FC<Props> = ({
   const sensitivity = 0.1; // 设置缩放灵敏度，值越小，缩放越不敏感，默认值为 1
   const zoomOutRatio = 1 - sensitivity;
   const zoomInRatio = 1 + sensitivity;
+  const [collapsed, setCollapsed] = useState<boolean>(true);
 
   return (
     <div className={styles.graphControlContent}>
       <FloatButton.Group
         shape="square"
-        style={{ left: 25, top: 25, height: 310, position: 'absolute' }}
+        style={{ left: 25, top: 25, height: 440, position: 'absolute' }}
       >
         <Tooltip
           overlayClassName={styles.overlayClassName}
@@ -71,6 +76,7 @@ const ControlToolBar: React.FC<Props> = ({
             <GraphLegendVisibleModeItem
               onChange={(nodeType: SemanticNodeType) => {
                 onShowTypeChange?.(nodeType);
+                setCollapsed(collapsed);
               }}
             />
           }
@@ -78,6 +84,10 @@ const ControlToolBar: React.FC<Props> = ({
         >
           <FloatButton icon={<ControlOutlined />} description="模式" />
         </Tooltip>
+
+        <GraphLayout graph={graph} />
+
+        <GraphCollapse graph={graph} />
 
         <FloatButton
           icon={<ZoomInOutlined />}

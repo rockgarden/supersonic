@@ -53,13 +53,13 @@ const initTooltips = () => {
         const { label, value } = item;
         if (value) {
           htmlString += `<p style="margin-bottom:0;margin-top:0">
-          <span>${label} </span>
+          <b>${label} </b>
           <span>${value}</span>
         </p>`;
         }
         return htmlString;
       }, '');
-      const html = `<div>
+      const html = `<div style="max-width: 500px;">
       ${listHtml}
     </div>`;
       if (e!.item!.getType() === 'node') {
