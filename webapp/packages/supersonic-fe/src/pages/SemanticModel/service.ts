@@ -661,6 +661,13 @@ export function getDataSetDetail(id: number): Promise<any> {
   });
 }
 
+export function mockDataSetDescription(data: any): Promise<any> {
+  return request(`${process.env.API_BASE_URL}dataSet/mockDataSetDescription`, {
+    method: 'POST',
+    data,
+  });
+}
+
 export function createView(data: any): Promise<any> {
   return request(`${process.env.API_BASE_URL}dataSet`, {
     method: 'POST',

@@ -1,10 +1,19 @@
+// 文件: D:\code\idea\supersonic-en\webapp\packages\supersonic-fe\src\pages\SemanticModel\View\components\DatasetCreateForm.tsx
+
 import React, { useState, useEffect, useRef, forwardRef, useImperativeHandle } from 'react';
-import { Form, Input, Select, Spin, Space } from 'antd';
+import { Form, Input, Select, Spin, Space, Button, Tooltip, Row, Col } from 'antd';
+import { InfoCircleOutlined } from '@ant-design/icons';
 import type { Ref } from 'react';
 import styles from '../../components/style.less';
 import { message } from 'antd';
 import { formLayout } from '@/components/FormHelper/utils';
-import { createView, updateView, getDimensionList, queryMetric } from '../../service';
+import {
+  createView,
+  updateView,
+  getDimensionList,
+  queryMetric,
+  mockDataSetDescription,
+} from '../../service';
 import { ISemantic } from '../../data';
 import FormItemTitle from '@/components/FormHelper/FormItemTitle';
 import SelectTMEPerson from '@/components/SelectTMEPerson';
@@ -28,6 +37,7 @@ const DatasetCreateForm: React.FC<ModelCreateFormModalProps> = forwardRef(
   ) => {
     const [saveLoading, setSaveLoading] = useState<boolean>(false);
     const [dimensionLoading, setDimensionLoading] = useState<boolean>(false);
+    const [descLlmLoading, setDescLlmLoading] = useState<boolean>(false);
     const [selectedModelItem, setSelectedModelItem] = useState<ISemantic.IModelItem | undefined>(
       modelList[0],
     );
@@ -79,6 +89,36 @@ const DatasetCreateForm: React.FC<ModelCreateFormModalProps> = forwardRef(
         setMetricList(data.list);
       } else {
         message.error(msg);
+      }
+    };
+
+    const generatorDataSetDescription = async () => {
+      const name = form.getFieldValue('name');
+      if (!name) {
+        message.warning('请先输入数据集名称');
+        return;
+      }
+      const fieldsValue = form.getFieldsValue();
+      const viewModelConfigsMap = configTableRef?.current.getViewModelConfigs() || {};
+      setDescLlmLoading(true);
+      try {
+        const { code, data, msg } = await mockDataSetDescription({
+          ...datasetItem,
+          ...fieldsValue,
+          dataSetDetail: {
+            dataSetModelConfigs: Object.values(viewModelConfigsMap),
+          },
+        });
+        if (code === 200 && data) {
+          form.setFieldValue('description', data);
+          message.success('数据集描述已生成');
+        } else {
+          message.error(msg || '大语言模型解析异常');
+        }
+      } catch (e) {
+        message.error('生成数据集描述失败，请稍后重试');
+      } finally {
+        setDescLlmLoading(false);
       }
     };
 
@@ -178,8 +218,32 @@ const DatasetCreateForm: React.FC<ModelCreateFormModalProps> = forwardRef(
             <FormItem name="admins" label={<FormItemTitle title={'责任人'} />}>
               <SelectTMEPerson placeholder="请邀请团队成员" />
             </FormItem>
-            <FormItem name="description" label="数据集描述">
-              <Input.TextArea placeholder="数据集描述" />
+            <FormItem label="数据集描述">
+              <Row gutter={8}>
+                <Col flex="1 1 200px">
+                  <FormItem name="description" noStyle>
+                    <Input.TextArea placeholder="请输入数据集描述" rows={3} />
+                  </FormItem>
+                </Col>
+                <Col flex="0 1 75px">
+                  <Button
+                    type="link"
+                    size="small"
+                    loading={descLlmLoading}
+                    style={{ top: '2px' }}
+                    onClick={() => {
+                      generatorDataSetDescription();
+                    }}
+                  >
+                    <Space>
+                      智能填充
+                      <Tooltip title="将根据数据集名称、英文名、包含的维度和指标，使用AI大模型生成规范的数据集业务描述">
+                        <InfoCircleOutlined />
+                      </Tooltip>
+                    </Space>
+                  </Button>
+                </Col>
+              </Row>
             </FormItem>
           </div>
         </>
