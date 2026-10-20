@@ -445,6 +445,13 @@ export function updateModel(data: any): Promise<any> {
   });
 }
 
+export function smartSaveModel(data: any): Promise<any> {
+  return request(`${process.env.API_BASE_URL}model/smartSave`, {
+    method: 'POST',
+    data,
+  });
+}
+
 export function batchUpdateModelStatus(data: any): Promise<any> {
   return request(`${process.env.API_BASE_URL}model/batchUpdateStatus`, {
     method: 'POST',

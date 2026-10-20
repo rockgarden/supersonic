@@ -143,7 +143,7 @@ const ModelFieldForm: React.FC<Props> = ({
                   ...record,
                   type: value,
                   classType: value,
-                  name: name || comment,
+                  name: name !== undefined ? name : (comment || ''),
                   [isCreateName]: editState,
                   ...defaultParams,
                 };
@@ -184,7 +184,7 @@ const ModelFieldForm: React.FC<Props> = ({
                   onFieldChange(record.bizName, {
                     ...record,
                     type: value,
-                    name: name || comment,
+                    name: name !== undefined ? name : (comment || ''),
                     [isCreateName]: editState,
                     ...defaultParams,
                   });
@@ -337,8 +337,8 @@ const ModelFieldForm: React.FC<Props> = ({
       dataIndex: 'fastCreate',
       width: 200,
       render: (_: any, record: FieldItem) => {
-        const { type, name } = record;
-        const inputValue = name;
+        const { type, name, comment } = record;
+        const inputValue = name !== undefined ? name : (comment || '');
         if (
           [
             EnumDataSourceType.PRIMARY,
@@ -367,6 +367,7 @@ const ModelFieldForm: React.FC<Props> = ({
                   } else {
                     onFieldChange(record.bizName, {
                       ...record,
+                      name: record.name !== undefined ? record.name : (record.comment || ''),
                       checked: value,
                       [isCreateName]: value,
                     });

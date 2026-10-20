@@ -3,11 +3,14 @@ import { Form, Button, Modal, Steps, message } from 'antd';
 import ModelBasicForm from './ModelBasicForm';
 import ModelFieldForm from './ModelFieldForm';
 import { formLayout } from '@/components/FormHelper/utils';
-import { EnumDataSourceType, EnumModelDataType } from '../constants';
+import { isUndefined } from 'lodash';
+import { AGG_OPTIONS, DATE_FORMATTER, EnumDataSourceType, EnumModelDataType } from '../constants';
 import styles from '../style.less';
+import { BulbOutlined } from '@ant-design/icons';
 import {
   updateModel,
   createModel,
+  smartSaveModel,
   getColumns,
   getUnAvailableItem,
   getTagObjectList,
@@ -145,13 +148,14 @@ const ModelCreateForm: React.FC<CreateFormProps> = ({
     return false;
   };
 
-  const saveModel = async (queryParams: any) => {
-    setSaveLoading(true);
-    const querySaveModel = isEdit ? updateModel : createModel;
-    const { code, msg, data } = await querySaveModel(queryParams);
-    setSaveLoading(false);
+  const [smartSaveLoading, setSmartSaveLoading] = useState<boolean>(false);
+
+  const saveModelWithAI = async (queryParams: any) => {
+    setSmartSaveLoading(true);
+    const { code, msg, data } = await smartSaveModel(queryParams);
+    setSmartSaveLoading(false);
     if (code === 200) {
-      message.success('保存模型成功！');
+      message.success('智能保存成功！已通过AI自动生成业务口径、别名与模型描述');
       onSubmit?.({
         ...queryParams,
         ...data,
@@ -249,7 +253,7 @@ const ModelCreateForm: React.FC<CreateFormProps> = ({
     return classify;
   };
 
-  const handleNext = async (saveState: boolean = false) => {
+  const handleNext = async (saveState: boolean = false, isSmartSave: boolean = false) => {
     const fieldsValue = await form.validateFields();
 
     const fieldsClassify = getFieldsClassify(fields);
@@ -289,8 +293,70 @@ const ModelCreateForm: React.FC<CreateFormProps> = ({
       if (checkState) {
         return;
       }
-      saveModel(queryParams);
+      if (isSmartSave) {
+        saveModelWithAI(queryParams);
+      } else {
+        saveModel(queryParams);
+      }
     }
+  };
+
+  const inferFieldTypeInfo = (nameEn: string, dataType: string = '') => {
+    const lowerName = (nameEn || '').toLowerCase();
+    const upperType = (dataType || '').toUpperCase();
+
+    const isId = lowerName === 'id' || lowerName.endsWith('_id') || lowerName.startsWith('id_');
+
+    const isTime =
+      ['DATE', 'TIME', 'TIMESTAMP', 'DATETIME', 'YEAR'].some((t) => upperType.includes(t)) ||
+      lowerName.endsWith('_time') ||
+      lowerName.endsWith('_date') ||
+      lowerName.endsWith('time') ||
+      lowerName.endsWith('date');
+
+    const isMeasure =
+      !isId &&
+      [
+        'INT',
+        'INTEGER',
+        'BIGINT',
+        'SMALLINT',
+        'TINYINT',
+        'FLOAT',
+        'DOUBLE',
+        'DECIMAL',
+        'NUMERIC',
+        'NUMBER',
+        'REAL',
+      ].some((t) => upperType.includes(t));
+
+    if (isMeasure) {
+      return {
+        type: EnumDataSourceType.MEASURES,
+        classType: EnumModelDataType.MEASURES,
+        agg: AGG_OPTIONS[0].value,
+        isCreateMetric: 1,
+        isCreateDimension: 0,
+      };
+    }
+
+    if (isTime) {
+      return {
+        type: EnumDataSourceType.TIME,
+        classType: EnumModelDataType.DIMENSION,
+        dateFormat: DATE_FORMATTER[0],
+        timeGranularity: 'day',
+        isCreateDimension: 1,
+        isCreateMetric: 0,
+      };
+    }
+
+    return {
+      type: EnumDataSourceType.CATEGORICAL,
+      classType: EnumModelDataType.DIMENSION,
+      isCreateDimension: 1,
+      isCreateMetric: 0,
+    };
   };
 
   const initFields = (fieldsClassifyList: any[], columns: IDataSource.IExecuteSqlColumn[]) => {
@@ -305,13 +371,28 @@ const ModelCreateForm: React.FC<CreateFormProps> = ({
     columns.forEach((item: IDataSource.IExecuteSqlColumn) => {
       const { type, nameEn, comment } = item;
       const existingField = fieldMap.get(nameEn);
+      const defaultTypeInfo = inferFieldTypeInfo(nameEn, type);
+
+      const fieldType = existingField?.type || defaultTypeInfo.type;
+      const classType = existingField?.classType || defaultTypeInfo.classType;
+      const displayName = existingField?.name || comment || '';
 
       fieldMap.set(nameEn, {
+        ...defaultTypeInfo,
         ...existingField,
         bizName: nameEn,
         fieldName: nameEn,
         dataType: type,
-        comment,
+        comment: comment || existingField?.comment || '',
+        name: displayName,
+        type: fieldType,
+        classType,
+        isCreateDimension: !isUndefined(existingField?.isCreateDimension)
+          ? existingField.isCreateDimension
+          : defaultTypeInfo.isCreateDimension,
+        isCreateMetric: !isUndefined(existingField?.isCreateMetric)
+          ? existingField.isCreateMetric
+          : defaultTypeInfo.isCreateMetric,
       });
     });
     setFields(Array.from(fieldMap.values()));
@@ -518,6 +599,18 @@ const ModelCreateForm: React.FC<CreateFormProps> = ({
           >
             保 存
           </Button>
+
+          <Button
+            type="primary"
+            style={{ backgroundColor: '#1890ff', borderColor: '#1890ff' }}
+            icon={<BulbOutlined />}
+            loading={smartSaveLoading}
+            onClick={() => {
+              handleNext(true, true);
+            }}
+          >
+            智能保存
+          </Button>
         </>
       );
     }
@@ -537,15 +630,27 @@ const ModelCreateForm: React.FC<CreateFormProps> = ({
           下一步
         </Button>
         {isEdit && (
-          <Button
-            type="primary"
-            loading={saveLoading}
-            onClick={() => {
-              handleNext(true);
-            }}
-          >
-            保 存
-          </Button>
+          <>
+            <Button
+              type="primary"
+              loading={saveLoading}
+              onClick={() => {
+                handleNext(true);
+              }}
+            >
+              保 存
+            </Button>
+            <Button
+              type="primary"
+              icon={<BulbOutlined />}
+              loading={smartSaveLoading}
+              onClick={() => {
+                handleNext(true, true);
+              }}
+            >
+              智能保存
+            </Button>
+          </>
         )}
       </>
     );

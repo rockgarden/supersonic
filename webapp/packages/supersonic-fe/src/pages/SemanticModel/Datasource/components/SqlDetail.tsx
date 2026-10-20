@@ -254,6 +254,7 @@ const SqlDetail: React.FC<IProps> = ({
         return {
           ...item,
           columnName: item.nameEn,
+          comment: item.comment,
         };
       });
       fetchTaskResult(data, columnData);
