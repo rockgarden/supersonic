@@ -171,6 +171,12 @@ export function mockMetricAlias(data: any): Promise<any> {
   });
 }
 
+export function mockMetricDescription(data: any): Promise<any> {
+  return request.post(`${process.env.API_BASE_URL}metric/mockMetricDescription`, {
+    data,
+  });
+}
+
 export function getMetricTags(): Promise<any> {
   return request.get(`${process.env.API_BASE_URL}metric/getMetricTags`);
 }
