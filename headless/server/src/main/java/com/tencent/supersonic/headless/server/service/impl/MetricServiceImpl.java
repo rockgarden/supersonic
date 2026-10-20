@@ -576,6 +576,21 @@ public class MetricServiceImpl extends ServiceImpl<MetricDOMapper, MetricDO>
     }
 
     @Override
+    public String mockMetricDescription(MetricBaseReq metricReq, User user) {
+        String customPrompt = null;
+        if (metricReq.getExt() != null && metricReq.getExt().containsKey("prompt")) {
+            customPrompt = String.valueOf(metricReq.getExt().get("prompt"));
+        }
+        return aliasGenerateHelper.generateMetricDescription(
+                metricReq.getName(),
+                metricReq.getBizName(),
+                metricReq.getAlias(),
+                metricReq.getDescription(),
+                customPrompt
+        );
+    }
+
+    @Override
     public Set<String> getMetricTags() {
         List<MetricResp> metricResps = getMetrics(new MetaFilter());
         if (CollectionUtils.isEmpty(metricResps)) {
