@@ -30,6 +30,14 @@ public class DataSetController {
     @Autowired
     private DataSetService dataSetService;
 
+    @PostMapping("/mockDataSetDescription")
+    public String mockDataSetDescription(
+            @RequestBody com.tencent.supersonic.headless.api.pojo.request.DataSetDescMockReq req,
+            HttpServletRequest request, HttpServletResponse response) {
+        User user = UserHolder.findUser(request, response);
+        return dataSetService.mockDataSetDescription(req, user);
+    }
+
     @PostMapping
     public DataSetResp save(@RequestBody DataSetReq dataSetReq, HttpServletRequest request,
             HttpServletResponse response) {
