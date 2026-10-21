@@ -43,8 +43,6 @@ const PageBreadcrumb: React.FC = () => {
     },
   ];
 
-  console.log('activeMenuKey11', activeMenuKey);
-
   // 依据当前激活的领域页签增加一层回跳项，置于数据集/模型/维度/指标层级之前，点击后回到对应页签页
   const activeMenuTitle = activeMenuKey ? DOMAIN_MENU_KEY_TITLE_MAP[activeMenuKey] : undefined;
 
