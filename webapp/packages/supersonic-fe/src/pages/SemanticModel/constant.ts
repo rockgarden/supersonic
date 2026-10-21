@@ -91,3 +91,12 @@ export const TagDefineTypeMap = {
   [TAG_DEFINE_TYPE.DIMENSION]: '维度',
   [TAG_DEFINE_TYPE.METRIC]: '指标',
 };
+
+// 领域管理页签 key 与标题的映射：DomainManagerTab 页签渲染与 PageBreadcrumb 回跳层共用，保证两处文案一致
+export const DOMAIN_MENU_KEY_TITLE_MAP: Record<string, string> = {
+  overview: '数据集管理',
+  modelManage: '模型管理',
+  tagObjectManage: '标签对象管理',
+  termManage: '术语管理',
+  permissonSetting: '权限管理',
+};

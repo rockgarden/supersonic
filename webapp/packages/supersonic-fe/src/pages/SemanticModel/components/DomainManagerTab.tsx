@@ -8,6 +8,7 @@ import OverView from './OverView';
 import styles from './style.less';
 import SemanticGraphCanvas from '../SemanticGraphCanvas';
 import View from '../View';
+import { DOMAIN_MENU_KEY_TITLE_MAP } from '../constant';
 
 type Props = {
   activeKey: string;
@@ -30,13 +31,13 @@ const DomainManagerTab: React.FC<Props> = ({ activeKey, onMenuChange }) => {
   const [showModelType, setShowModelType] = useState<string>('list');
   const tabItem = [
     {
-      label: '数据集管理',
+      label: DOMAIN_MENU_KEY_TITLE_MAP.overview,
       key: 'overview',
       hidden: !!domainData?.parentId,
       children: <View />,
     },
     {
-      label: '模型管理',
+      label: DOMAIN_MENU_KEY_TITLE_MAP.modelManage,
       key: 'modelManage',
       children:
         showModelType === 'list' ? (
@@ -54,19 +55,19 @@ const DomainManagerTab: React.FC<Props> = ({ activeKey, onMenuChange }) => {
     },
 
     {
-      label: '标签对象管理',
+      label: DOMAIN_MENU_KEY_TITLE_MAP.tagObjectManage,
       key: 'tagObjectManage',
       hidden: !!!process.env.SHOW_TAG ? true : !!domainData?.parentId,
       children: <TagObjectTable />,
     },
     {
-      label: '术语管理',
+      label: DOMAIN_MENU_KEY_TITLE_MAP.termManage,
       key: 'termManage',
       hidden: !!domainData?.parentId,
       children: <TermTable />,
     },
     {
-      label: '权限管理',
+      label: DOMAIN_MENU_KEY_TITLE_MAP.permissonSetting,
       key: 'permissonSetting',
       hidden: !!domainData?.parentId,
       children: <PermissionSection permissionTarget={'domain'} />,
@@ -90,7 +91,7 @@ const DomainManagerTab: React.FC<Props> = ({ activeKey, onMenuChange }) => {
     }
     return key;
   };
-
+  
   return (
     <div>
       <Tabs

@@ -1,21 +1,24 @@
-import { Tabs, Breadcrumb, Space, Radio } from 'antd';
-import React, { useRef, useEffect, useState } from 'react';
-import { history, useModel } from '@umijs/max';
+import { Breadcrumb, Space } from 'antd';
+import React from 'react';
+import { useModel } from '@umijs/max';
 import {
   HomeOutlined,
   FundViewOutlined,
   BarChartOutlined,
   LineChartOutlined,
+  AppstoreOutlined,
 } from '@ant-design/icons';
 import styles from './components/style.less';
 import { toDomainList, toModelList } from '@/pages/SemanticModel/utils';
+import { DOMAIN_MENU_KEY_TITLE_MAP } from './constant';
 
 const PageBreadcrumb: React.FC = () => {
   const domainModel = useModel('SemanticModel.domainData');
   const modelModel = useModel('SemanticModel.modelData');
   const metricModel = useModel('SemanticModel.metricData');
   const dimensionModel = useModel('SemanticModel.dimensionData');
-  const { selectDomainId, selectDomainName, selectDataSet, setSelectDataSet } = domainModel;
+  const { selectDomainId, selectDomainName, selectDataSet, setSelectDataSet, activeMenuKey } =
+    domainModel;
   const { selectModelId, selectModelName, setSelectModel } = modelModel;
   const { selectDimension, setSelectDimension } = dimensionModel;
 
@@ -39,6 +42,36 @@ const PageBreadcrumb: React.FC = () => {
       ),
     },
   ];
+
+  console.log('activeMenuKey11', activeMenuKey);
+
+  // 依据当前激活的领域页签增加一层回跳项，置于数据集/模型/维度/指标层级之前，点击后回到对应页签页
+  const activeMenuTitle = activeMenuKey ? DOMAIN_MENU_KEY_TITLE_MAP[activeMenuKey] : undefined;
+
+  if (selectDomainId && activeMenuTitle) {
+    items.push(
+      {
+        type: 'separator',
+        separator: '/',
+      },
+      {
+        title: (
+          <Space
+            onClick={() => {
+              setSelectModel(undefined);
+              setSelectDimension(undefined);
+              setSelectMetric(undefined);
+              setSelectDataSet(undefined);
+              toDomainList(selectDomainId, activeMenuKey);
+            }}
+          >
+            <AppstoreOutlined style={{ position: 'relative', top: '2px' }} />
+            <span>{activeMenuTitle}</span>
+          </Space>
+        ),
+      },
+    );
+  }
 
   if (selectDataSet) {
     items.push(
