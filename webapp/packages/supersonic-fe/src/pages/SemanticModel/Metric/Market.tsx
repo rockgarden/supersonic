@@ -66,6 +66,7 @@ const ClassMetricTable: React.FC<Props> = ({}) => {
 
   const queryBatchUpdateStatus = async (ids: React.Key[], status: StatusEnum) => {
     if (Array.isArray(ids) && ids.length === 0) {
+      message.warning('请在表格中勾选需要操作的指标');
       return;
     }
     const { code, msg } = await batchUpdateMetricStatus({
@@ -148,6 +149,8 @@ const ClassMetricTable: React.FC<Props> = ({}) => {
         },
       });
       setDownloadLoading(false);
+    } else {
+      message.warning('请在表格中勾选需要下载的指标');
     }
   };
 
