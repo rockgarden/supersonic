@@ -24,11 +24,17 @@ const DomainManagerTab: React.FC<Props> = ({ activeKey, onMenuChange }) => {
   const { selectDomainId, selectDomain: domainData } = domainModel;
   const { selectModelId, modelList } = modelModel;
 
+   const [showModelType, setShowModelType] = useState<string>('list');
+
   useEffect(() => {
     initState.current = false;
   }, [selectModelId]);
 
-  const [showModelType, setShowModelType] = useState<string>('list');
+  useEffect(() => {
+    setShowModelType('list');
+  }, [selectDomainId]);
+
+ 
   const tabItem = [
     {
       label: DOMAIN_MENU_KEY_TITLE_MAP.overview,
