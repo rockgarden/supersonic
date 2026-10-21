@@ -2,6 +2,7 @@ package com.tencent.supersonic.headless.server.service;
 
 import com.tencent.supersonic.common.pojo.User;
 import com.tencent.supersonic.headless.api.pojo.MetaFilter;
+import com.tencent.supersonic.headless.api.pojo.request.DataSetDescMockReq;
 import com.tencent.supersonic.headless.api.pojo.request.DataSetReq;
 import com.tencent.supersonic.headless.api.pojo.request.QueryDataSetReq;
 import com.tencent.supersonic.headless.api.pojo.request.SemanticQueryReq;
@@ -11,6 +12,8 @@ import java.util.List;
 import java.util.Map;
 
 public interface DataSetService {
+
+    String mockDataSetDescription(DataSetDescMockReq req, User user);
 
     DataSetResp save(DataSetReq dataSetReq, User user);
 

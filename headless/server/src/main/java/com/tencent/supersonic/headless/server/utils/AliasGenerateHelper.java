@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 @Component
@@ -47,6 +48,18 @@ public class AliasGenerateHelper {
             + "4. {{customPrompt}}"
             + "5. 语言精炼通顺，请直接输出最终生成的指标业务口径正文文本，不要包含任何前缀、问候语、Markdown格式标记或解释性说明。"
             + "\n#Metadata: {'name':'{{name}}', 'bizName':'{{bizName}}', 'alias':'{{alias}}', 'currentDesc':'{{desc}}'}"
+            + "\n#Output:";
+
+    private static final String DATASET_DESC_INSTRUCTION = ""
+            + "#Role: 你是一位专业的数据建模专家、企业指标体系架构师与数据分析师。"
+            + "\n#Task: 请根据提供的数据集元数据（数据集名称、英文名、包含的维度列表、包含的指标列表）以及当前的已有描述，生成一段清晰、规范、专业的数据集业务描述。"
+            + "\n#Rules:"
+            + "1. 准确概述该数据集所承载的核心业务主题、数据分析领域与业务应用场景；"
+            + "2. 结合所包含的关键维度（分析下钻视角）与核心指标（衡量业务成果），说明该数据集能够支持哪些典型的报表统计、多维分析或决策洞察；"
+            + "3. 如果已有数据集描述，可在其基础上进行润色、扩充和专业优化；若已有描述为空，请依据数据集名称以及维度、指标列表进行合理推断；"
+            + "4. {{customPrompt}}"
+            + "5. 语言精炼通顺，请直接输出最终生成的数据集描述正文文本，严禁包含任何前缀、问候语、Markdown格式标记（如```）或解释性废话。"
+            + "\n#Metadata: {'name':'{{name}}', 'bizName':'{{bizName}}', 'dimensions':{{dimensions}}, 'metrics':{{metrics}}, 'currentDesc':'{{desc}}'}"
             + "\n#Output:";
 
     private static final String NAME_ALIAS_INSTRUCTION = ""
@@ -144,6 +157,28 @@ public class AliasGenerateHelper {
         Prompt prompt = PromptTemplate.from(METRIC_DESC_INSTRUCTION).apply(variable);
         String response = getChatCompletion(prompt);
         keyPipelineLog.info("AliasGenerateHelper.generateMetricDescription modelReq:\n{} \nmodelResp:\n{}",
+                prompt.text(), response);
+        return response != null ? response.trim() : "";
+    }
+
+    public String generateDataSetDescription(String name, String bizName, List<String> dimensions,
+            List<String> metrics, String desc, String customPrompt) {
+        Map<String, Object> variable = new HashMap<>();
+        variable.put("name", name != null ? name : "");
+        variable.put("bizName", bizName != null ? bizName : "");
+        variable.put("dimensions", dimensions != null ? JSON.toJSONString(dimensions) : "[]");
+        variable.put("metrics", metrics != null ? JSON.toJSONString(metrics) : "[]");
+        variable.put("desc", desc != null ? desc : "");
+
+        if (StringUtils.isNotBlank(customPrompt)) {
+            variable.put("customPrompt", "补充提示词要求: " + customPrompt + "；");
+        } else {
+            variable.put("customPrompt", "");
+        }
+
+        Prompt prompt = PromptTemplate.from(DATASET_DESC_INSTRUCTION).apply(variable);
+        String response = getChatCompletion(prompt);
+        keyPipelineLog.info("AliasGenerateHelper.generateDataSetDescription modelReq:\n{} \nmodelResp:\n{}",
                 prompt.text(), response);
         return response != null ? response.trim() : "";
     }
