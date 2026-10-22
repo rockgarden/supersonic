@@ -308,23 +308,19 @@ const SemanticGraph: React.FC<Props> = ({}) => {
       return;
     }
     if (targetData.nodeType === SemanticNodeType.DIMENSION) {
-      const targetItem = dimensionListRef.current.find((item) => item.id === targetData.uid);
-      if (targetItem) {
-        setDimensionItem({ ...targetItem });
-        setCreateDimensionModalVisible(true);
-      } else {
-        message.error('获取维度初始化数据失败');
-      }
+      /*
+       * 2026-10-22
+       * 原来的代码需要从维度列表中找出对应的维度项，设置到维度弹窗中，但是并没有加载维度列表的动作
+       * 实际节点中的数据已经包含了维度项的所有信息，所以直接使用节点中的数据即可设置到弹窗中
+       */
+      setDimensionItem({ ...targetData, id: targetData.uid });
+      setCreateDimensionModalVisible(true);
       return;
     }
     if (targetData.nodeType === SemanticNodeType.METRIC) {
-      const targetItem = metricListRef.current.find((item) => item.id === targetData.uid);
-      if (targetItem) {
-        setMetricItem({ ...targetItem });
-        setCreateMetricModalVisible(true);
-      } else {
-        message.error('获取指标初始化数据失败');
-      }
+      /* 2026-10-22 同上 */
+      setMetricItem({ ...targetData, id: targetData.uid });
+      setCreateMetricModalVisible(true);
       return;
     }
   };
@@ -362,22 +358,14 @@ const SemanticGraph: React.FC<Props> = ({}) => {
       return;
     }
     if (targetData.nodeType === SemanticNodeType.DIMENSION) {
-      const targetItem = dimensionListRef.current.find((item) => item.id === targetData.uid);
-      if (targetItem) {
-        setCurrentNodeData({ ...targetData, ...targetItem });
-        setConfirmModalOpenState(true);
-      } else {
-        message.error('获取维度初始化数据失败');
-      }
+      /* 2026-10-22 同上 */
+      setCurrentNodeData({ ...targetData, id: targetData.uid });
+      setConfirmModalOpenState(true);
     }
     if (targetData.nodeType === SemanticNodeType.METRIC) {
-      const targetItem = metricListRef.current.find((item) => item.id === targetData.uid);
-      if (targetItem) {
-        setCurrentNodeData({ ...targetData, ...targetItem });
-        setConfirmModalOpenState(true);
-      } else {
-        message.error('获取指标初始化数据失败');
-      }
+      /* 2026-10-22 同上 */
+      setCurrentNodeData({ ...targetData, id: targetData.uid });
+      setConfirmModalOpenState(true);
     }
   };
 
@@ -785,6 +773,8 @@ const SemanticGraph: React.FC<Props> = ({}) => {
       graphShowType: params?.graphShowType,
     });
     if (graphRootData) {
+      // 预处理：所有子节点默认折叠
+      updateGraphDataCollapsed(graphRootData, true);
       refreshGraphData(graphRootData);
     }
   };
@@ -936,13 +926,13 @@ const SemanticGraph: React.FC<Props> = ({}) => {
       {createDataSourceModalOpen && (
         <ClassModelTypeModal
           open={createDataSourceModalOpen}
+          modelItem={nodeDataSource}
+          onSubmit={() => {
+            updateGraphData();
+          }}
           onCancel={() => {
             setNodeDataSource(undefined);
             setCreateDataSourceModalOpen(false);
-          }}
-          dataSourceItem={nodeDataSource}
-          onSubmit={() => {
-            updateGraphData();
           }}
         />
       )}
