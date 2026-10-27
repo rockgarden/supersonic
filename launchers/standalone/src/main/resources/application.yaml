@@ -58,3 +58,7 @@ knife4j:
       description: ChatBI API Documents
 self-config:
   is-agent: true
+
+sso:
+  check-ticket-url: http://10.8.55.99:48080/admin-api/authentication/checkTicket
+  client-id: honghu-wenshu

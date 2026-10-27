@@ -1,0 +1,4 @@
+HR _10_40 1
+strategy _10_40 1
+marketing _10_40 2
+sales _10_40 2

@@ -2,7 +2,14 @@ packages:
   - packages/*
   - apps/*
 
+allowBuilds:
+  core-js: false
+  core-js-pure: false
+  es5-ext: false
+  esbuild: false
+  puppeteer-core: false
+
 overrides:
-  supersonic-chat-sdk: link:packages/chat-sdk
+  supersonic-chat-sdk: link:packages/supersonic-fe/../chat-sdk
 
 prefer-workspace-packages: true

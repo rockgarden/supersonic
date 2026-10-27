@@ -2,14 +2,14 @@ const { createProxyMiddleware } = require('http-proxy-middleware');
 
 module.exports = function (app) {
   app.use(
-    '/api',
+    '/honghu-wenshu/api',
     createProxyMiddleware({
       target: 'http://localhost:9080',
       changeOrigin: true,
     })
   );
   app.use(
-    '/openapi',
+    '/honghu-wenshu/openapi',
     createProxyMiddleware({
       target: 'http://localhost:9080',
       changeOrigin: true,

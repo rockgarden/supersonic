@@ -11,6 +11,7 @@ import com.tencent.supersonic.auth.authentication.persistence.dataobject.UserDO;
 import com.tencent.supersonic.auth.authentication.persistence.dataobject.UserTokenDO;
 import com.tencent.supersonic.auth.authentication.persistence.repository.UserRepository;
 import com.tencent.supersonic.auth.authentication.utils.TokenService;
+import com.tencent.supersonic.auth.api.authentication.config.SsoConfig;
 import com.tencent.supersonic.common.pojo.User;
 import com.tencent.supersonic.common.util.AESEncryptionUtil;
 import com.tencent.supersonic.common.util.ContextUtils;
@@ -18,11 +19,18 @@ import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.tencent.supersonic.common.util.JsonUtil;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.UriComponentsBuilder;
+
 import java.sql.Timestamp;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 /**
@@ -118,6 +126,7 @@ public class DefaultUserAdaptor implements UserAdaptor {
             throw new RuntimeException("password encrypt error, please try again");
         }
     }
+
 
     @Override
     public String getPassword(String userName) {

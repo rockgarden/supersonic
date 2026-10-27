@@ -34,16 +34,15 @@ llm:
   parser:
     url:  http://127.0.0.1:9092
 
-
 #langchain4j config
 s2:
   langchain4j:
     #1.chat-model
     chat-model:
-      provider: open_ai
+      provider: OPEN_AI
       openai:
         api-key: 123
-        model-name: Qwen3.5-35B-A3B
+        model-name: Qwen3.6-35B-A3B-FP8
         temperature: 0.0
         timeout: PT60S
     #2.embedding-model
@@ -67,6 +66,7 @@ s2:
     #      access-token: hg_access_token
     #      model-id: sentence-transformers/all-MiniLM-L6-v2
     #      timeout: 1h
+
 
 #langchain4j log
 logging:

@@ -1,0 +1,4 @@
+HR _11_42 1
+strategy _11_42 1
+marketing _11_42 2
+sales _11_42 2

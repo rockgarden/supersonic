@@ -2,17 +2,16 @@ package com.tencent.supersonic.headless.server.service.impl;
 
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
+import com.google.common.collect.Lists;
 import com.tencent.supersonic.common.pojo.Constants;
 import com.tencent.supersonic.common.pojo.User;
 import com.tencent.supersonic.common.pojo.enums.StatusEnum;
 import com.tencent.supersonic.common.pojo.enums.TaskStatusEnum;
+import com.tencent.supersonic.common.pojo.enums.TypeEnums;
 import com.tencent.supersonic.common.util.BeanMapper;
 import com.tencent.supersonic.common.util.DateUtils;
 import com.tencent.supersonic.headless.api.pojo.DimValueMap;
-import com.tencent.supersonic.headless.api.pojo.request.DictItemFilter;
-import com.tencent.supersonic.headless.api.pojo.request.DictSingleTaskReq;
-import com.tencent.supersonic.headless.api.pojo.request.DictValueReq;
-import com.tencent.supersonic.headless.api.pojo.request.ValueTaskQueryReq;
+import com.tencent.supersonic.headless.api.pojo.request.*;
 import com.tencent.supersonic.headless.api.pojo.response.DictItemResp;
 import com.tencent.supersonic.headless.api.pojo.response.DictTaskResp;
 import com.tencent.supersonic.headless.api.pojo.response.DictValueDimResp;
@@ -32,11 +31,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
 
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
@@ -122,6 +117,10 @@ public class DictTaskServiceImpl implements DictTaskService {
         String status = TaskStatusEnum.SUCCESS.getStatus();
         try {
             dictWordService.loadDictWord();
+            // === 新增：如果是维度类型，将导入的维度值及其别名同步持久化 ===
+            if (TypeEnums.DIMENSION.equals(dictItemResp.getType())) {
+                syncDimensionValueAlias(dictItemResp, data, user);
+            }
         } catch (Exception e) {
             log.error("reloadCustomDictionary error", e);
             status = TaskStatusEnum.ERROR.getStatus();
@@ -199,7 +198,7 @@ public class DictTaskServiceImpl implements DictTaskService {
         return result;
     }
 
-    private void fillDimMapInfo(List<DictValueDimResp> list, Long dimId) {
+/*    private void fillDimMapInfo(List<DictValueDimResp> list, Long dimId) {
         DimensionResp dimResp = dimensionService.getDimension(dimId);
         if (CollectionUtils.isEmpty(dimResp.getDimValueMaps())) {
             return;
@@ -215,6 +214,29 @@ public class DictTaskServiceImpl implements DictTaskService {
                 dictValueDimResp.setAlias(valueAndMap.get(dimValue).getAlias());
             }
         });
+    }*/
+
+    // 3. 修改 fillDimMapInfo：回显时若未配置别名，兜底填充与维度值相同的别名
+    private void fillDimMapInfo(List<DictValueDimResp> list, Long dimId) {
+        if (CollectionUtils.isEmpty(list)) {
+            return;
+        }
+        DimensionResp dimResp = dimensionService.getDimension(dimId);
+        Map<String, DimValueMap> valueAndMap = new HashMap<>();
+        if (Objects.nonNull(dimResp) && !CollectionUtils.isEmpty(dimResp.getDimValueMaps())) {
+            valueAndMap = dimResp.getDimValueMaps().stream()
+                    .collect(Collectors.toMap(DimValueMap::getValue, v -> v, (v1, v2) -> v2));
+        }
+        for (DictValueDimResp dictValueDimResp : list) {
+            String dimValue = dictValueDimResp.getValue();
+            if (valueAndMap.containsKey(dimValue) && Objects.nonNull(valueAndMap.get(dimValue))
+                    && !CollectionUtils.isEmpty(valueAndMap.get(dimValue).getAlias())) {
+                dictValueDimResp.setAlias(valueAndMap.get(dimValue).getAlias());
+            } else {
+                // 兜底：若暂无别名，回显时默认展示与维度值相同
+                dictValueDimResp.setAlias(Collections.singletonList(dimValue));
+            }
+        }
     }
 
     private PageInfo<DictValueDimResp> convert2DictValueDimRespPage(
@@ -299,5 +321,65 @@ public class DictTaskServiceImpl implements DictTaskService {
                 dictValueReq.getType().name(), dictValueReq.getItemId()) + Constants.DOT
                 + dictFileType;
         return fileHandler.queryDictFilePath(fileName);
+    }
+
+    // 2. 新增私有方法：解析导入的维度值并构建 DimValueMap
+    private void syncDimensionValueAlias(DictItemResp dictItemResp, List<String> data, User user) {
+        if (CollectionUtils.isEmpty(data)) {
+            return;
+        }
+        Long dimensionId = dictItemResp.getItemId();
+        DimensionResp dimResp = dimensionService.getDimension(dimensionId);
+        if (Objects.isNull(dimResp)) {
+            return;
+        }
+        // 获取当前已有配置，避免覆盖用户已手动添加的其他别名
+        Map<String, DimValueMap> existingMap = new HashMap<>();
+        if (!CollectionUtils.isEmpty(dimResp.getDimValueMaps())) {
+            existingMap = dimResp.getDimValueMaps().stream()
+                    .collect(Collectors.toMap(DimValueMap::getValue, v -> v, (v1, v2) -> v2));
+        }
+        List<DimValueMap> toUpdateList = new ArrayList<>();
+        for (String line : data) {
+            if (StringUtils.isBlank(line)) {
+                continue;
+            }
+            // dict file 格式为: "value nature frequency"
+            String[] parts = line.split("\\s+");
+            if (parts.length == 0 || StringUtils.isBlank(parts[0])) {
+                continue;
+            }
+            String dimValue = parts[0].replace(Constants.POUND, Constants.SPACE).trim();
+            if (StringUtils.isBlank(dimValue)) {
+                continue;
+            }
+            DimValueMap valueMap;
+            if (existingMap.containsKey(dimValue)) {
+                valueMap = existingMap.get(dimValue);
+                List<String> aliasList = valueMap.getAlias();
+                if (aliasList == null) {
+                    aliasList = new ArrayList<>();
+                    valueMap.setAlias(aliasList);
+                }
+                // 如果已有别名列表中不包含自身，则追加维度值自身
+                if (!aliasList.contains(dimValue)) {
+                    aliasList.add(dimValue);
+                }
+            } else {
+                // 新增维度值映射，别名默认填上和维度值一样
+                valueMap = new DimValueMap();
+                valueMap.setValue(dimValue);
+                valueMap.setTechName(dimValue);
+                valueMap.setBizName(dimValue);
+                valueMap.setAlias(Lists.newArrayList(dimValue));
+            }
+            toUpdateList.add(valueMap);
+        }
+        if (!CollectionUtils.isEmpty(toUpdateList)) {
+            DimValueAliasReq req = new DimValueAliasReq();
+            req.setId(dimensionId);
+            req.setDimValueMaps(toUpdateList);
+            dimensionService.updateDimValueAlias(req, user);
+        }
     }
 }
