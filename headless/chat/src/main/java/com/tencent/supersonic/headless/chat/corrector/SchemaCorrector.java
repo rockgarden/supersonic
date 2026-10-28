@@ -34,6 +34,8 @@ public class SchemaCorrector extends BaseSemanticCorrector {
         updateFieldValueByLinkingValue(semanticParseInfo);
 
         correctFieldName(chatQueryContext, semanticParseInfo);
+        // 新增：移除语义库中不存在的未知字段
+        removeUnmatchedFields(chatQueryContext, semanticParseInfo);
     }
 
     private void removeDateFields(ChatQueryContext chatQueryContext,
@@ -139,6 +141,38 @@ public class SchemaCorrector extends BaseSemanticCorrector {
                 .map(fieldExpression -> fieldExpression.getFieldName()).collect(Collectors.toSet());
 
         String sql = SqlRemoveHelper.removeWhereCondition(correctS2SQL, removeFieldNames);
+        sqlInfo.setCorrectedS2SQL(sql);
+    }
+
+    private void removeUnmatchedFields(ChatQueryContext chatQueryContext, SemanticParseInfo semanticParseInfo) {
+        SqlInfo sqlInfo = semanticParseInfo.getSqlInfo();
+        String sql = sqlInfo.getCorrectedS2SQL();
+        if (StringUtils.isBlank(sql)) {
+            return;
+        }
+        // 1. 获取当前数据集所有合法的指标/维度/别名映射表
+        Map<String, String> fieldNameMap = getFieldNameMap(chatQueryContext, semanticParseInfo.getDataSetId());
+
+        // 2. 提取 SQL 中的所有字段（包含 SELECT、WHERE、GROUP BY、HAVING 等）
+        List<String> allQueryFields = SqlSelectHelper.getAllSelectFields(sql);
+
+        // 3. 找出不在语义库中的未知字段
+        Set<String> unmatchedFields = allQueryFields.stream()
+                .filter(field -> !fieldNameMap.containsKey(field))
+                .collect(Collectors.toSet());
+        if (CollectionUtils.isEmpty(unmatchedFields)) {
+            return;
+        }
+        log.warn("Detected unmatched fields {} in SQL, removing them from query: {}", unmatchedFields, sql);
+        // 4. 调用 Supersonic 原生的 SqlRemoveHelper 自动安全剥离
+        // 移除 WHERE 条件中的未知字段（如 运营状态 = '正常运营'）
+        sql = SqlRemoveHelper.removeWhereCondition(sql, unmatchedFields);
+        // 移除 SELECT 中的未知字段
+        sql = SqlRemoveHelper.removeSelect(sql, unmatchedFields);
+        // 移除 GROUP BY 中的未知字段
+        sql = SqlRemoveHelper.removeGroupBy(sql, unmatchedFields);
+        // 移除 HAVING 中的未知字段
+        sql = SqlRemoveHelper.removeHavingCondition(sql, unmatchedFields);
         sqlInfo.setCorrectedS2SQL(sql);
     }
 }
