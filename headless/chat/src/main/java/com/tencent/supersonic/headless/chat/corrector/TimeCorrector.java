@@ -29,7 +29,8 @@ public class TimeCorrector extends BaseSemanticCorrector {
     public void doCorrect(ChatQueryContext chatQueryContext, SemanticParseInfo semanticParseInfo) {
         if (containsPartitionDimensions(chatQueryContext, semanticParseInfo)) {
             addDateIfNotExist(chatQueryContext, semanticParseInfo);
-            addLowerBoundDate(semanticParseInfo);
+            //去掉默认添加>=的时间范围
+            //addLowerBoundDate(semanticParseInfo);
         } else {
             removeDateIfExist(chatQueryContext, semanticParseInfo);
         }
