@@ -150,6 +150,23 @@ const ModelCreateForm: React.FC<CreateFormProps> = ({
 
   const [smartSaveLoading, setSmartSaveLoading] = useState<boolean>(false);
 
+  const saveModel = async (queryParams: any) => {
+    setSaveLoading(true);
+    const querySaveModel = isEdit ? updateModel : createModel;
+    const { code, msg, data } = await querySaveModel(queryParams);
+    setSaveLoading(false);
+    if (code === 200) {
+      message.success('保存模型成功！');
+      onSubmit?.({
+        ...queryParams,
+        ...data,
+        resData: data,
+      });
+      return;
+    }
+    message.error(msg);
+  };
+
   const saveModelWithAI = async (queryParams: any) => {
     setSmartSaveLoading(true);
     const { code, msg, data } = await smartSaveModel(queryParams);
@@ -272,7 +289,7 @@ const ModelCreateForm: React.FC<CreateFormProps> = ({
     if (!saveState && currentStep < 1) {
       forward();
     } else {
-      const { catalog ,dbName, tableName } = submitForm;
+      const { catalog, dbName, tableName } = submitForm;
       const queryParams = {
         ...submitForm,
         databaseId: databaseId || modelItem?.databaseId || formDatabaseId,
@@ -282,7 +299,12 @@ const ModelCreateForm: React.FC<CreateFormProps> = ({
         modelDetail: {
           ...submitForm,
           queryType: basicInfoFormMode === 'fast' ? 'table_query' : 'sql_query',
-          tableQuery: catalog && dbName && tableName ? `${catalog}.${dbName}.${tableName}` : (dbName && tableName ? `${dbName}.${tableName}` : ''),
+          tableQuery:
+            catalog && dbName && tableName
+              ? `${catalog}.${dbName}.${tableName}`
+              : dbName && tableName
+              ? `${dbName}.${tableName}`
+              : '',
           sqlQuery: sql,
           sqlVariables: sqlParams,
         },
@@ -365,9 +387,7 @@ const ModelCreateForm: React.FC<CreateFormProps> = ({
       return;
     }
 
-    const fieldMap = new Map(
-      fieldsClassifyList.map(field => [field.fieldName, field])
-    );
+    const fieldMap = new Map(fieldsClassifyList.map((field) => [field.fieldName, field]));
     columns.forEach((item: IDataSource.IExecuteSqlColumn) => {
       const { type, nameEn, comment } = item;
       const existingField = fieldMap.get(nameEn);
@@ -520,7 +540,12 @@ const ModelCreateForm: React.FC<CreateFormProps> = ({
     setFields(result);
   };
 
-  const queryTableColumnList = async (databaseId: number, catalog: string, dbName: string, tableName: string) => {
+  const queryTableColumnList = async (
+    databaseId: number,
+    catalog: string,
+    dbName: string,
+    tableName: string,
+  ) => {
     const { code, data, msg } = await getColumns(databaseId, catalog, dbName, tableName);
     if (code === 200) {
       const list = data || [];
@@ -600,17 +625,19 @@ const ModelCreateForm: React.FC<CreateFormProps> = ({
             保 存
           </Button>
 
-          <Button
-            type="primary"
-            style={{ backgroundColor: '#1890ff', borderColor: '#1890ff' }}
-            icon={<BulbOutlined />}
-            loading={smartSaveLoading}
-            onClick={() => {
-              handleNext(true, true);
-            }}
-          >
-            智能保存
-          </Button>
+          {!isEdit && (
+            <Button
+              type="primary"
+              style={{ backgroundColor: '#1890ff', borderColor: '#1890ff' }}
+              icon={<BulbOutlined />}
+              loading={smartSaveLoading}
+              onClick={() => {
+                handleNext(true, true);
+              }}
+            >
+              智能保存
+            </Button>
+          )}
         </>
       );
     }
