@@ -182,7 +182,7 @@ CREATE TABLE IF NOT EXISTS s2_dictionary_conf (
 CREATE TABLE IF NOT EXISTS s2_dictionary_task (
     id SERIAL PRIMARY KEY,
     name varchar(255) NOT NULL,
-    description varchar(255),
+    description text,
     type varchar(255) NOT NULL,
     item_id INTEGER NOT NULL,
     config text,
@@ -211,7 +211,7 @@ CREATE TABLE IF NOT EXISTS s2_dimension (
     semantic_type varchar(20) NOT NULL,
     alias varchar(500) DEFAULT NULL,
     default_values varchar(500) DEFAULT NULL,
-    dim_value_maps varchar(5000) DEFAULT NULL,
+    dim_value_maps text DEFAULT NULL,
     is_tag smallint DEFAULT NULL,
     ext varchar(1000) DEFAULT NULL
 );
@@ -255,7 +255,8 @@ CREATE TABLE IF NOT EXISTS s2_metric (
     relate_dimensions varchar(500) DEFAULT NULL,
     ext text DEFAULT NULL,
     define_type varchar(50) DEFAULT NULL,
-    is_publish smallint DEFAULT NULL
+    is_publish smallint DEFAULT NULL,
+    unit varchar(255) DEFAULT NULL
 );
 
 CREATE TABLE IF NOT EXISTS s2_model (

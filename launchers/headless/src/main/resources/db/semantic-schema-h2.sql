@@ -116,9 +116,11 @@ CREATE TABLE IF NOT EXISTS `s2_metric` (
     `alias` varchar(500) DEFAULT NULL,
     `classifications` varchar(500) DEFAULT NULL,
     `relate_dimensions` varchar(500) DEFAULT NULL,
+    `unit` varchar(255) DEFAULT NULL,
     PRIMARY KEY (`id`)
     );
 COMMENT ON TABLE s2_metric IS 'metric information table';
+ALTER TABLE s2_metric ADD COLUMN IF NOT EXISTS `unit` varchar(255) DEFAULT NULL;
 
 
 CREATE TABLE IF NOT EXISTS `s2_dimension` (
@@ -140,10 +142,11 @@ CREATE TABLE IF NOT EXISTS `s2_dimension` (
     `semantic_type` varchar(20)  NOT NULL,  -- semantic type: DATE, ID, CATEGORY
     `alias` varchar(500) DEFAULT NULL,
     `default_values` varchar(500) DEFAULT NULL,
-    `dim_value_maps` varchar(500) DEFAULT NULL,
+    `dim_value_maps` CLOB DEFAULT NULL,
     PRIMARY KEY (`id`)
     );
 COMMENT ON TABLE s2_dimension IS 'dimension information table';
+ALTER TABLE s2_dimension ALTER COLUMN dim_value_maps SET DATA TYPE CLOB;
 
 create table s2_datasource_rela
 (
@@ -300,5 +303,3 @@ CREATE TABLE IF NOT EXISTS `s2_tag_object` (
     PRIMARY KEY (`id`)
     );
 COMMENT ON TABLE s2_tag IS 'tag object information';
-
-

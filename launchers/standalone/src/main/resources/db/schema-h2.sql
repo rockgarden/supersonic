@@ -233,9 +233,11 @@ CREATE TABLE IF NOT EXISTS `s2_metric` (
     `ext` LONGVARCHAR DEFAULT NULL  ,
     `define_type` varchar(50)  NOT NULL, -- MEASURE, FIELD, METRIC
     `is_publish` INT,
+    `unit` varchar(255) DEFAULT NULL,
     PRIMARY KEY (`id`)
     );
 COMMENT ON TABLE s2_metric IS 'metric information table';
+ALTER TABLE s2_metric ADD COLUMN IF NOT EXISTS `unit` varchar(255) DEFAULT NULL;
 
 
 CREATE TABLE IF NOT EXISTS `s2_dimension` (
@@ -257,12 +259,13 @@ CREATE TABLE IF NOT EXISTS `s2_dimension` (
     `semantic_type` varchar(20)  NOT NULL,  -- semantic type: DATE, ID, CATEGORY
     `alias` varchar(500) DEFAULT NULL,
     `default_values` varchar(500) DEFAULT NULL,
-    `dim_value_maps` varchar(500) DEFAULT NULL,
+    `dim_value_maps` CLOB DEFAULT NULL,
     `is_tag` INT DEFAULT NULL,
     `ext` varchar(1000) DEFAULT NULL,
     PRIMARY KEY (`id`)
     );
 COMMENT ON TABLE s2_dimension IS 'dimension information table';
+ALTER TABLE s2_dimension ALTER COLUMN dim_value_maps SET DATA TYPE CLOB;
 
 CREATE TABLE IF NOT EXISTS s2_model_rela
 (
@@ -372,7 +375,7 @@ CREATE TABLE IF NOT EXISTS s2_agent
     examples    varchar(500) null,
     tool_config varchar(2000)  null,
     llm_config varchar(2000)  null,
-    chat_model_config varchar(6000) null,
+    chat_model_config CLOB null,
     visual_config varchar(2000)  null,
     created_by  varchar(100) null,
     created_at  TIMESTAMP  null,
@@ -387,6 +390,7 @@ CREATE TABLE IF NOT EXISTS s2_agent
     `view_org` varchar(3000) DEFAULT NULL  , -- available organization
     PRIMARY KEY (`id`)
 ); COMMENT ON TABLE s2_agent IS 'agent information table';
+ALTER TABLE s2_agent ALTER COLUMN chat_model_config SET DATA TYPE CLOB;
 
 CREATE TABLE IF NOT EXISTS `s2_dictionary_conf` (
    `id` INT NOT NULL AUTO_INCREMENT,
@@ -404,7 +408,7 @@ COMMENT ON TABLE s2_dictionary_conf IS 'dictionary conf information table';
 CREATE TABLE IF NOT EXISTS `s2_dictionary_task` (
    `id` INT NOT NULL AUTO_INCREMENT,
    `name` varchar(255) NOT NULL , -- task name
-   `description` varchar(255) ,
+   `description` CLOB ,
    `type` varchar(255)  NOT NULL ,
    `item_id` INT  NOT NULL , -- task Request Parameters md5
    `config` LONGVARCHAR  , -- remark related information
@@ -415,6 +419,7 @@ CREATE TABLE IF NOT EXISTS `s2_dictionary_task` (
    PRIMARY KEY (`id`)
 );
 COMMENT ON TABLE s2_dictionary_task IS 'dictionary task information table';
+ALTER TABLE s2_dictionary_task ALTER COLUMN description SET DATA TYPE CLOB;
 
 CREATE TABLE IF NOT EXISTS s2_system_config
 (

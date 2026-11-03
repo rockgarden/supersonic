@@ -10,6 +10,6 @@ allowBuilds:
   puppeteer-core: false
 
 overrides:
-  supersonic-chat-sdk: link:packages/supersonic-fe/../chat-sdk
+  supersonic-chat-sdk: link:packages/chat-sdk
 
 prefer-workspace-packages: true
