@@ -20,8 +20,8 @@ const Settings: DefaultSetting = {
   //   ignoreFlatMenu: true,
   // },
 };
-export const publicPath = '/honghu-wenshu/webapp/';
-export const basePath = '/honghu-wenshu/webapp/';
+export const publicPath = '/webapp/';
+export const basePath = '/webapp/';
 //export const publicPath = '/';
 //export const basePath = '/';
 

@@ -10,8 +10,7 @@ public class WebConfig implements WebMvcConfigurer {
 
     @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
-        registry.addResourceHandler("/webapp/**", "/honghu-wenshu/webapp/**")
-                .addResourceLocations("classpath:/webapp/");
+        registry.addResourceHandler("/webapp/**").addResourceLocations("classpath:/webapp/");
 
         registry.addResourceHandler("/favicon.ico").addResourceLocations("classpath:/webapp/");
     }
@@ -21,11 +20,6 @@ public class WebConfig implements WebMvcConfigurer {
         registry.addViewController("/").setViewName("redirect:/webapp/");
         registry.addViewController("/webapp/").setViewName("forward:/webapp/index.html");
         registry.addViewController("/webapp/**/{path:[^\\.]*}")
-                .setViewName("forward:/webapp/index.html");
-
-        registry.addViewController("/honghu-wenshu/").setViewName("redirect:/honghu-wenshu/webapp/");
-        registry.addViewController("/honghu-wenshu/webapp/").setViewName("forward:/webapp/index.html");
-        registry.addViewController("/honghu-wenshu/webapp/**/{path:[^\\.]*}")
                 .setViewName("forward:/webapp/index.html");
     }
 }
