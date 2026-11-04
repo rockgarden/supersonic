@@ -22,6 +22,7 @@ import com.tencent.supersonic.headless.server.persistence.repository.DateInfoRep
 import com.tencent.supersonic.headless.server.persistence.repository.ModelRepository;
 import com.tencent.supersonic.headless.server.pojo.ModelFilter;
 import com.tencent.supersonic.headless.server.service.*;
+import com.tencent.supersonic.headless.server.utils.AliasGenerateHelper;
 import com.tencent.supersonic.headless.server.utils.CoreComponentFactory;
 import com.tencent.supersonic.headless.server.utils.ModelConverter;
 import com.tencent.supersonic.headless.server.utils.NameCheckUtils;
@@ -70,6 +71,9 @@ public class ModelServiceImpl implements ModelService {
     @Autowired
     private ModelSchemaAIHelper modelSchemaAIHelper;
 
+    @Autowired
+    private AliasGenerateHelper aliasGenerateHelper;
+
     ExecutorService executor =
             new ThreadPoolExecutor(0, 5, 5L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
 
@@ -88,6 +92,21 @@ public class ModelServiceImpl implements ModelService {
         this.dateInfoRepository = dateInfoRepository;
         this.modelRelaService = modelRelaService;
         this.eventPublisher = eventPublisher;
+    }
+
+    @Override
+    public String mockModelDescription(ModelDescReq req, User user) {
+        if (req == null || req.getModelId() == null) {
+            throw new IllegalArgumentException("modelId is required");
+        }
+        MetaFilter metaFilter = new MetaFilter();
+        metaFilter.setModelIds(Lists.newArrayList(req.getModelId()));
+
+        List<DimensionResp> dimensions = dimensionService.getDimensions(metaFilter);
+        List<MetricResp> metrics = metricService.getMetrics(metaFilter);
+        req.setDimensions(new ArrayList<>(dimensions));
+        req.setMetrics(new ArrayList<>(metrics));
+        return aliasGenerateHelper.generateModelDescription(req);
     }
 
     @Override

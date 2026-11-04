@@ -8,6 +8,7 @@ import com.tencent.supersonic.headless.api.pojo.ModelSchema;
 import com.tencent.supersonic.headless.api.pojo.request.FieldRemovedReq;
 import com.tencent.supersonic.headless.api.pojo.request.MetaBatchReq;
 import com.tencent.supersonic.headless.api.pojo.request.ModelBuildReq;
+import com.tencent.supersonic.headless.api.pojo.request.ModelDescReq;
 import com.tencent.supersonic.headless.api.pojo.request.ModelReq;
 import com.tencent.supersonic.headless.api.pojo.response.DatabaseResp;
 import com.tencent.supersonic.headless.api.pojo.response.ModelResp;
@@ -39,6 +40,13 @@ public class ModelController {
 
     public ModelController(ModelService modelService) {
         this.modelService = modelService;
+    }
+
+    @PostMapping("/mockModelDescription")
+    public String mockModelDescription(@RequestBody ModelDescReq req, HttpServletRequest request,
+            HttpServletResponse response) {
+        User user = UserHolder.findUser(request, response);
+        return modelService.mockModelDescription(req, user);
     }
 
     @PostMapping("/createModel")

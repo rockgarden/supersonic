@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Form, Input, Spin, Select, message } from 'antd';
+import { Form, Input, Spin, Select, message, Button, Row, Col, Space, Tooltip } from 'antd';
+import { InfoCircleOutlined } from '@ant-design/icons';
 import type { FormInstance } from 'antd/lib/form';
-import {getDbNames, getTables, getDimensionList, getCatalogs} from '../../service';
+import { getDbNames, getTables, getDimensionList, getCatalogs, mockModelDescription } from '../../service';
 import { ISemantic } from '../../data';
 import FormItemTitle from '@/components/FormHelper/FormItemTitle';
 
@@ -29,6 +30,7 @@ const ModelBasicForm: React.FC<Props> = ({
   const [dbNameList, setDbNameList] = useState<string[]>([]);
   const [tableNameList, setTableNameList] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
+  const [llmLoading, setLlmLoading] = useState<boolean>(false);
   const [dimensionOptions, setDimensionOptions] = useState<{ label: string; value: number }[]>([]);
   const [catalogSelectOpen, setCatalogSelectOpen] = useState<boolean>(false);
 
@@ -120,6 +122,28 @@ const ModelBasicForm: React.FC<Props> = ({
       setTableNameList(list);
     } else {
       message.error(msg);
+    }
+  };
+
+  const generatorModelDescription = async () => {
+    setLlmLoading(true);
+    try {
+      const fieldsValue = await form.validateFields();
+      const { code, data } = await mockModelDescription({
+        modelId: modelItem?.id || fieldsValue.id,
+        name: fieldsValue.name,
+        bizName: fieldsValue.bizName,
+        description: fieldsValue.description,
+      });
+      if (code === 200) {
+        form.setFieldValue('description', data);
+      } else {
+        message.error('大语言模型解析异常');
+      }
+    } catch (e) {
+      message.error('生成模型描述失败，请稍后重试');
+    } finally {
+      setLlmLoading(false);
     }
   };
 
@@ -259,8 +283,31 @@ const ModelBasicForm: React.FC<Props> = ({
           maxTagCount={9}
         />
       </FormItem>
-      <FormItem name="description" label="模型描述">
-        <TextArea placeholder="请输入模型描述" />
+      <FormItem label="模型描述">
+        <Row align="top" gutter={8}>
+          <Col flex="auto">
+            <FormItem name="description" noStyle>
+              <TextArea placeholder="请输入模型描述" />
+            </FormItem>
+          </Col>
+          {isEdit && (
+            <Col flex="none">
+              <Button
+                type="link"
+                size="small"
+                loading={llmLoading}
+                onClick={generatorModelDescription}
+              >
+                <Space size={4}>
+                  智能填充
+                  <Tooltip title="将根据模型名称及维度、指标信息，使用大语言模型生成模型描述">
+                    <InfoCircleOutlined />
+                  </Tooltip>
+                </Space>
+              </Button>
+            </Col>
+          )}
+        </Row>
       </FormItem>
       {/* <FormItem name={['ext', 'usId']} label="调度任务ID">
         <Select

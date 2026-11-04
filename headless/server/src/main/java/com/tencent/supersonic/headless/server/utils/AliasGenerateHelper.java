@@ -2,6 +2,8 @@ package com.tencent.supersonic.headless.server.utils;
 
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONException;
+import com.tencent.supersonic.headless.api.pojo.SchemaItem;
+import com.tencent.supersonic.headless.api.pojo.request.ModelDescReq;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.UserMessage;
@@ -19,6 +21,7 @@ import org.springframework.stereotype.Component;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 @Component
 @Slf4j
@@ -60,6 +63,18 @@ public class AliasGenerateHelper {
             + "4. {{customPrompt}}"
             + "5. 语言精炼通顺，请直接输出最终生成的数据集描述正文文本，严禁包含任何前缀、问候语、Markdown格式标记（如```）或解释性废话。"
             + "\n#Metadata: {'name':'{{name}}', 'bizName':'{{bizName}}', 'dimensions':{{dimensions}}, 'metrics':{{metrics}}, 'currentDesc':'{{desc}}'}"
+            + "\n#Output:";
+
+    private static final String MODEL_DESC_INSTRUCTION = ""
+            + "#Role: 你是一位专业的数据建模专家与企业数据分析师。"
+            + "\n#Task: 根据模型中文名、英文名、已有描述以及模型包含的维度和指标信息，生成面向 ChatBI 应用的模型业务描述。"
+            + "\n#Rules:"
+            + "1. 准确概括模型承载的核心业务主题、分析领域和典型业务场景；"
+            + "2. 结合维度的分析视角和指标的度量内容，说明模型可支持的常见分析与决策；"
+            + "3. 优先保留并规范已有描述中的准确信息，不得编造元数据中没有依据的业务事实；"
+            + "4. 输出中文、表达简洁规范，最多 200 个汉字；"
+            + "5. 只输出最终模型描述正文，不要包含前缀、问候语、Markdown 或解释。"
+            + "\n#Metadata: {'name':'{{name}}', 'bizName':'{{bizName}}', 'currentDesc':'{{description}}', 'dimensions':{{dimensions}}, 'metrics':{{metrics}}}"
             + "\n#Output:";
 
     private static final String NAME_ALIAS_INSTRUCTION = ""
@@ -181,6 +196,35 @@ public class AliasGenerateHelper {
         keyPipelineLog.info("AliasGenerateHelper.generateDataSetDescription modelReq:\n{} \nmodelResp:\n{}",
                 prompt.text(), response);
         return response != null ? response.trim() : "";
+    }
+
+    public String generateModelDescription(ModelDescReq req) {
+        Map<String, Object> variable = new HashMap<>();
+        variable.put("name", StringUtils.defaultString(req.getName()));
+        variable.put("bizName", StringUtils.defaultString(req.getBizName()));
+        variable.put("description", StringUtils.defaultString(req.getDescription()));
+        variable.put("dimensions", JSON.toJSONString(toDescriptionMetadata(req.getDimensions())));
+        variable.put("metrics", JSON.toJSONString(toDescriptionMetadata(req.getMetrics())));
+
+        Prompt prompt = PromptTemplate.from(MODEL_DESC_INSTRUCTION).apply(variable);
+        String response = getChatCompletion(prompt);
+        keyPipelineLog.info(
+                "AliasGenerateHelper.generateModelDescription modelReq:\n{} \nmodelResp:\n{}",
+                prompt.text(), response);
+        return response != null ? response.trim() : "";
+    }
+
+    private List<Map<String, String>> toDescriptionMetadata(List<SchemaItem> items) {
+        if (items == null) {
+            return List.of();
+        }
+        return items.stream().map(item -> {
+            Map<String, String> metadata = new HashMap<>();
+            metadata.put("name", StringUtils.defaultString(item.getName()));
+            metadata.put("bizName", StringUtils.defaultString(item.getBizName()));
+            metadata.put("description", StringUtils.defaultString(item.getDescription()));
+            return metadata;
+        }).collect(Collectors.toList());
     }
 
     private String getChatCompletion(Prompt prompt) {
