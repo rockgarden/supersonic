@@ -7,7 +7,7 @@ server:
 
 spring:
   profiles:
-    active: mysql
+    active: ${S2_DB_TYPE:h2}
   application:
     name: chat
   config:

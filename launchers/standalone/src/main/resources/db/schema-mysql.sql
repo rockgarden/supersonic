@@ -198,7 +198,7 @@ CREATE TABLE IF NOT EXISTS `s2_dictionary_conf` (
 CREATE TABLE IF NOT EXISTS `s2_dictionary_task` (
                                                     `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
     `name` varchar(255) NOT NULL ,
-    `description` varchar(255) ,
+    `description` text ,
     `type` varchar(255)  NOT NULL ,
     `item_id` INT  NOT NULL ,
     `config` mediumtext  ,
@@ -229,7 +229,7 @@ CREATE TABLE IF NOT EXISTS `s2_dimension` (
     `semantic_type` varchar(20) NOT NULL COMMENT '语义类型DATE, ID, CATEGORY',
     `alias` varchar(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
     `default_values` varchar(500) DEFAULT NULL,
-    `dim_value_maps` varchar(5000) DEFAULT NULL,
+    `dim_value_maps` longtext DEFAULT NULL,
     `is_tag` tinyint DEFAULT NULL,
     `ext` varchar(1000) DEFAULT NULL,
     PRIMARY KEY (`id`)
@@ -278,6 +278,7 @@ CREATE TABLE IF NOT EXISTS `s2_metric`
     `ext`               text DEFAULT NULL,
     `define_type` varchar(50)  DEFAULT NULL, -- MEASURE, FIELD, METRIC
     `is_publish` tinyint DEFAULT NULL COMMENT '是否发布',
+    `unit` varchar(255) DEFAULT NULL,
     PRIMARY KEY (`id`)
     ) ENGINE = InnoDB
     DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT ='指标表';

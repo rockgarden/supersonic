@@ -68,7 +68,7 @@
     <insert id="batchInsert" parameterType="java.util.List" useGeneratedKeys="true" keyProperty="id">
         insert into s2_dimension (name, biz_name,
         description, status, model_id,
-        type, type_params, expr,created_at, created_by,
+        type, data_type, type_params, expr,created_at, created_by,
         updated_by, updated_at, semantic_type,sensitive_level, is_tag, ext, alias)
         values
         <foreach collection="list" item="dimension" separator=",">

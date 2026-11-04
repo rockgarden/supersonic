@@ -421,3 +421,10 @@ ALTER TABLE s2_database add column is_open tinyint DEFAULT NULL COMMENT '是否�
 
 --20250321
 ALTER TABLE s2_user add column last_login datetime DEFAULT NULL;
+
+--20261103
+ALTER TABLE s2_metric add column `unit` varchar(255) DEFAULT NULL;
+
+--20261104
+ALTER TABLE s2_dimension MODIFY COLUMN `dim_value_maps` LONGTEXT;
+ALTER TABLE s2_dictionary_task MODIFY COLUMN `description` TEXT;
