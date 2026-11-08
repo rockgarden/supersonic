@@ -126,21 +126,30 @@ const ModelBasicForm: React.FC<Props> = ({
   };
 
   const generatorModelDescription = async () => {
+    const name = form.getFieldValue('name');
+    if (!name) {
+      message.warning('请先输入模型名称');
+      return;
+    }
+
     setLlmLoading(true);
     try {
-      const fieldsValue = await form.validateFields();
-      const { code, data } = await mockModelDescription({
+      const fieldsValue = form.getFieldsValue();
+      const { code, data, msg } = await mockModelDescription({
         modelId: modelItem?.id || fieldsValue.id,
         name: fieldsValue.name,
         bizName: fieldsValue.bizName,
         description: fieldsValue.description,
+        prompt: fieldsValue.ext?.prompt || modelItem?.ext?.prompt,
       });
-      if (code === 200) {
+      if (code === 200 && data) {
         form.setFieldValue('description', data);
+        message.success('模型描述已生成并填充');
       } else {
-        message.error('大语言模型解析异常');
+        message.error(msg || '大语言模型解析异常');
       }
-    } catch (e) {
+    } catch (error) {
+      console.error('生成模型描述失败', error);
       message.error('生成模型描述失败，请稍后重试');
     } finally {
       setLlmLoading(false);

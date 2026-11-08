@@ -72,8 +72,9 @@ public class AliasGenerateHelper {
             + "1. 准确概括模型承载的核心业务主题、分析领域和典型业务场景；"
             + "2. 结合维度的分析视角和指标的度量内容，说明模型可支持的常见分析与决策；"
             + "3. 优先保留并规范已有描述中的准确信息，不得编造元数据中没有依据的业务事实；"
-            + "4. 输出中文、表达简洁规范，最多 200 个汉字；"
-            + "5. 只输出最终模型描述正文，不要包含前缀、问候语、Markdown 或解释。"
+            + "4. {{customPrompt}}"
+            + "5. 输出中文、表达简洁规范，最多 200 个汉字；"
+            + "6. 只输出最终模型描述正文，不要包含前缀、问候语、Markdown 或解释。"
             + "\n#Metadata: {'name':'{{name}}', 'bizName':'{{bizName}}', 'currentDesc':'{{description}}', 'dimensions':{{dimensions}}, 'metrics':{{metrics}}}"
             + "\n#Output:";
 
@@ -205,6 +206,11 @@ public class AliasGenerateHelper {
         variable.put("description", StringUtils.defaultString(req.getDescription()));
         variable.put("dimensions", JSON.toJSONString(toDescriptionMetadata(req.getDimensions())));
         variable.put("metrics", JSON.toJSONString(toDescriptionMetadata(req.getMetrics())));
+        if (StringUtils.isNotBlank(req.getPrompt())) {
+            variable.put("customPrompt", "补充提示词要求: " + req.getPrompt() + "；");
+        } else {
+            variable.put("customPrompt", "");
+        }
 
         Prompt prompt = PromptTemplate.from(MODEL_DESC_INSTRUCTION).apply(variable);
         String response = getChatCompletion(prompt);

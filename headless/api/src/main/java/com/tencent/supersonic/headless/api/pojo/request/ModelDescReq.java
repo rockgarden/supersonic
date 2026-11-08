@@ -16,6 +16,8 @@ public class ModelDescReq {
 
     private String description;
 
+    private String prompt;
+
     private List<SchemaItem> dimensions;
 
     private List<SchemaItem> metrics;
