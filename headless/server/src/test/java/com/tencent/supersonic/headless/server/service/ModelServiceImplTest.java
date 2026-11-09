@@ -10,19 +10,25 @@ import com.tencent.supersonic.headless.api.pojo.DimensionTimeTypeParams;
 import com.tencent.supersonic.headless.api.pojo.Identify;
 import com.tencent.supersonic.headless.api.pojo.Measure;
 import com.tencent.supersonic.headless.api.pojo.ModelDetail;
+import com.tencent.supersonic.headless.api.pojo.MetaFilter;
 import com.tencent.supersonic.headless.api.pojo.enums.DimensionType;
 import com.tencent.supersonic.headless.api.pojo.enums.IdentifyType;
+import com.tencent.supersonic.headless.api.pojo.request.ModelDescReq;
 import com.tencent.supersonic.headless.api.pojo.request.ModelReq;
+import com.tencent.supersonic.headless.api.pojo.response.DimensionResp;
+import com.tencent.supersonic.headless.api.pojo.response.MetricResp;
 import com.tencent.supersonic.headless.api.pojo.response.ModelResp;
 import com.tencent.supersonic.headless.server.persistence.dataobject.ModelDO;
 import com.tencent.supersonic.headless.server.persistence.repository.DateInfoRepository;
 import com.tencent.supersonic.headless.server.persistence.repository.ModelRepository;
 import com.tencent.supersonic.headless.server.service.impl.ModelServiceImpl;
+import com.tencent.supersonic.headless.server.utils.AliasGenerateHelper;
 import com.tencent.supersonic.headless.server.utils.ModelConverter;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -66,6 +72,63 @@ class ModelServiceImplTest {
         ModelResp actualModelResp = modelService.updateModel(modelReq, User.getDefaultUser());
         ModelResp expectedModelResp = buildExpectedModelResp();
         Assertions.assertEquals(expectedModelResp, actualModelResp);
+    }
+
+    @Test
+    void mockModelDescriptionUsesModelFieldsAndPassesMetadataToGenerator() {
+        ModelRepository modelRepository = Mockito.mock(ModelRepository.class);
+        DimensionService dimensionService = Mockito.mock(DimensionService.class);
+        MetricService metricService = Mockito.mock(MetricService.class);
+        AliasGenerateHelper aliasGenerateHelper = Mockito.mock(AliasGenerateHelper.class);
+        ModelServiceImpl modelService = new ModelServiceImpl(modelRepository,
+                Mockito.mock(DatabaseService.class), dimensionService, metricService,
+                Mockito.mock(DomainService.class), Mockito.mock(UserService.class),
+                Mockito.mock(DataSetService.class), Mockito.mock(DateInfoRepository.class),
+                Mockito.mock(ModelRelaService.class),
+                Mockito.mock(ApplicationEventPublisher.class));
+        ReflectionTestUtils.setField(modelService, "aliasGenerateHelper", aliasGenerateHelper);
+
+        ModelDescReq req = new ModelDescReq();
+        req.setModelId(12L);
+        req.setName("订单模型");
+        req.setBizName("order_model");
+        req.setDescription("订单业务数据");
+        req.setPrompt("强调订单履约分析");
+        DimensionResp dimension = new DimensionResp();
+        dimension.setName("下单日期");
+        dimension.setBizName("order_date");
+        dimension.setDescription("订单创建日期");
+        MetricResp metric = new MetricResp();
+        metric.setName("订单金额");
+        metric.setBizName("order_amount");
+        metric.setDescription("订单商品金额合计");
+
+        Mockito.when(dimensionService.getDimensions(Mockito.any(MetaFilter.class)))
+                .thenReturn(List.of(dimension));
+        Mockito.when(metricService.getMetrics(Mockito.any(MetaFilter.class)))
+                .thenReturn(List.of(metric));
+        Mockito.when(aliasGenerateHelper.generateModelDescription(req))
+                .thenReturn("订单履约及金额分析");
+
+        String result = modelService.mockModelDescription(req, User.getDefaultUser());
+
+        Assertions.assertEquals("订单履约及金额分析", result);
+        Assertions.assertEquals(List.of(dimension), req.getDimensions());
+        Assertions.assertEquals(List.of(metric), req.getMetrics());
+        MetaFilter expectedFilter = new MetaFilter();
+        expectedFilter.setModelIds(Lists.newArrayList(12L));
+        Mockito.verify(dimensionService).getDimensions(expectedFilter);
+        Mockito.verify(metricService).getMetrics(expectedFilter);
+        Mockito.verify(aliasGenerateHelper).generateModelDescription(req);
+    }
+
+    @Test
+    void mockModelDescriptionRequiresModelId() {
+        ModelServiceImpl modelService = new ModelServiceImpl(null, null, null, null, null, null,
+                null, null, null, null);
+
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> modelService.mockModelDescription(new ModelDescReq(), User.getDefaultUser()));
     }
 
     private ModelService mockModelService(ModelRepository modelRepository) {

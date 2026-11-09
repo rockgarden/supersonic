@@ -143,6 +143,7 @@ export declare namespace ISemantic {
     parentId: number;
     filterSql: string;
     alias: string;
+    ext?: Record<string, any>;
     fullPath?: string;
     viewers?: any[];
     viewOrgs?: any[];

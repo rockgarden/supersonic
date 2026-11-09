@@ -21,6 +21,8 @@ import java.util.Map;
 
 public interface ModelService {
 
+    String mockModelDescription(ModelDescReq req, User user);
+
     ModelResp createModel(ModelReq datasourceReq, User user) throws Exception;
 
     List<ModelResp> createModel(ModelBuildReq modelBuildReq, User user) throws Exception;
