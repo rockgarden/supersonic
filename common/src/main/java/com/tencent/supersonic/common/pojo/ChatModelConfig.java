@@ -30,6 +30,8 @@ public class ChatModelConfig implements Serializable {
     private Boolean enableSearch = false;
     private Boolean jsonFormat = false;
     private String jsonFormatType = "json_schema";
+    private Boolean enableThinking = false;
+    private String reasoningEffort;
 
     public String keyDecrypt() {
         return AESEncryptionUtil.aesDecryptECB(getApiKey());

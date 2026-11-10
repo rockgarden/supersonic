@@ -86,6 +86,11 @@ public class OpenAiChatModel implements ChatLanguageModel, TokenCountEstimator {
     private final Integer maxRetries;
     private final Tokenizer tokenizer;
     private final List<ChatModelListener> listeners;
+    private final String apiKey;
+    private final Map<String, String> customHeaders;
+    private final okhttp3.OkHttpClient okHttpClient;
+    private final Boolean enableThinking;
+    private final String reasoningEffort;
 
     @Builder
     public OpenAiChatModel(String baseUrl, String apiKey, String organizationId, String modelName,
@@ -95,15 +100,29 @@ public class OpenAiChatModel implements ChatLanguageModel, TokenCountEstimator {
             Integer seed, String user, Boolean strictTools, Boolean parallelToolCalls,
             Duration timeout, Integer maxRetries, Proxy proxy, Boolean logRequests,
             Boolean logResponses, Tokenizer tokenizer, Map<String, String> customHeaders,
-            List<ChatModelListener> listeners) {
+            List<ChatModelListener> listeners, Boolean enableThinking, String reasoningEffort) {
 
         baseUrl = getOrDefault(baseUrl, OPENAI_URL);
         if (OPENAI_DEMO_API_KEY.equals(apiKey)) {
             baseUrl = OPENAI_DEMO_URL;
         }
         this.baseUrl = baseUrl;
+        this.apiKey = apiKey;
+        this.customHeaders = customHeaders;
+        this.enableThinking = enableThinking;
+        this.reasoningEffort = reasoningEffort;
 
         timeout = getOrDefault(timeout, ofSeconds(60));
+
+        okhttp3.OkHttpClient.Builder okBuilder = new okhttp3.OkHttpClient.Builder()
+                .callTimeout(timeout)
+                .connectTimeout(timeout)
+                .readTimeout(timeout)
+                .writeTimeout(timeout);
+        if (proxy != null) {
+            okBuilder.proxy(proxy);
+        }
+        this.okHttpClient = okBuilder.build();
 
         this.client = OpenAiClient.builder().openAiApiKey(apiKey).baseUrl(baseUrl)
                 .apiVersion(apiVersion).organizationId(organizationId).callTimeout(timeout)
@@ -217,9 +236,9 @@ public class OpenAiChatModel implements ChatLanguageModel, TokenCountEstimator {
 
         try {
             ChatCompletionResponse chatCompletionResponse =
-                    withRetry(() -> client.chatCompletion(request).execute(), maxRetries);
+                    withRetry(() -> executeChatCompletion(request), maxRetries);
 
-            Response<AiMessage> response = Response.from(aiMessageFrom(chatCompletionResponse),
+            Response<AiMessage> response = Response.from(cleanAiMessage(aiMessageFrom(chatCompletionResponse)),
                     tokenUsageFrom(chatCompletionResponse.usage()),
                     finishReasonFrom(chatCompletionResponse.choices().get(0).finishReason()));
 
@@ -263,6 +282,77 @@ public class OpenAiChatModel implements ChatLanguageModel, TokenCountEstimator {
     @Override
     public int estimateTokenCount(List<ChatMessage> messages) {
         return tokenizer.estimateTokenCountInMessages(messages);
+    }
+
+    private ChatCompletionResponse executeChatCompletion(ChatCompletionRequest request) {
+        if (Boolean.FALSE.equals(enableThinking) || (reasoningEffort != null && !reasoningEffort.trim().isEmpty())) {
+            try {
+                String baseJson = dev.ai4j.openai4j.Json.toJson(request);
+                com.fasterxml.jackson.databind.JsonNode jsonNode =
+                        com.tencent.supersonic.common.util.JsonUtil.INSTANCE.getObjectMapper().readTree(baseJson);
+                if (jsonNode.isObject()) {
+                    com.fasterxml.jackson.databind.node.ObjectNode objectNode =
+                            (com.fasterxml.jackson.databind.node.ObjectNode) jsonNode;
+                    if (Boolean.FALSE.equals(enableThinking)) {
+                        // 1. 兼容硅基流动、阿里云百炼 Qwen 等: enable_thinking: false
+                        objectNode.put("enable_thinking", false);
+                        // 2. 兼容火山引擎、Claude 代理等: thinking: {"type": "disabled"}
+                        com.fasterxml.jackson.databind.node.ObjectNode thinkingNode = objectNode.putObject("thinking");
+                        thinkingNode.put("type", "disabled");
+                        // 3. 兼容 vLLM / HuggingFace: chat_template_kwargs: {"thinking": false}
+                        com.fasterxml.jackson.databind.node.ObjectNode kwargsNode = objectNode.putObject("chat_template_kwargs");
+                        kwargsNode.put("thinking", false);
+                    }
+                    if (reasoningEffort != null && !reasoningEffort.trim().isEmpty()) {
+                        // 4. 兼容 OpenAI o1 / o3 系列: reasoning_effort
+                        objectNode.put("reasoning_effort", reasoningEffort);
+                    }
+
+                    String url = baseUrl.endsWith("/") ? baseUrl + "chat/completions" : baseUrl + "/chat/completions";
+                    okhttp3.RequestBody requestBody = okhttp3.RequestBody.create(
+                            okhttp3.MediaType.parse("application/json; charset=utf-8"), objectNode.toString());
+
+                    okhttp3.Request.Builder reqBuilder = new okhttp3.Request.Builder().url(url).post(requestBody);
+                    if (apiKey != null && !apiKey.trim().isEmpty()) {
+                        reqBuilder.header("Authorization", "Bearer " + apiKey);
+                    }
+                    if (apiVersion != null && !apiVersion.trim().isEmpty()) {
+                        reqBuilder.header("api-key", apiKey);
+                    }
+                    if (customHeaders != null) {
+                        customHeaders.forEach(reqBuilder::header);
+                    }
+
+                    try (okhttp3.Response response = okHttpClient.newCall(reqBuilder.build()).execute()) {
+                        String responseBody = response.body() != null ? response.body().string() : "";
+                        if (!response.isSuccessful()) {
+                            throw new OpenAiHttpException(response.code(), responseBody);
+                        }
+                        return dev.ai4j.openai4j.Json.fromJson(responseBody, ChatCompletionResponse.class);
+                    }
+                }
+            } catch (OpenAiHttpException e) {
+                throw e;
+            } catch (Exception e) {
+                log.warn("[OpenAiChatModel] executeChatCompletion with custom thinking parameters failed, fallback to client.chatCompletion", e);
+            }
+        }
+        return client.chatCompletion(request).execute();
+    }
+
+    private AiMessage cleanAiMessage(AiMessage message) {
+        if (message == null || message.text() == null) {
+            return message;
+        }
+        String text = message.text();
+        if (text.contains("<think>")) {
+            text = text.replaceAll("(?s)<think>.*?</think>", "").trim();
+            if (message.hasToolExecutionRequests()) {
+                return AiMessage.from(text, message.toolExecutionRequests());
+            }
+            return AiMessage.from(text);
+        }
+        return message;
     }
 
     public static OpenAiChatModel withApiKey(String apiKey) {

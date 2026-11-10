@@ -69,7 +69,13 @@ const LlmCreateForm: ForwardRefRenderFunction<any, Props> = ({ llmItem, onSubmit
       let parameters = data;
       if (llmItem?.config) {
         parameters = data.map((item) => {
-          const target = llmItem.config[item.name];
+          let target = llmItem.config[item.name];
+          // 公共表单生成方法中将布尔值转成了字符串，这里需要转换回布尔值 2026-11-10
+          if (target === true) {
+            target = 'true';
+          } else if (target === false) {
+            target = 'false';
+          }
           if (target) {
             return {
               ...item,

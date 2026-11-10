@@ -35,10 +35,16 @@ public class ChatModelParameters {
     public static final Parameter CHAT_MODEL_TIMEOUT =
             new Parameter("timeOut", "60", "超时时间(秒)", "", "number", MODULE_NAME);
 
+    public static final Parameter CHAT_MODEL_ENABLE_THINKING =
+            new Parameter("enableThinking", "false", "开启Thinking思考模式", "", "bool", MODULE_NAME);
+
+    public static final Parameter CHAT_MODEL_REASONING_EFFORT =
+            new Parameter("reasoningEffort", "", "思考强度(reasoning_effort)", "", "string", MODULE_NAME);
+
     public static List<Parameter> getParameters() {
         return Lists.newArrayList(CHAT_MODEL_PROVIDER, CHAT_MODEL_BASE_URL, CHAT_MODEL_API_KEY,
                 CHAT_MODEL_NAME, CHAT_MODEL_API_VERSION, CHAT_MODEL_TEMPERATURE,
-                CHAT_MODEL_TIMEOUT);
+                CHAT_MODEL_TIMEOUT, CHAT_MODEL_ENABLE_THINKING, CHAT_MODEL_REASONING_EFFORT);
     }
 
     private static List<String> getCandidateProviders() {

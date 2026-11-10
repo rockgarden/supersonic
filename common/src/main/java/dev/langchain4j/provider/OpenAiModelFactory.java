@@ -9,7 +9,6 @@ import dev.langchain4j.model.openai.OpenAiEmbeddingModel;
 import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.stereotype.Service;
-
 import java.time.Duration;
 
 @Service
@@ -30,7 +29,9 @@ public class OpenAiModelFactory implements ModelFactory, InitializingBean {
                 .maxRetries(modelConfig.getMaxRetries())
                 .timeout(Duration.ofSeconds(modelConfig.getTimeOut()))
                 .logRequests(modelConfig.getLogRequests())
-                .logResponses(modelConfig.getLogResponses());
+                .logResponses(modelConfig.getLogResponses())
+                .enableThinking(modelConfig.getEnableThinking() != null ? modelConfig.getEnableThinking() : false)
+                .reasoningEffort(modelConfig.getReasoningEffort());
         if (modelConfig.getJsonFormat() != null && modelConfig.getJsonFormat()) {
             openAiChatModelBuilder.strictJsonSchema(true)
                     .responseFormat(modelConfig.getJsonFormatType());
