@@ -69,7 +69,7 @@ const DimensionMetricRelationTableTransfer: React.FC<Props> = ({
       return;
     }
     const ids = relationsInitialValue.map((item) => `${item.dimensionId}`);
-    const relationMap = relationsInitialValue.reduce((relationCheckedMap, item: any) => {
+    const relationMap = relationsInitialValue.reduce<Record<string, any>>((relationCheckedMap, item: any) => {
       const { dimensionId } = item;
       relationCheckedMap[dimensionId] = {
         ...item,

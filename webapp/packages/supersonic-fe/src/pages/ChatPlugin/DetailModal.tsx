@@ -131,7 +131,7 @@ const DetailModal: React.FC<Props> = ({ detail, onSubmit, onCancel }) => {
         type: 'object',
         properties: functionParams
           .filter((param) => !!param.name?.trim())
-          .reduce((acc, cur) => {
+          .reduce<Record<string, any>>((acc, cur) => {
             acc[cur.name || ''] = {
               type: cur.type,
               description: cur.description,
@@ -236,7 +236,7 @@ const DetailModal: React.FC<Props> = ({ detail, onSubmit, onCancel }) => {
           <Select
             placeholder="请选择插件类型"
             options={Object.keys(PLUGIN_TYPE_MAP).map((key) => ({
-              label: PLUGIN_TYPE_MAP[key],
+              label: PLUGIN_TYPE_MAP[key as keyof typeof PLUGIN_TYPE_MAP],
               value: key,
             }))}
             onChange={(value) => {

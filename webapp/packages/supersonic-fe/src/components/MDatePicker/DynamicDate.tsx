@@ -174,7 +174,7 @@ const DynamicDate: React.FC<Props> = forwardRef(
       }
       if (initialValues?.dynamicAdvancedConfigType) {
         const { dynamicAdvancedConfigType } = initialValues;
-        const targetConfig = defaultConfig[dynamicAdvancedConfigType];
+        const targetConfig = defaultConfig[dynamicAdvancedConfigType as DynamicAdvancedConfigType];
         if (!targetConfig) {
           return defaultConfig;
         }
@@ -184,7 +184,7 @@ const DynamicDate: React.FC<Props> = forwardRef(
             [key]: initialValues[key],
           };
         }, {});
-        defaultConfig[dynamicAdvancedConfigType] = mergeConfig;
+        defaultConfig[dynamicAdvancedConfigType as DynamicAdvancedConfigType] = mergeConfig;
       }
       return defaultConfig;
     };
@@ -457,7 +457,7 @@ const DynamicDate: React.FC<Props> = forwardRef(
                           包含
                           {
                             datePeriodTypeWordingMap[
-                              advancedPanelFormData[DynamicAdvancedConfigType.LAST].periodType
+                              advancedPanelFormData[DynamicAdvancedConfigType.LAST].periodType as DatePeriodType
                             ]
                           }
                         </Checkbox>

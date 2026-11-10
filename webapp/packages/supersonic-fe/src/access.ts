@@ -5,9 +5,9 @@ export default function access(params) {
     return {};
   }
   const { authCodes } = params;
-  return Object.keys(ROUTE_AUTH_CODES).reduce((result, key) => {
+  return Object.keys(ROUTE_AUTH_CODES).reduce<Record<string, boolean>>((result, key) => {
     const data = { ...result };
-    const code = ROUTE_AUTH_CODES[key];
+    const code = ROUTE_AUTH_CODES[key as keyof typeof ROUTE_AUTH_CODES];
     const codes = authCodes || [];
     data[code] = codes.includes(code);
     return data;

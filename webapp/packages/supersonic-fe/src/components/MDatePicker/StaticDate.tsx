@@ -37,10 +37,10 @@ const StaticDate: React.FC<Props> = ({
   const [dateRangeValue, setDateRangeValue] = useState<any>([]);
   const [pickerType, setPickerType] = useState<PickerType>(() => {
     if (dateRangeTypeProps) {
-      return DateRangeTypeToPickerMap[dateRangeTypeProps];
+      return DateRangeTypeToPickerMap[dateRangeTypeProps as DateRangeType];
     }
     if (staticFormData.dateRangeType) {
-      return DateRangeTypeToPickerMap[staticFormData.dateRangeType];
+      return DateRangeTypeToPickerMap[staticFormData.dateRangeType as DateRangeType];
     }
     return DateRangePicker.DATE;
   });
@@ -53,7 +53,7 @@ const StaticDate: React.FC<Props> = ({
     if (currentDateSettingType === DateSettingType.STATIC) {
       handleDateRangeTypePropsChange(dateRangeTypeProps);
     }
-    setPickerType(DateRangeTypeToPickerMap[dateRangeTypeProps]);
+    setPickerType(DateRangeTypeToPickerMap[dateRangeTypeProps as DateRangeType]);
   }, [dateRangeTypeProps, latestDateMap]);
 
   const handleDateRangeTypePropsChange = async (dateRangeType: DateRangeType) => {

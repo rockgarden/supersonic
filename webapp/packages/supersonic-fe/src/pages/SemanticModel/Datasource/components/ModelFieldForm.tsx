@@ -135,8 +135,9 @@ const ModelFieldForm: React.FC<Props> = ({
                   };
                 }
                 const isCreateName = getCreateFieldName(defaultParams.type);
-                const editState = !isUndefined(record[isCreateName])
-                  ? !!record[isCreateName]
+                const recordAsAny = record as any;
+                const editState = !isUndefined(recordAsAny[isCreateName])
+                  ? !!recordAsAny[isCreateName]
                   : true;
                 const { name, comment } = record;
                 const params = {
@@ -177,8 +178,9 @@ const ModelFieldForm: React.FC<Props> = ({
                     };
                   }
                   const isCreateName = getCreateFieldName(value);
-                  const editState = !isUndefined(record[isCreateName])
-                    ? !!record[isCreateName]
+                  const recordAsAny = record as any;
+                  const editState = !isUndefined(recordAsAny[isCreateName])
+                    ? !!recordAsAny[isCreateName]
                     : true;
                   const { name, comment } = record;
                   onFieldChange(record.bizName, {
@@ -350,7 +352,8 @@ const ModelFieldForm: React.FC<Props> = ({
           ].includes(type as EnumDataSourceType)
         ) {
           const isCreateName = getCreateFieldName(type);
-          const editState = !isUndefined(record[isCreateName]) ? !!record[isCreateName] : true;
+          const recordAsAny = record as any;
+          const editState = !isUndefined(recordAsAny[isCreateName]) ? !!recordAsAny[isCreateName] : true;
           return (
             <Space>
               <Checkbox

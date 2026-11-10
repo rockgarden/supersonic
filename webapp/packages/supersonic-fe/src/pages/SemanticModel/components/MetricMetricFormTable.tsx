@@ -55,7 +55,7 @@ const MetricMetricFormTable: React.FC<Props> = ({
   });
 
   const [selectedKeysMap, setSelectedKeysMap] = useState<Record<string, boolean>>(() => {
-    return defineTypeParams.metrics.reduce((keyMap, item: any) => {
+    return defineTypeParams.metrics.reduce<Record<string, boolean>>((keyMap, item: any) => {
       keyMap[item.bizName] = true;
       return keyMap;
     }, {});

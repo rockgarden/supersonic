@@ -72,7 +72,7 @@ const DimensionValueSettingForm: React.FC<Props> = ({
     if (taskItemState?.taskStatus) {
       return (
         <span style={{ color: '#5493ff', fontWeight: 'bold' }}>
-          {DictTaskState[`${taskItemState?.taskStatus || 'unknown'}`]}
+          {DictTaskState[`${taskItemState?.taskStatus || 'unknown'}` as keyof typeof DictTaskState]}
         </span>
       );
     }
