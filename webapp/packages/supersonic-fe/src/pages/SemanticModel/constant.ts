@@ -36,6 +36,11 @@ export const IS_TAG_ENUM = {
   0: '否',
 };
 
+export const MANUAL_CORRECTION_KEYS = {
+  description: 'manualDescription',
+  alias: 'manualAlias',
+} as const;
+
 export const SENSITIVE_LEVEL_COLOR = {
   [SENSITIVE_LEVEL.LOW]: 'default',
   [SENSITIVE_LEVEL.MID]: 'orange',

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Form, Input, Modal, Select, Row, Col, Space, Tooltip, Switch } from 'antd';
-import { SENSITIVE_LEVEL_OPTIONS, TAG_DEFINE_TYPE } from '../constant';
+import { SENSITIVE_LEVEL_OPTIONS, TAG_DEFINE_TYPE, MANUAL_CORRECTION_KEYS } from '../constant';
 import { StatusEnum } from '../enum';
 import { formLayout } from '@/components/FormHelper/utils';
 import SqlEditor from '@/components/SqlEditor';
@@ -22,6 +22,9 @@ import {
   batchDeleteTag,
 } from '../service';
 import FormItemTitle from '@/components/FormHelper/FormItemTitle';
+import ManualCorrectionLock, { ManualCorrectionLockField } from './ManualCorrectionLock';
+import FieldLabelWithActions from './FieldLabelWithActions';
+import useManualCorrectionGenerate from './useManualCorrectionGenerate';
 
 import { message } from 'antd';
 import { values } from 'lodash';
@@ -55,6 +58,8 @@ const DimensionInfoModal: React.FC<CreateFormProps> = ({
     ISemantic.IDimensionValueSettingItem[]
   >([]);
   const [form] = Form.useForm();
+  const manualAlias = Form.useWatch(['ext', MANUAL_CORRECTION_KEYS.alias], form);
+  const manualDescription = Form.useWatch(['ext', MANUAL_CORRECTION_KEYS.description], form);
   const { setFieldsValue, resetFields } = form;
   const [llmLoading, setLlmLoading] = useState<boolean>(false);
   const [descLlmLoading, setDescLlmLoading] = useState<boolean>(false);
@@ -170,50 +175,43 @@ const DimensionInfoModal: React.FC<CreateFormProps> = ({
     );
   };
 
-  const generatorDimensionAlias = async () => {
-    const fieldsValue = await form.validateFields();
-    setLlmLoading(true);
-    const { code, data } = await mockDimensionAlias({
-      ...dimensionItem,
-      ...fieldsValue,
-      alias: fieldsValue.alias?.join(','),
-    });
-    setLlmLoading(false);
-    const formAlias = form.getFieldValue('alias');
-    setLlmLoading(false);
-    if (code === 200) {
-      form.setFieldValue('alias', Array.from(new Set([...formAlias, ...data])));
-    } else {
-      message.error('大语言模型解析异常');
-    }
-  };
+  const generatorDimensionAlias = useManualCorrectionGenerate({
+    form,
+    lockPath: ['ext', MANUAL_CORRECTION_KEYS.alias],
+    targetField: 'alias',
+    kind: 'alias',
+    messages: { locked: '维度别名已锁定，未覆盖' },
+    generate: async () => {
+      const fieldsValue = await form.validateFields();
+      return mockDimensionAlias({
+        ...dimensionItem,
+        ...fieldsValue,
+        alias: fieldsValue.alias?.join(','),
+      });
+    },
+    setLoading: setLlmLoading,
+  });
 
-  const generatorDimensionDescription = async () => {
-    const name = form.getFieldValue('name');
-    if (!name) {
-      message.warning('请先输入维度名称');
-      return;
-    }
-    const fieldsValue = form.getFieldsValue();
-    setDescLlmLoading(true);
-    try {
-      const { code, data, msg } = await mockDimensionDescription({
+  const generatorDimensionDescription = useManualCorrectionGenerate({
+    form,
+    lockPath: ['ext', MANUAL_CORRECTION_KEYS.description],
+    targetField: 'description',
+    messages: {
+      locked: '维度描述已锁定，未覆盖',
+      success: '维度描述已生成',
+      requireName: '请先输入维度名称',
+      generateFailed: '生成维度描述失败，请稍后重试',
+    },
+    generate: async () => {
+      const fieldsValue = form.getFieldsValue();
+      return mockDimensionDescription({
         ...dimensionItem,
         ...fieldsValue,
         alias: Array.isArray(fieldsValue.alias) ? fieldsValue.alias.join(',') : fieldsValue.alias,
       });
-      if (code === 200 && data) {
-        form.setFieldValue('description', data);
-        message.success('维度描述已生成');
-      } else {
-        message.error(msg || '大语言模型解析异常');
-      }
-    } catch (e) {
-      message.error('生成维度描述失败，请稍后重试');
-    } finally {
-      setDescLlmLoading(false);
-    }
-  };
+    },
+    setLoading: setDescLlmLoading,
+  });
 
   const renderContent = () => {
     return (
@@ -236,39 +234,47 @@ const DimensionInfoModal: React.FC<CreateFormProps> = ({
         >
           <Input placeholder="名称不可重复" disabled={isEdit} />
         </FormItem>
-        <FormItem label="别名">
-          <Row>
-            <Col flex="1 1 200px">
-              <FormItem name="alias" noStyle>
-                <Select
-                  mode="tags"
-                  placeholder="输入别名后回车确认，多别名输入、复制粘贴支持英文逗号自动分隔"
-                  tokenSeparators={[',']}
-                  maxTagCount={9}
-                />
-              </FormItem>
-            </Col>
-            {isEdit && (
-              <Col flex="0 1 75px">
-                <Button
-                  type="link"
-                  size="small"
-                  loading={llmLoading}
-                  style={{ top: '2px' }}
-                  onClick={() => {
-                    generatorDimensionAlias();
-                  }}
-                >
-                  <Space>
-                    智能填充
-                    <Tooltip title="智能填充将根据维度相关信息，使用大语言模型获取维度别名">
-                      <InfoCircleOutlined />
-                    </Tooltip>
-                  </Space>
-                </Button>
-              </Col>
-            )}
-          </Row>
+        <FormItem
+          label={
+            <FieldLabelWithActions
+              label="别名"
+              actions={
+                isEdit && (
+                  <>
+                    <ManualCorrectionLock
+                      form={form}
+                      name={['ext', MANUAL_CORRECTION_KEYS.alias]}
+                      fieldLabel="维度别名"
+                    />
+                    <Button
+                      type="link"
+                      size="small"
+                      loading={llmLoading}
+                      disabled={manualAlias}
+                      onClick={generatorDimensionAlias}
+                    >
+                      <Space>
+                        智能填充
+                        <Tooltip title="智能填充将根据维度相关信息，使用大语言模型获取维度别名">
+                          <InfoCircleOutlined />
+                        </Tooltip>
+                      </Space>
+                    </Button>
+                  </>
+                )
+              }
+            />
+          }
+        >
+          {isEdit && <ManualCorrectionLockField name={['ext', MANUAL_CORRECTION_KEYS.alias]} />}
+          <FormItem name="alias" noStyle>
+            <Select
+              mode="tags"
+              placeholder="输入别名后回车确认，多别名输入、复制粘贴支持英文逗号自动分隔"
+              tokenSeparators={[',']}
+              maxTagCount={9}
+            />
+          </FormItem>
         </FormItem>
         <FormItem name="type" label="类型" rules={[{ required: true, message: '请选择维度类型' }]}>
           <Select placeholder="请选择维度类型">
@@ -354,36 +360,47 @@ const DimensionInfoModal: React.FC<CreateFormProps> = ({
         >
           <Switch />
         </Form.Item>
-        <FormItem label="维度描述" required>
-          <Row gutter={8}>
-            <Col flex="1 1 200px">
-              <FormItem
-                name="description"
-                noStyle
-                rules={[{ required: true, message: '请输入维度描述' }]}
-              >
-                <TextArea placeholder="请输入维度描述" rows={3} />
-              </FormItem>
-            </Col>
-            <Col flex="0 1 75px">
-              <Button
-                type="link"
-                size="small"
-                loading={descLlmLoading}
-                style={{ top: '2px' }}
-                onClick={() => {
-                  generatorDimensionDescription();
-                }}
-              >
-                <Space>
-                  智能填充
-                  <Tooltip title="将根据维度名称、别名、类型、敏感度及已有描述，使用AI大模型生成规范的业务维度描述">
-                    <InfoCircleOutlined />
-                  </Tooltip>
-                </Space>
-              </Button>
-            </Col>
-          </Row>
+        <FormItem
+          label={
+            <FieldLabelWithActions
+              label="维度描述"
+              actions={
+                <>
+                  <ManualCorrectionLock
+                    form={form}
+                    name={['ext', MANUAL_CORRECTION_KEYS.description]}
+                    fieldLabel="维度描述"
+                  />
+                  <Button
+                    type="link"
+                    size="small"
+                    loading={descLlmLoading}
+                    disabled={manualDescription}
+                    onClick={() => {
+                      generatorDimensionDescription();
+                    }}
+                  >
+                    <Space>
+                      智能填充
+                      <Tooltip title="将根据维度名称、别名、类型、敏感度及已有描述，使用AI大模型生成规范的业务维度描述">
+                        <InfoCircleOutlined />
+                      </Tooltip>
+                    </Space>
+                  </Button>
+                </>
+              }
+            />
+          }
+          required
+        >
+          <ManualCorrectionLockField name={['ext', MANUAL_CORRECTION_KEYS.description]} />
+          <FormItem
+            name="description"
+            noStyle
+            rules={[{ required: true, message: '请输入维度描述' }]}
+          >
+            <TextArea placeholder="请输入维度描述" rows={3} />
+          </FormItem>
         </FormItem>
         <FormItem
           name="expr"
