@@ -180,6 +180,7 @@ export declare namespace ISemantic {
     domainId: number;
     dataSetDetail: {
       dataSetModelConfigs: IDatasetModelConfigItem[];
+      ext?: Record<string, any>;
     };
   }
 
@@ -207,6 +208,7 @@ export declare namespace ISemantic {
     commonDimensionId: number;
     semanticType: string;
     alias: string;
+    ext?: Record<string, any>;
     useCnt: number;
     dimValueMaps: IDimensionValueSettingItem[];
   }
@@ -296,6 +298,7 @@ export declare namespace ISemantic {
     dataFormatType: string;
     dataFormat: string;
     alias: string;
+    ext?: Record<string, any>;
     useCnt: number;
     isCollect: boolean;
     isPublish: boolean;

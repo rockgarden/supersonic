@@ -2,9 +2,21 @@ import React, { useState, useEffect } from 'react';
 import { Form, Input, Spin, Select, message, Button, Row, Col, Space, Tooltip } from 'antd';
 import { InfoCircleOutlined } from '@ant-design/icons';
 import type { FormInstance } from 'antd/lib/form';
-import { getDbNames, getTables, getDimensionList, getCatalogs, mockModelDescription } from '../../service';
+import {
+  getDbNames,
+  getTables,
+  getDimensionList,
+  getCatalogs,
+  mockModelDescription,
+} from '../../service';
 import { ISemantic } from '../../data';
 import FormItemTitle from '@/components/FormHelper/FormItemTitle';
+import ManualCorrectionLock, {
+  ManualCorrectionLockField,
+} from '../../components/ManualCorrectionLock';
+import FieldLabelWithActions from '../../components/FieldLabelWithActions';
+import useManualCorrectionGenerate from '../../components/useManualCorrectionGenerate';
+import { MANUAL_CORRECTION_KEYS } from '../../constant';
 
 const FormItem = Form.Item;
 const { TextArea } = Input;
@@ -25,7 +37,7 @@ const ModelBasicForm: React.FC<Props> = ({
   mode = 'normal',
 }) => {
   const [currentDbLinkConfigId, setCurrentDbLinkConfigId] = useState<number>();
-  const [currentCatalog, setCurrentCatalog] = useState<string>("");
+  const [currentCatalog, setCurrentCatalog] = useState<string>('');
   const [catalogList, setCatalogList] = useState<string[]>([]);
   const [dbNameList, setDbNameList] = useState<string[]>([]);
   const [tableNameList, setTableNameList] = useState<any[]>([]);
@@ -33,6 +45,7 @@ const ModelBasicForm: React.FC<Props> = ({
   const [llmLoading, setLlmLoading] = useState<boolean>(false);
   const [dimensionOptions, setDimensionOptions] = useState<{ label: string; value: number }[]>([]);
   const [catalogSelectOpen, setCatalogSelectOpen] = useState<boolean>(false);
+  const manualDescription = Form.useWatch(['ext', MANUAL_CORRECTION_KEYS.description], form);
 
   useEffect(() => {
     if (modelItem?.id) {
@@ -63,7 +76,7 @@ const ModelBasicForm: React.FC<Props> = ({
       setCatalogSelectOpen(true);
       setDbNameList([]);
     } else {
-      queryDbNameList(databaseId, "");
+      queryDbNameList(databaseId, '');
       setCatalogSelectOpen(false);
       setCatalogList([]);
     }
@@ -71,20 +84,20 @@ const ModelBasicForm: React.FC<Props> = ({
       catalog: undefined,
       dbName: undefined,
       tableName: undefined,
-    })
+    });
   };
 
   const queryCatalogList = async (databaseId: number) => {
     setLoading(true);
     const { code, data, msg } = await getCatalogs(databaseId);
-    setLoading(false)
+    setLoading(false);
     if (code === 200) {
       const list = data || [];
       setCatalogList(list);
     } else {
       message.error(msg);
     }
-  }
+  };
 
   const onCatalogSelect = (catalog: string) => {
     if (currentDbLinkConfigId) {
@@ -94,9 +107,9 @@ const ModelBasicForm: React.FC<Props> = ({
       catalog: catalog,
       dbName: undefined,
       tableName: undefined,
-    })
+    });
     setCurrentCatalog(catalog);
-  }
+  };
 
   const queryDbNameList = async (databaseId: number, catalog: string) => {
     setLoading(true);
@@ -115,7 +128,11 @@ const ModelBasicForm: React.FC<Props> = ({
       return;
     }
     setLoading(true);
-    const { code, data, msg } = await getTables(currentDbLinkConfigId, currentCatalog, databaseName);
+    const { code, data, msg } = await getTables(
+      currentDbLinkConfigId,
+      currentCatalog,
+      databaseName,
+    );
     setLoading(false);
     if (code === 200) {
       const list = data || [];
@@ -125,36 +142,29 @@ const ModelBasicForm: React.FC<Props> = ({
     }
   };
 
-  const generatorModelDescription = async () => {
-    const name = form.getFieldValue('name');
-    if (!name) {
-      message.warning('请先输入模型名称');
-      return;
-    }
-
-    setLlmLoading(true);
-    try {
-      const fieldsValue = form.getFieldsValue();
-      const { code, data, msg } = await mockModelDescription({
-        modelId: modelItem?.id || fieldsValue.id,
-        name: fieldsValue.name,
-        bizName: fieldsValue.bizName,
-        description: fieldsValue.description,
-        prompt: fieldsValue.ext?.prompt || modelItem?.ext?.prompt,
-      });
-      if (code === 200 && data) {
-        form.setFieldValue('description', data);
-        message.success('模型描述已生成并填充');
-      } else {
-        message.error(msg || '大语言模型解析异常');
-      }
-    } catch (error) {
+  const generatorModelDescription = useManualCorrectionGenerate({
+    form,
+    lockPath: ['ext', MANUAL_CORRECTION_KEYS.description],
+    targetField: 'description',
+    generate: async () =>
+      mockModelDescription({
+        modelId: modelItem?.id || form.getFieldValue('id'),
+        name: form.getFieldValue('name'),
+        bizName: form.getFieldValue('bizName'),
+        description: form.getFieldValue('description'),
+        prompt: form.getFieldValue('ext')?.prompt || modelItem?.ext?.prompt,
+      }),
+    setLoading: setLlmLoading,
+    messages: {
+      locked: '模型描述已锁定，未覆盖',
+      success: '模型描述已生成并填充',
+      requireName: '请先输入模型名称',
+      generateFailed: '生成模型描述失败，请稍后重试',
+    },
+    onError: (error) => {
       console.error('生成模型描述失败', error);
-      message.error('生成模型描述失败，请稍后重试');
-    } finally {
-      setLlmLoading(false);
-    }
-  };
+    },
+  });
 
   return (
     <Spin spinning={loading}>
@@ -172,36 +182,41 @@ const ModelBasicForm: React.FC<Props> = ({
               onSelect={(dbLinkConfigId: number, option) => {
                 onDatabaseSelect(dbLinkConfigId, option.type);
                 setCurrentDbLinkConfigId(dbLinkConfigId);
-                setCurrentCatalog("");
+                setCurrentCatalog('');
               }}
             >
               {databaseConfigList.map((item) => (
-                <Select.Option key={item.id} value={item.id} disabled={!item.hasUsePermission} type={item.type}>
+                <Select.Option
+                  key={item.id}
+                  value={item.id}
+                  disabled={!item.hasUsePermission}
+                  type={item.type}
+                >
                   {item.name}
                 </Select.Option>
               ))}
             </Select>
           </FormItem>
 
-           <FormItem
-              name="catalog"
-              label="Catalog"
-              rules={[{ required: catalogSelectOpen, message: '请选择Catalog' }]}
-              hidden={!catalogSelectOpen}
+          <FormItem
+            name="catalog"
+            label="Catalog"
+            rules={[{ required: catalogSelectOpen, message: '请选择Catalog' }]}
+            hidden={!catalogSelectOpen}
+          >
+            <Select
+              showSearch
+              placeholder="请选择Catalog"
+              disabled={isEdit}
+              onSelect={onCatalogSelect}
             >
-              <Select
-                showSearch
-                placeholder="请选择Catalog"
-                disabled={isEdit}
-                onSelect={onCatalogSelect}
-              >
-                {catalogList.map((item) => (
-                  <Select.Option key={item} value={item}>
-                    {item}
-                  </Select.Option>
-                ))}
-              </Select>
-            </FormItem>
+              {catalogList.map((item) => (
+                <Select.Option key={item} value={item}>
+                  {item}
+                </Select.Option>
+              ))}
+            </Select>
+          </FormItem>
 
           <FormItem
             name="dbName"
@@ -216,7 +231,7 @@ const ModelBasicForm: React.FC<Props> = ({
                 queryTableNameList(dbName);
                 form.setFieldsValue({
                   tableName: undefined,
-                })
+                });
               }}
             >
               {dbNameList.map((item) => (
@@ -292,31 +307,42 @@ const ModelBasicForm: React.FC<Props> = ({
           maxTagCount={9}
         />
       </FormItem>
-      <FormItem label="模型描述">
-        <Row align="top" gutter={8}>
-          <Col flex="auto">
-            <FormItem name="description" noStyle>
-              <TextArea placeholder="请输入模型描述" />
-            </FormItem>
-          </Col>
-          {isEdit && (
-            <Col flex="none">
-              <Button
-                type="link"
-                size="small"
-                loading={llmLoading}
-                onClick={generatorModelDescription}
-              >
-                <Space size={4}>
-                  智能填充
-                  <Tooltip title="将根据模型名称及维度、指标信息，使用大语言模型生成模型描述">
-                    <InfoCircleOutlined />
-                  </Tooltip>
-                </Space>
-              </Button>
-            </Col>
-          )}
-        </Row>
+      <FormItem
+        label={
+          <FieldLabelWithActions
+            label="模型描述"
+            actions={
+              <>
+                <ManualCorrectionLock
+                  form={form}
+                  name={['ext', MANUAL_CORRECTION_KEYS.description]}
+                  fieldLabel="模型描述"
+                />
+                {isEdit && (
+                  <Button
+                    type="link"
+                    size="small"
+                    loading={llmLoading}
+                    disabled={manualDescription}
+                    onClick={generatorModelDescription}
+                  >
+                    <Space size={4}>
+                      智能填充
+                      <Tooltip title="将根据模型名称及维度、指标信息，使用大语言模型生成模型描述">
+                        <InfoCircleOutlined />
+                      </Tooltip>
+                    </Space>
+                  </Button>
+                )}
+              </>
+            }
+          />
+        }
+      >
+        <ManualCorrectionLockField name={['ext', MANUAL_CORRECTION_KEYS.description]} />
+        <FormItem name="description" noStyle>
+          <TextArea placeholder="请输入模型描述" />
+        </FormItem>
       </FormItem>
       {/* <FormItem name={['ext', 'usId']} label="调度任务ID">
         <Select

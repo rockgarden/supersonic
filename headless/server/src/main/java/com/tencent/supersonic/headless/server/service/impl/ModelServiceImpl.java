@@ -24,6 +24,7 @@ import com.tencent.supersonic.headless.server.pojo.ModelFilter;
 import com.tencent.supersonic.headless.server.service.*;
 import com.tencent.supersonic.headless.server.utils.AliasGenerateHelper;
 import com.tencent.supersonic.headless.server.utils.CoreComponentFactory;
+import com.tencent.supersonic.headless.server.utils.ManualCorrectionKeys;
 import com.tencent.supersonic.headless.server.utils.ModelConverter;
 import com.tencent.supersonic.headless.server.utils.NameCheckUtils;
 import lombok.extern.slf4j.Slf4j;
@@ -40,6 +41,8 @@ import org.springframework.util.CollectionUtils;
 import java.sql.SQLException;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import static com.tencent.supersonic.common.pojo.DimensionConstants.DIMENSION_TIME_FORMAT;
@@ -166,10 +169,138 @@ public class ModelServiceImpl implements ModelService {
             modelSchemaAIHelper.enrichModelReqByAI(modelReq);
         }
         if (modelReq.getId() != null && modelReq.getId() > 0) {
+            restoreManuallyCorrectedFields(modelReq);
+        }
+        if (modelReq.getId() != null && modelReq.getId() > 0) {
             return updateModel(modelReq, user);
         } else {
             return createModel(modelReq, user);
         }
+    }
+
+    private void restoreManuallyCorrectedFields(ModelReq modelReq) {
+        ModelDetail modelDetail = modelReq.getModelDetail();
+        if (modelDetail == null) {
+            return;
+        }
+
+        MetaFilter metaFilter = new MetaFilter();
+        metaFilter.setModelIds(Lists.newArrayList(modelReq.getId()));
+
+        List<DimensionResp> savedDimensions = dimensionService.getDimensions(metaFilter);
+        Set<DimensionResp> matchedDimensions =
+                Collections.newSetFromMap(new IdentityHashMap<>());
+        if (!CollectionUtils.isEmpty(modelDetail.getDimensions())) {
+            for (Dimension dimension : modelDetail.getDimensions()) {
+                DimensionResp savedDimension = findSavedItem("dimension",
+                        dimension.getBizName(), dimension.getExpr(), dimension.getName(),
+                        savedDimensions, DimensionResp::getBizName, DimensionResp::getExpr,
+                        DimensionResp::getName, saved -> hasManualCorrection(saved.getExt()));
+                if (savedDimension == null) {
+                    continue;
+                }
+                matchedDimensions.add(savedDimension);
+                if (isManuallyCorrected(savedDimension.getExt(), ManualCorrectionKeys.DESCRIPTION)) {
+                    dimension.setDescription(savedDimension.getDescription());
+                }
+                if (isManuallyCorrected(savedDimension.getExt(), ManualCorrectionKeys.ALIAS)) {
+                    dimension.setAlias(savedDimension.getAlias());
+                }
+            }
+        }
+        logUnmatchedManualItems("dimension", savedDimensions, matchedDimensions,
+                saved -> hasManualCorrection(saved.getExt()), DimensionResp::getBizName,
+                DimensionResp::getName);
+
+        List<MetricResp> savedMetrics = metricService.getMetrics(metaFilter);
+        Set<MetricResp> matchedMetrics = Collections.newSetFromMap(new IdentityHashMap<>());
+        if (!CollectionUtils.isEmpty(modelDetail.getMeasures())) {
+            for (Measure measure : modelDetail.getMeasures()) {
+                MetricResp savedMetric = findSavedItem("metric", measure.getBizName(),
+                        measure.getExpr(), measure.getName(), savedMetrics, MetricResp::getBizName,
+                        metric -> metric.getMetricDefineByMeasureParams() == null ? null
+                                : metric.getMetricDefineByMeasureParams().getExpr(),
+                        MetricResp::getName, saved -> hasManualCorrection(saved.getExt()));
+                if (savedMetric == null) {
+                    continue;
+                }
+                matchedMetrics.add(savedMetric);
+                if (isManuallyCorrected(savedMetric.getExt(), ManualCorrectionKeys.DESCRIPTION)) {
+                    measure.setDescription(savedMetric.getDescription());
+                }
+                if (isManuallyCorrected(savedMetric.getExt(), ManualCorrectionKeys.ALIAS)) {
+                    measure.setAlias(savedMetric.getAlias());
+                }
+            }
+        }
+        logUnmatchedManualItems("metric", savedMetrics, matchedMetrics,
+                saved -> hasManualCorrection(saved.getExt()), MetricResp::getBizName,
+                MetricResp::getName);
+    }
+
+    private <T> T findSavedItem(String itemType, String bizName, String expr, String name,
+            List<T> savedItems, Function<T, String> bizNameGetter, Function<T, String> exprGetter,
+            Function<T, String> nameGetter, Predicate<T> hasManualCorrection) {
+        T match = findUniqueMatch(itemType, "bizName", bizName, savedItems, bizNameGetter);
+        if (match != null) {
+            return match;
+        }
+
+        match = findUniqueMatch(itemType, "expression", expr, savedItems, exprGetter);
+        if (match != null) {
+            logFallbackMatch(itemType, "expression", bizName, hasManualCorrection.test(match));
+            return match;
+        }
+
+        match = findUniqueMatch(itemType, "name", name, savedItems, nameGetter);
+        if (match != null) {
+            logFallbackMatch(itemType, "name", bizName, hasManualCorrection.test(match));
+        }
+        return match;
+    }
+
+    private <T> T findUniqueMatch(String itemType, String identityType, String identity,
+            List<T> savedItems, Function<T, String> identityGetter) {
+        if (StringUtils.isBlank(identity) || CollectionUtils.isEmpty(savedItems)) {
+            return null;
+        }
+        List<T> matches = savedItems.stream()
+                .filter(saved -> identity.equals(identityGetter.apply(saved)))
+                .collect(Collectors.toList());
+        if (matches.size() > 1) {
+            log.warn("Cannot uniquely match saved {} by {} '{}': {} records share this identity",
+                    itemType, identityType, identity, matches.size());
+            return null;
+        }
+        return matches.isEmpty() ? null : matches.get(0);
+    }
+
+    private void logFallbackMatch(String itemType, String identityType, String bizName,
+            boolean hasManualCorrection) {
+        if (hasManualCorrection) {
+            log.warn("Matched manually corrected {} by {} because bizName '{}' did not match",
+                    itemType, identityType, bizName);
+        }
+    }
+
+    private <T> void logUnmatchedManualItems(String itemType, List<T> savedItems,
+            Set<T> matchedItems, Predicate<T> hasManualCorrection,
+            Function<T, String> bizNameGetter, Function<T, String> nameGetter) {
+        for (T saved : savedItems) {
+            if (hasManualCorrection.test(saved) && !matchedItems.contains(saved)) {
+                log.warn("Could not match manually corrected {} during smart save: bizName='{}', name='{}'",
+                        itemType, bizNameGetter.apply(saved), nameGetter.apply(saved));
+            }
+        }
+    }
+
+    private boolean hasManualCorrection(Map<String, Object> ext) {
+        return isManuallyCorrected(ext, ManualCorrectionKeys.DESCRIPTION)
+                || isManuallyCorrected(ext, ManualCorrectionKeys.ALIAS);
+    }
+
+    private boolean isManuallyCorrected(Map<String, Object> ext, String field) {
+        return ext != null && Boolean.parseBoolean(String.valueOf(ext.get(field)));
     }
 
     @Override

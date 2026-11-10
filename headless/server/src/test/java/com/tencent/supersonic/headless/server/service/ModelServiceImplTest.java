@@ -24,6 +24,7 @@ import com.tencent.supersonic.headless.server.persistence.repository.ModelReposi
 import com.tencent.supersonic.headless.server.service.impl.ModelServiceImpl;
 import com.tencent.supersonic.headless.server.utils.AliasGenerateHelper;
 import com.tencent.supersonic.headless.server.utils.ModelConverter;
+import com.tencent.supersonic.headless.server.utils.ManualCorrectionKeys;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
@@ -32,6 +33,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.mockito.Mockito.when;
 
@@ -129,6 +131,142 @@ class ModelServiceImplTest {
 
         Assertions.assertThrows(IllegalArgumentException.class,
                 () -> modelService.mockModelDescription(new ModelDescReq(), User.getDefaultUser()));
+    }
+
+    @Test
+    void restoreManuallyCorrectedFieldsKeepsOnlyMarkedValues() {
+        DimensionService dimensionService = Mockito.mock(DimensionService.class);
+        MetricService metricService = Mockito.mock(MetricService.class);
+        ModelServiceImpl modelService = new ModelServiceImpl(null, null, dimensionService,
+                metricService, null, null, null, null, null, null);
+
+        Dimension dimension = new Dimension();
+        dimension.setBizName("order_date");
+        dimension.setDescription("AI dimension description");
+        dimension.setAlias("AI date alias");
+        Measure measure = new Measure();
+        measure.setBizName("order_amount");
+        measure.setDescription("AI metric description");
+        measure.setAlias("AI amount alias");
+        ModelDetail modelDetail = new ModelDetail();
+        modelDetail.setDimensions(List.of(dimension));
+        modelDetail.setMeasures(List.of(measure));
+        ModelReq modelReq = new ModelReq();
+        modelReq.setId(12L);
+        modelReq.setModelDetail(modelDetail);
+
+        DimensionResp savedDimension = new DimensionResp();
+        savedDimension.setBizName("order_date");
+        savedDimension.setDescription("Manual dimension description");
+        savedDimension.setAlias("Manual date alias");
+        savedDimension.setExt(Map.of(ManualCorrectionKeys.DESCRIPTION, true));
+        MetricResp savedMetric = new MetricResp();
+        savedMetric.setBizName("order_amount");
+        savedMetric.setDescription("Manual metric description");
+        savedMetric.setAlias("Manual amount alias");
+        savedMetric.setExt(Map.of(ManualCorrectionKeys.ALIAS, true));
+        Mockito.when(dimensionService.getDimensions(Mockito.any(MetaFilter.class)))
+                .thenReturn(List.of(savedDimension));
+        Mockito.when(metricService.getMetrics(Mockito.any(MetaFilter.class)))
+                .thenReturn(List.of(savedMetric));
+
+        ReflectionTestUtils.invokeMethod(modelService, "restoreManuallyCorrectedFields", modelReq);
+
+        Assertions.assertEquals("Manual dimension description", dimension.getDescription());
+        Assertions.assertEquals("AI date alias", dimension.getAlias());
+        Assertions.assertEquals("AI metric description", measure.getDescription());
+        Assertions.assertEquals("Manual amount alias", measure.getAlias());
+    }
+
+    @Test
+    void restoreManuallyCorrectedFieldsFallsBackToStableIdentityWhenBizNameChanges() {
+        DimensionService dimensionService = Mockito.mock(DimensionService.class);
+        MetricService metricService = Mockito.mock(MetricService.class);
+        ModelServiceImpl modelService = new ModelServiceImpl(null, null, dimensionService,
+                metricService, null, null, null, null, null, null);
+
+        Dimension dimension = new Dimension();
+        dimension.setBizName("renamed_order_date");
+        dimension.setExpr("order_date");
+        dimension.setName("下单日期");
+        dimension.setDescription("AI dimension description");
+        dimension.setAlias("AI date alias");
+        Measure measure = new Measure();
+        measure.setBizName("renamed_order_amount");
+        measure.setName("订单金额");
+        measure.setDescription("AI metric description");
+        measure.setAlias("AI amount alias");
+        ModelDetail modelDetail = new ModelDetail();
+        modelDetail.setDimensions(List.of(dimension));
+        modelDetail.setMeasures(List.of(measure));
+        ModelReq modelReq = new ModelReq();
+        modelReq.setId(12L);
+        modelReq.setModelDetail(modelDetail);
+
+        DimensionResp savedDimension = new DimensionResp();
+        savedDimension.setBizName("order_date");
+        savedDimension.setExpr("order_date");
+        savedDimension.setName("旧下单日期");
+        savedDimension.setDescription("Manual dimension description");
+        savedDimension.setAlias("Manual date alias");
+        savedDimension.setExt(Map.of(ManualCorrectionKeys.DESCRIPTION, true));
+        MetricResp savedMetric = new MetricResp();
+        savedMetric.setBizName("order_amount");
+        savedMetric.setName("订单金额");
+        savedMetric.setDescription("Manual metric description");
+        savedMetric.setAlias("Manual amount alias");
+        savedMetric.setExt(Map.of(ManualCorrectionKeys.ALIAS, true));
+        Mockito.when(dimensionService.getDimensions(Mockito.any(MetaFilter.class)))
+                .thenReturn(List.of(savedDimension));
+        Mockito.when(metricService.getMetrics(Mockito.any(MetaFilter.class)))
+                .thenReturn(List.of(savedMetric));
+
+        ReflectionTestUtils.invokeMethod(modelService, "restoreManuallyCorrectedFields", modelReq);
+
+        Assertions.assertEquals("Manual dimension description", dimension.getDescription());
+        Assertions.assertEquals("AI date alias", dimension.getAlias());
+        Assertions.assertEquals("AI metric description", measure.getDescription());
+        Assertions.assertEquals("Manual amount alias", measure.getAlias());
+    }
+
+    @Test
+    void restoreManuallyCorrectedFieldsSkipsAmbiguousBizNameMatches() {
+        DimensionService dimensionService = Mockito.mock(DimensionService.class);
+        MetricService metricService = Mockito.mock(MetricService.class);
+        ModelServiceImpl modelService = new ModelServiceImpl(null, null, dimensionService,
+                metricService, null, null, null, null, null, null);
+
+        Dimension dimension = new Dimension();
+        dimension.setBizName("order_date");
+        dimension.setName("下单日期");
+        dimension.setDescription("AI dimension description");
+        dimension.setAlias("AI date alias");
+        ModelDetail modelDetail = new ModelDetail();
+        modelDetail.setDimensions(List.of(dimension));
+        ModelReq modelReq = new ModelReq();
+        modelReq.setId(12L);
+        modelReq.setModelDetail(modelDetail);
+
+        DimensionResp firstSavedDimension = new DimensionResp();
+        firstSavedDimension.setBizName("order_date");
+        firstSavedDimension.setName("下单日期");
+        firstSavedDimension.setDescription("First manual description");
+        firstSavedDimension.setAlias("First manual alias");
+        firstSavedDimension.setExt(Map.of(ManualCorrectionKeys.DESCRIPTION, true));
+        DimensionResp secondSavedDimension = new DimensionResp();
+        secondSavedDimension.setBizName("order_date");
+        secondSavedDimension.setName("下单日期");
+        secondSavedDimension.setDescription("Second manual description");
+        secondSavedDimension.setAlias("Second manual alias");
+        secondSavedDimension.setExt(Map.of(ManualCorrectionKeys.ALIAS, true));
+        Mockito.when(dimensionService.getDimensions(Mockito.any(MetaFilter.class)))
+                .thenReturn(List.of(firstSavedDimension, secondSavedDimension));
+        Mockito.when(metricService.getMetrics(Mockito.any(MetaFilter.class))).thenReturn(List.of());
+
+        ReflectionTestUtils.invokeMethod(modelService, "restoreManuallyCorrectedFields", modelReq);
+
+        Assertions.assertEquals("AI dimension description", dimension.getDescription());
+        Assertions.assertEquals("AI date alias", dimension.getAlias());
     }
 
     private ModelService mockModelService(ModelRepository modelRepository) {

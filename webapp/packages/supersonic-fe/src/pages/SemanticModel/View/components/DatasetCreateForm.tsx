@@ -18,6 +18,12 @@ import { ISemantic } from '../../data';
 import FormItemTitle from '@/components/FormHelper/FormItemTitle';
 import SelectTMEPerson from '@/components/SelectTMEPerson';
 import ViewModelConfigTransfer from './ViewModelConfigTransfer';
+import ManualCorrectionLock, {
+  ManualCorrectionLockField,
+} from '../../components/ManualCorrectionLock';
+import FieldLabelWithActions from '../../components/FieldLabelWithActions';
+import useManualCorrectionGenerate from '../../components/useManualCorrectionGenerate';
+import { MANUAL_CORRECTION_KEYS } from '../../constant';
 
 const FormItem = Form.Item;
 
@@ -42,6 +48,10 @@ const DatasetCreateForm: React.FC<ModelCreateFormModalProps> = forwardRef(
       modelList[0],
     );
     const [form] = Form.useForm();
+    const manualDescription = Form.useWatch(
+      ['dataSetDetail', 'ext', MANUAL_CORRECTION_KEYS.description],
+      form,
+    );
     const configTableRef = useRef<any>();
 
     useImperativeHandle(ref, () => ({
@@ -92,35 +102,30 @@ const DatasetCreateForm: React.FC<ModelCreateFormModalProps> = forwardRef(
       }
     };
 
-    const generatorDataSetDescription = async () => {
-      const name = form.getFieldValue('name');
-      if (!name) {
-        message.warning('请先输入数据集名称');
-        return;
-      }
-      const fieldsValue = form.getFieldsValue();
-      const viewModelConfigsMap = configTableRef?.current.getViewModelConfigs() || {};
-      setDescLlmLoading(true);
-      try {
-        const { code, data, msg } = await mockDataSetDescription({
+    const generatorDataSetDescription = useManualCorrectionGenerate({
+      form,
+      lockPath: ['dataSetDetail', 'ext', MANUAL_CORRECTION_KEYS.description],
+      targetField: 'description',
+      generate: async () => {
+        const fieldsValue = form.getFieldsValue();
+        const viewModelConfigsMap = configTableRef?.current.getViewModelConfigs() || {};
+        return mockDataSetDescription({
           ...datasetItem,
           ...fieldsValue,
           dataSetDetail: {
+            ...fieldsValue.dataSetDetail,
             dataSetModelConfigs: Object.values(viewModelConfigsMap),
           },
         });
-        if (code === 200 && data) {
-          form.setFieldValue('description', data);
-          message.success('数据集描述已生成');
-        } else {
-          message.error(msg || '大语言模型解析异常');
-        }
-      } catch (e) {
-        message.error('生成数据集描述失败，请稍后重试');
-      } finally {
-        setDescLlmLoading(false);
-      }
-    };
+      },
+      setLoading: setDescLlmLoading,
+      messages: {
+        locked: '数据集描述已锁定，未覆盖',
+        success: '数据集描述已生成',
+        requireName: '请先输入数据集名称',
+        generateFailed: '生成数据集描述失败，请稍后重试',
+      },
+    });
 
     const handleConfirm = async () => {
       const fieldsValue = await form.validateFields();
@@ -130,6 +135,7 @@ const DatasetCreateForm: React.FC<ModelCreateFormModalProps> = forwardRef(
         ...datasetItem,
         ...fieldsValue,
         dataSetDetail: {
+          ...fieldsValue.dataSetDetail,
           dataSetModelConfigs: Object.values(viewModelConfigsMap),
         },
         domainId,
@@ -218,32 +224,42 @@ const DatasetCreateForm: React.FC<ModelCreateFormModalProps> = forwardRef(
             <FormItem name="admins" label={<FormItemTitle title={'责任人'} />}>
               <SelectTMEPerson placeholder="请邀请团队成员" />
             </FormItem>
-            <FormItem label="数据集描述">
-              <Row gutter={8}>
-                <Col flex="1 1 200px">
-                  <FormItem name="description" noStyle>
-                    <Input.TextArea placeholder="请输入数据集描述" rows={3} />
-                  </FormItem>
-                </Col>
-                <Col flex="0 1 75px">
-                  <Button
-                    type="link"
-                    size="small"
-                    loading={descLlmLoading}
-                    style={{ top: '2px' }}
-                    onClick={() => {
-                      generatorDataSetDescription();
-                    }}
-                  >
-                    <Space>
-                      智能填充
-                      <Tooltip title="将根据数据集名称、英文名、包含的维度和指标，使用AI大模型生成规范的数据集业务描述">
-                        <InfoCircleOutlined />
-                      </Tooltip>
-                    </Space>
-                  </Button>
-                </Col>
-              </Row>
+            <FormItem
+              label={
+                <FieldLabelWithActions
+                  label="数据集描述"
+                  actions={
+                    <>
+                      <ManualCorrectionLock
+                        form={form}
+                        name={['dataSetDetail', 'ext', MANUAL_CORRECTION_KEYS.description]}
+                        fieldLabel="数据集描述"
+                      />
+                      <Button
+                        type="link"
+                        size="small"
+                        loading={descLlmLoading}
+                        disabled={manualDescription}
+                        onClick={generatorDataSetDescription}
+                      >
+                        <Space>
+                          智能填充
+                          <Tooltip title="将根据数据集名称、英文名、包含的维度和指标，使用AI大模型生成规范的数据集业务描述">
+                            <InfoCircleOutlined />
+                          </Tooltip>
+                        </Space>
+                      </Button>
+                    </>
+                  }
+                />
+              }
+            >
+              <ManualCorrectionLockField
+                name={['dataSetDetail', 'ext', MANUAL_CORRECTION_KEYS.description]}
+              />
+              <FormItem name="description" noStyle>
+                <Input.TextArea placeholder="请输入数据集描述" rows={3} />
+              </FormItem>
             </FormItem>
           </div>
         </>

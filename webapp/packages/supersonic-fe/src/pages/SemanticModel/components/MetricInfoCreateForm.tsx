@@ -19,9 +19,17 @@ import {
 } from 'antd';
 import { InfoCircleOutlined } from '@ant-design/icons';
 import MetricMeasuresFormTable from './MetricMeasuresFormTable';
-import { SENSITIVE_LEVEL_OPTIONS, METRIC_DEFINE_TYPE, TAG_DEFINE_TYPE } from '../constant';
+import {
+  SENSITIVE_LEVEL_OPTIONS,
+  METRIC_DEFINE_TYPE,
+  TAG_DEFINE_TYPE,
+  MANUAL_CORRECTION_KEYS,
+} from '../constant';
 import { formLayout } from '@/components/FormHelper/utils';
 import FormItemTitle from '@/components/FormHelper/FormItemTitle';
+import ManualCorrectionLock, { ManualCorrectionLockField } from './ManualCorrectionLock';
+import FieldLabelWithActions from './FieldLabelWithActions';
+import useManualCorrectionGenerate from './useManualCorrectionGenerate';
 import styles from './style.less';
 import {
   getMetricsToCreateNewMetric,
@@ -34,7 +42,13 @@ import MetricMetricFormTable from './MetricMetricFormTable';
 import MetricFieldFormTable from './MetricFieldFormTable';
 import DimensionAndMetricRelationModal from './DimensionAndMetricRelationModal';
 import TableTitleTooltips from '../components/TableTitleTooltips';
-import { createMetric, updateMetric, mockMetricAlias, mockMetricDescription, getMetricTags } from '../service';
+import {
+  createMetric,
+  updateMetric,
+  mockMetricAlias,
+  mockMetricDescription,
+  getMetricTags,
+} from '../service';
 import { ISemantic } from '../data';
 import { history } from '@umijs/max';
 
@@ -72,6 +86,8 @@ const MetricInfoCreateForm: React.FC<CreateFormProps> = ({
   const [currentStep, setCurrentStep] = useState(0);
   const formValRef = useRef({} as any);
   const [form] = Form.useForm();
+  const manualAlias = Form.useWatch(['ext', MANUAL_CORRECTION_KEYS.alias], form);
+  const manualDescription = Form.useWatch(['ext', MANUAL_CORRECTION_KEYS.description], form);
   const updateFormVal = (val: any) => {
     const formVal = {
       ...formValRef.current,
@@ -255,6 +271,7 @@ const MetricInfoCreateForm: React.FC<CreateFormProps> = ({
       metricDefineByMeasureParams,
       metricDefineByMetricParams,
       metricDefineByFieldParams,
+      ext,
     } = metricItem;
     const isPercent = dataFormatType === 'percent';
     const isDecimal = dataFormatType === 'decimal';
@@ -266,6 +283,7 @@ const MetricInfoCreateForm: React.FC<CreateFormProps> = ({
       description,
       classifications,
       isTag,
+      ext,
       // isPercent,
       dataFormatType: dataFormatType || '',
       alias: alias && alias.trim() ? alias.split(',') : [],
@@ -428,45 +446,37 @@ const MetricInfoCreateForm: React.FC<CreateFormProps> = ({
     message.error(msg);
   };
 
-  const generatorMetricAlias = async () => {
-    setLlmLoading(true);
-    const { code, data } = await mockMetricAlias({ ...metricItem });
-    const formAlias = form.getFieldValue('alias');
-    setLlmLoading(false);
-    if (code === 200) {
-      form.setFieldValue('alias', Array.from(new Set([...formAlias, ...data])));
-    } else {
-      message.error('大语言模型解析异常');
-    }
-  };
+  const generatorMetricAlias = useManualCorrectionGenerate({
+    form,
+    lockPath: ['ext', MANUAL_CORRECTION_KEYS.alias],
+    targetField: 'alias',
+    kind: 'alias',
+    messages: { locked: '指标别名已锁定，未覆盖' },
+    generate: async () => mockMetricAlias({ ...metricItem }),
+    setLoading: setLlmLoading,
+  });
 
-  const generatorMetricDescription = async () => {
-    const name = form.getFieldValue('name');
-    if (!name) {
-      message.warning('请先输入指标名称');
-      return;
-    }
-    const fieldsValue = form.getFieldsValue();
-    setDescLlmLoading(true);
-    try {
+  const generatorMetricDescription = useManualCorrectionGenerate({
+    form,
+    lockPath: ['ext', MANUAL_CORRECTION_KEYS.description],
+    targetField: 'description',
+    messages: {
+      locked: '指标业务口径已锁定，未覆盖',
+      success: '业务口径已生成并填充',
+      requireName: '请先输入指标名称',
+      generateFailed: '生成业务口径失败，请稍后重试',
+    },
+    generate: async () => {
+      const fieldsValue = form.getFieldsValue();
       const aliasVal = fieldsValue.alias;
-      const { code, data, msg } = await mockMetricDescription({
+      return mockMetricDescription({
         ...metricItem,
         ...fieldsValue,
-        alias: Array.isArray(aliasVal) ? aliasVal.join(',') : (aliasVal || ''),
+        alias: Array.isArray(aliasVal) ? aliasVal.join(',') : aliasVal || '',
       });
-      if (code === 200 && data) {
-        form.setFieldValue('description', data);
-        message.success('业务口径已生成并填充');
-      } else {
-        message.error(msg || '大语言模型解析异常');
-      }
-    } catch (e) {
-      message.error('生成业务口径失败，请稍后重试');
-    } finally {
-      setDescLlmLoading(false);
-    }
-  };
+    },
+    setLoading: setDescLlmLoading,
+  });
 
   const queryMetricTags = async () => {
     const { code, data } = await getMetricTags();
@@ -667,39 +677,47 @@ const MetricInfoCreateForm: React.FC<CreateFormProps> = ({
         >
           <Input placeholder="名称不可重复" disabled={isEdit} />
         </FormItem>
-        <FormItem label="别名">
-          <Row>
-            <Col flex="1 1 200px">
-              <FormItem name="alias" noStyle>
-                <Select
-                  mode="tags"
-                  placeholder="输入别名后回车确认，多别名输入、复制粘贴支持英文逗号自动分隔"
-                  tokenSeparators={[',']}
-                  maxTagCount={9}
-                />
-              </FormItem>
-            </Col>
-            {isEdit && (
-              <Col flex="0 1 75px">
-                <Button
-                  type="link"
-                  loading={llmLoading}
-                  size="small"
-                  style={{ top: '2px' }}
-                  onClick={() => {
-                    generatorMetricAlias();
-                  }}
-                >
-                  <Space>
-                    智能填充
-                    <Tooltip title="智能填充将根据指标相关信息，使用大语言模型获取指标别名">
-                      <InfoCircleOutlined />
-                    </Tooltip>
-                  </Space>
-                </Button>
-              </Col>
-            )}
-          </Row>
+        <FormItem
+          label={
+            <FieldLabelWithActions
+              label="别名"
+              actions={
+                isEdit && (
+                  <>
+                    <ManualCorrectionLock
+                      form={form}
+                      name={['ext', MANUAL_CORRECTION_KEYS.alias]}
+                      fieldLabel="指标别名"
+                    />
+                    <Button
+                      type="link"
+                      loading={llmLoading}
+                      disabled={manualAlias}
+                      size="small"
+                      onClick={generatorMetricAlias}
+                    >
+                      <Space>
+                        智能填充
+                        <Tooltip title="智能填充将根据指标相关信息，使用大语言模型获取指标别名">
+                          <InfoCircleOutlined />
+                        </Tooltip>
+                      </Space>
+                    </Button>
+                  </>
+                )
+              }
+            />
+          }
+        >
+          {isEdit && <ManualCorrectionLockField name={['ext', MANUAL_CORRECTION_KEYS.alias]} />}
+          <FormItem name="alias" noStyle>
+            <Select
+              mode="tags"
+              placeholder="输入别名后回车确认，多别名输入、复制粘贴支持英文逗号自动分隔"
+              tokenSeparators={[',']}
+              maxTagCount={9}
+            />
+          </FormItem>
         </FormItem>
         <FormItem name="classifications" label="分类">
           <Select
@@ -725,56 +743,66 @@ const MetricInfoCreateForm: React.FC<CreateFormProps> = ({
         </FormItem>
         <FormItem
           label={
-            <TableTitleTooltips
-              title="业务口径"
-              overlayInnerStyle={{ width: 600 }}
-              tooltips={
+            <FieldLabelWithActions
+              label={
+                <TableTitleTooltips
+                  title="业务口径"
+                  overlayInnerStyle={{ width: 600 }}
+                  tooltips={
+                    <>
+                      <p>
+                        在录入指标时，请务必详细填写指标口径。口径描述对于理解指标的含义、计算方法和使用场景至关重要。一个清晰、准确的口径描述可以帮助其他用户更好地理解和使用该指标，避免因为误解而导致错误的数据分析和决策。在填写口径时，建议包括以下信息：
+                      </p>
+                      <p>
+                        1. 指标的计算方法：详细说明指标是如何计算的，包括涉及的公式、计算步骤等。
+                      </p>
+                      <p>2. 数据来源：描述指标所依赖的数据来源，包括数据表、字段等信息。</p>
+                      <p>
+                        3. 使用场景：说明该指标适用于哪些业务场景，以及如何在这些场景中使用该指标。
+                      </p>
+                      <p>4. 任何其他相关信息：例如数据更新频率、数据质量要求等。</p>
+                      <p>
+                        请确保口径描述清晰、简洁且易于理解，以便其他用户能够快速掌握指标的核心要点。
+                      </p>
+                    </>
+                  }
+                />
+              }
+              actions={
                 <>
-                  <p>
-                    在录入指标时，请务必详细填写指标口径。口径描述对于理解指标的含义、计算方法和使用场景至关重要。一个清晰、准确的口径描述可以帮助其他用户更好地理解和使用该指标，避免因为误解而导致错误的数据分析和决策。在填写口径时，建议包括以下信息：
-                  </p>
-                  <p>1. 指标的计算方法：详细说明指标是如何计算的，包括涉及的公式、计算步骤等。</p>
-                  <p>2. 数据来源：描述指标所依赖的数据来源，包括数据表、字段等信息。</p>
-                  <p>3. 使用场景：说明该指标适用于哪些业务场景，以及如何在这些场景中使用该指标。</p>
-                  <p>4. 任何其他相关信息：例如数据更新频率、数据质量要求等。</p>
-                  <p>
-                    请确保口径描述清晰、简洁且易于理解，以便其他用户能够快速掌握指标的核心要点。
-                  </p>
+                  <ManualCorrectionLock
+                    form={form}
+                    name={['ext', MANUAL_CORRECTION_KEYS.description]}
+                    fieldLabel="指标业务口径"
+                  />
+                  <Button
+                    type="link"
+                    size="small"
+                    loading={descLlmLoading}
+                    disabled={manualDescription}
+                    onClick={generatorMetricDescription}
+                  >
+                    <Space>
+                      智能填充
+                      <Tooltip title="将根据指标中文名、英文名、别名，使用AI大模型智能生成规范的业务口径">
+                        <InfoCircleOutlined />
+                      </Tooltip>
+                    </Space>
+                  </Button>
                 </>
               }
             />
           }
           required
         >
-          <Row gutter={8}>
-            <Col flex="1 1 200px">
-              <FormItem
-                name="description"
-                noStyle
-                rules={[{ required: true, message: '请输入业务口径' }]}
-              >
-                <TextArea placeholder="请输入业务口径" style={{ minHeight: 120 }} />
-              </FormItem>
-            </Col>
-            <Col flex="0 1 75px">
-              <Button
-                type="link"
-                size="small"
-                loading={descLlmLoading}
-                style={{ top: '2px' }}
-                onClick={() => {
-                  generatorMetricDescription();
-                }}
-              >
-                <Space>
-                  智能填充
-                  <Tooltip title="将根据指标中文名、英文名、别名，使用AI大模型智能生成规范的业务口径">
-                    <InfoCircleOutlined />
-                  </Tooltip>
-                </Space>
-              </Button>
-            </Col>
-          </Row>
+          <ManualCorrectionLockField name={['ext', MANUAL_CORRECTION_KEYS.description]} />
+          <FormItem
+            name="description"
+            noStyle
+            rules={[{ required: true, message: '请输入业务口径' }]}
+          >
+            <TextArea placeholder="请输入业务口径" style={{ minHeight: 120 }} />
+          </FormItem>
         </FormItem>
 
         <Form.Item

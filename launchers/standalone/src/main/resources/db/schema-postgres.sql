@@ -292,7 +292,7 @@ CREATE TABLE IF NOT EXISTS s2_data_set (
     domain_id bigint,
     name varchar(255),
     biz_name varchar(255),
-    description varchar(255),
+    description varchar(1000),
     status integer,
     alias varchar(255),
     data_set_detail text,

@@ -454,7 +454,7 @@ CREATE TABLE IF NOT EXISTS s2_data_set
     domain_id   BIGINT,
     `name`      VARCHAR(255),
     biz_name    VARCHAR(255),
-    `description` VARCHAR(255),
+    `description` VARCHAR(1000),
     `status`      INT,
     alias       VARCHAR(255),
     data_set_detail text,

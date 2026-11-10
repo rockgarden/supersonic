@@ -428,3 +428,6 @@ ALTER TABLE s2_metric add column `unit` varchar(255) DEFAULT NULL;
 --20261104
 ALTER TABLE s2_dimension MODIFY COLUMN `dim_value_maps` LONGTEXT;
 ALTER TABLE s2_dictionary_task MODIFY COLUMN `description` TEXT;
+
+--20261110
+ALTER TABLE s2_data_set MODIFY COLUMN `description` VARCHAR(1000);

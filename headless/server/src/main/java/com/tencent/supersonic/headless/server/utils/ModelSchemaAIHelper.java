@@ -143,14 +143,16 @@ public class ModelSchemaAIHelper {
 
             // 1. 回填模型描述与别名
             String modelDesc = jsonObj.getString("modelDescription");
-            if (StringUtils.isNotBlank(modelDesc)) {
+            if (StringUtils.isNotBlank(modelDesc)
+                    && !isManuallyCorrected(modelReq.getExt(), ManualCorrectionKeys.DESCRIPTION)) {
                 modelReq.setDescription(modelDesc);
             }
             JSONArray modelAliasArr = jsonObj.getJSONArray("alias");
             if (modelAliasArr == null || modelAliasArr.isEmpty()) {
                 modelAliasArr = jsonObj.getJSONArray("modelAlias");
             }
-            if (modelAliasArr != null && !modelAliasArr.isEmpty()) {
+            if (modelAliasArr != null && !modelAliasArr.isEmpty()
+                    && !isManuallyCorrected(modelReq.getExt(), ManualCorrectionKeys.ALIAS)) {
                 if (StringUtils.isBlank(modelReq.getAlias())) {
                     modelReq.setAlias(String.join(",", modelAliasArr.toJavaList(String.class)));
                 }
@@ -208,5 +210,9 @@ public class ModelSchemaAIHelper {
         } catch (Exception e) {
             log.error("Failed to parse AI schema response: {}", resultText, e);
         }
+    }
+
+    private boolean isManuallyCorrected(Map<String, Object> ext, String field) {
+        return ext != null && Boolean.parseBoolean(String.valueOf(ext.get(field)));
     }
 }
