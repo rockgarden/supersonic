@@ -12,6 +12,12 @@ public class ChatAppManager {
     private static final Map<String, ChatApp> chatApps = Maps.newConcurrentMap();
 
     public static void register(String key, ChatApp app) {
+        if (app.getVersion() == null) {
+            app.setVersion(1);
+        }
+        if (app.getStatus() == null) {
+            app.setStatus("active");
+        }
         chatApps.put(key, app);
     }
 

@@ -546,3 +546,33 @@ CREATE TABLE IF NOT EXISTS `s2_user_token` (
     unique key name_username (`name`, `user_name`),
     PRIMARY KEY (`id`)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci  comment='用户令牌信息表';
+
+CREATE TABLE IF NOT EXISTS `s2_agent_version` (
+    `id` bigint NOT NULL AUTO_INCREMENT,
+    `agent_id` bigint NOT NULL,
+    `version` int NOT NULL,
+    `status` varchar(16) NOT NULL,
+    `snapshot` text NOT NULL,
+    `created_by` varchar(64) DEFAULT NULL,
+    `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    CONSTRAINT `uk_agent_version` UNIQUE (`agent_id`, `version`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `s2_chat_app_config` (
+    `id` bigint NOT NULL AUTO_INCREMENT,
+    `agent_id` bigint NOT NULL,
+    `app_key` varchar(64) NOT NULL,
+    `version` int NOT NULL,
+    `status` varchar(16) NOT NULL,
+    `prompt` text,
+    `chat_model_id` bigint,
+    `enable` tinyint(1),
+    `created_by` varchar(64) DEFAULT NULL,
+    `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+    `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `active_flag` tinyint GENERATED ALWAYS AS (IF(`status` = 'active', 1, NULL)) STORED,
+    PRIMARY KEY (`id`),
+    CONSTRAINT `uk_chat_app_version` UNIQUE (`agent_id`, `app_key`, `version`),
+    CONSTRAINT `uk_chat_app_active` UNIQUE (`agent_id`, `app_key`, `active_flag`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

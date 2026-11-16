@@ -15,7 +15,11 @@ public interface AgentService {
 
     Agent updateAgent(Agent agent, User user);
 
+    void updateNonVersionedFields(Agent agent, User user);
+
     Agent getAgent(Integer id);
+
+    void refreshAgentExamples(Integer id);
 
     void deleteAgent(Integer id);
 }

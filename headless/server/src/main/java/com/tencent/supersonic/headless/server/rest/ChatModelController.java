@@ -2,7 +2,6 @@ package com.tencent.supersonic.headless.server.rest;
 
 import com.tencent.supersonic.auth.api.authentication.utils.UserHolder;
 import com.tencent.supersonic.common.config.ChatModel;
-import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.common.pojo.ChatModelParameters;
 import com.tencent.supersonic.common.pojo.Parameter;
@@ -22,6 +21,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -61,8 +61,26 @@ public class ChatModelController {
     }
 
     @RequestMapping("/getModelAppList")
-    public Map<String, ChatApp> getChatAppList() {
-        return ChatAppManager.getAllApps(AppModule.CHAT);
+    public Map<String, Map<String, Object>> getChatAppList() {
+        Map<String, Map<String, Object>> apps = new LinkedHashMap<>();
+        ChatAppManager.getAllApps(AppModule.CHAT).forEach((key, app) -> {
+            Map<String, Object> values = new LinkedHashMap<>();
+            if (app.getName() != null) {
+                values.put("name", app.getName());
+            }
+            if (app.getDescription() != null) {
+                values.put("description", app.getDescription());
+            }
+            if (app.getPrompt() != null) {
+                values.put("prompt", app.getPrompt());
+            }
+            values.put("enable", app.isEnable());
+            if (app.getChatModelId() != null) {
+                values.put("chatModelId", app.getChatModelId());
+            }
+            apps.put(key, values);
+        });
+        return apps;
     }
 
     @RequestMapping("/getModelParameters")

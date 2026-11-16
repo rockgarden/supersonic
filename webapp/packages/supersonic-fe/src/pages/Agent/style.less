@@ -19,6 +19,197 @@
   margin: 0 auto;
 }
 
+.versionedFields,
+.nonVersionedFields {
+  margin-bottom: 20px;
+  padding: 18px 20px 1px;
+  border: 1px solid;
+  border-left-width: 3px;
+  border-radius: 6px;
+
+  :global {
+    .ant-form-item-label {
+      flex: 0 0 160px;
+      max-width: 160px;
+    }
+
+    .ant-form-item-control {
+      flex: 1 1 0;
+      max-width: calc(100% - 160px);
+    }
+  }
+}
+
+.versionedFields {
+  border-color: #d6e4ff;
+  border-left-color: #1672fa;
+  background: #f7faff;
+}
+
+.versionActions {
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  border: 1px solid #d6e4ff;
+  border-radius: 6px;
+  background: #f7faff;
+}
+
+.versionActionButton {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 12px;
+  color: #1554ad;
+  font-weight: 500;
+}
+
+.versionActionDivider {
+  width: 1px;
+  margin: 6px 0;
+  background: #b7d0f7;
+}
+
+.versionActionButton {
+  height: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+
+  &:hover,
+  &:focus {
+    color: #0958d9;
+    background: #eaf2ff;
+  }
+
+  &:disabled {
+    color: rgba(0, 0, 0, 0.25);
+    background: transparent;
+  }
+}
+
+.versionHistory {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.versionCurrent {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid #d6e4ff;
+  border-radius: 6px;
+  background: #f7faff;
+  color: #1554ad;
+  font-weight: 500;
+
+  :global {
+    .ant-tag {
+      margin-inline-end: 0;
+      font-weight: 500;
+    }
+  }
+}
+
+.versionList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+
+  :global {
+    .ant-empty {
+      margin: 32px 0;
+    }
+  }
+}
+
+.versionItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid #e8e8e8;
+  border-radius: 6px;
+  background: #fff;
+  transition: border-color 0.2s, background-color 0.2s;
+
+  &:hover {
+    border-color: #b7d0f7;
+    background: #fafcff;
+  }
+}
+
+.versionItemHeader {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.versionItemTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  :global {
+    .ant-tag {
+      margin-inline-end: 0;
+    }
+  }
+}
+
+.versionNumber {
+  color: #262626;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.versionMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  color: #8c8c8c;
+  font-size: 12px;
+}
+
+.versionItemActions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.versionDiff {
+  padding: 14px 16px;
+  border: 1px solid #e8e8e8;
+  border-radius: 6px;
+  background: #fafafa;
+
+  pre {
+    max-height: 420px;
+    margin: 10px 0 0;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+}
+
+.versionDiffTitle {
+  color: #262626;
+  font-weight: 500;
+}
+
+.nonVersionedFields {
+  border-color: #e8e8e8;
+  border-left-color: #a6a6a6;
+  background: #fafafa;
+}
+
 .agentFormTitle {
   font-size: 16px;
   margin-bottom: 20px;

@@ -1,8 +1,14 @@
-import { message } from 'antd';
+import { message, Modal } from 'antd';
 import { useEffect, useState } from 'react';
 import AgentsSection from './AgentsSection';
 import { uuid, jsonParse } from '@/utils/utils';
-import { deleteAgent, getAgentList, saveAgent } from './service';
+import {
+  deleteAgent,
+  getAgentList,
+  publishAgentVersion,
+  saveAgent,
+  saveAgentDraft,
+} from './service';
 import styles from './style.less';
 import ToolModal from './ToolModal';
 import AgentDetail from './AgentDetail';
@@ -23,9 +29,23 @@ const Agent = () => {
 
   const updateData = async () => {
     setLoading(true);
-    const res = await getAgentList();
-    setLoading(false);
-    setAgents(res.data || []);
+    try {
+      const agentList = await getAgentList();
+      setAgents(agentList);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '获取助理列表失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const refreshAgent = async (agentId: number) => {
+    const agentList = await getAgentList();
+    setAgents(agentList);
+    const refreshedAgent = agentList.find((agent) => agent.id === agentId);
+    if (refreshedAgent) {
+      setCurrentAgent(refreshedAgent);
+    }
   };
 
   useEffect(() => {
@@ -48,13 +68,38 @@ const Agent = () => {
       setCurrentAgent({
         ...currentAgent,
         toolConfig: JSON.stringify(newAgentConfig) as any,
+        chatAppConfig: currentAgent?.chatAppConfig || {},
+        isOpen: currentAgent?.isOpen ?? 0,
       });
       setModalVisible(false);
       return;
     }
-    await onSaveAgent({
+    const updatedAgent: AgentType = {
       ...currentAgent,
       toolConfig: JSON.stringify(newAgentConfig) as any,
+      chatAppConfig: currentAgent.chatAppConfig || {},
+    };
+    const { code, data } = await saveAgentDraft(updatedAgent);
+    if (code !== 200 || !data) {
+      message.error('工具配置草稿保存失败');
+      return;
+    }
+    setCurrentAgent(updatedAgent);
+    if (data.status === 'active') {
+      message.info('配置与当前生效版本一致，无需生成新版本');
+      setModalVisible(false);
+      return;
+    }
+    Modal.confirm({
+      title: `发布 Agent 版本 v${data.version}？`,
+      content: '工具配置发布后将立即生效。',
+      okText: '发布',
+      cancelText: '稍后',
+      onOk: async () => {
+        await publishAgentVersion(currentAgent.id!, data.version);
+        await refreshAgent(currentAgent.id!);
+        message.success('工具配置已发布');
+      },
     });
     setModalVisible(false);
   };
@@ -99,6 +144,7 @@ const Agent = () => {
         <AgentDetail
           currentAgent={currentAgent}
           onSaveAgent={onSaveAgent}
+          onRefreshAgent={refreshAgent}
           onCreateToolBtnClick={() => {
             setModalVisible(true);
           }}
