@@ -52,7 +52,10 @@ cd supersonic-standalone-<version>
     配置方式是：
 
     ```bash
+    <!-- 一次性 -->
     export SUPERSONIC_JWT_SECRET="$(openssl rand -hex 64)"
+    <!-- 存于环境变量 -->
+    echo "export SUPERSONIC_JWT_SECRET=\"$(openssl rand -hex 64)\"" >> ~/.zshenv
     ```
 
     随后启动应用；配置文件会将它映射为 supersonic:${SUPERSONIC_JWT_SECRET}。Docker Compose 也要求设置该环境变量。

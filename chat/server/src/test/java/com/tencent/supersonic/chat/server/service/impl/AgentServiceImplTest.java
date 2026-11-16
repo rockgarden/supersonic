@@ -1,0 +1,95 @@
+package com.tencent.supersonic.chat.server.service.impl;
+
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import com.tencent.supersonic.chat.server.agent.Agent;
+import com.tencent.supersonic.chat.server.persistence.dataobject.AgentDO;
+import com.tencent.supersonic.chat.server.persistence.dataobject.ChatAppConfigDO;
+import com.tencent.supersonic.chat.server.persistence.mapper.ChatAppConfigMapper;
+import com.tencent.supersonic.common.pojo.ChatApp;
+import com.tencent.supersonic.common.service.ChatModelService;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
+
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.Collections;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+public class AgentServiceImplTest {
+
+    @Test
+    public void convertUsesEmbeddedConfigWhenNoActiveVersionExists() throws Exception {
+        ChatAppConfigMapper configMapper = Mockito.mock(ChatAppConfigMapper.class);
+        when(configMapper.selectList(any())).thenReturn(Collections.emptyList());
+        AgentServiceImpl service = newService(configMapper);
+
+        Agent agent = convert(service, "embedded");
+
+        ChatApp config = agent.getChatAppConfig().get("S2SQL_PARSER");
+        assertEquals("embedded", config.getPrompt());
+        assertEquals(Integer.valueOf(1), config.getChatModelId());
+    }
+
+    @Test
+    public void convertOverlaysActiveChatAppVersion() throws Exception {
+        ChatAppConfigDO active = new ChatAppConfigDO();
+        active.setAppKey("S2SQL_PARSER");
+        active.setStatus("active");
+        active.setVersion(2);
+        active.setPrompt("published");
+        active.setChatModelId(22L);
+        active.setEnable(false);
+        ChatAppConfigMapper configMapper = Mockito.mock(ChatAppConfigMapper.class);
+        when(configMapper.selectList(any())).thenReturn(List.of(active));
+        AgentServiceImpl service = newService(configMapper);
+
+        Agent agent = convert(service, "embedded");
+
+        ChatApp config = agent.getChatAppConfig().get("S2SQL_PARSER");
+        assertEquals("published", config.getPrompt());
+        assertEquals(Integer.valueOf(22), config.getChatModelId());
+        assertEquals(Integer.valueOf(2), config.getVersion());
+        assertEquals("active", config.getStatus());
+        assertFalse(config.isEnable());
+        ArgumentCaptor<Wrapper<ChatAppConfigDO>> query =
+                ArgumentCaptor.forClass(Wrapper.class);
+        verify(configMapper).selectList(query.capture());
+        assertTrue(query.getValue().getSqlSegment().contains("status"));
+    }
+
+    private AgentServiceImpl newService(ChatAppConfigMapper configMapper) throws Exception {
+        TableInfoHelper.initTableInfo(
+                new MapperBuilderAssistant(new MybatisConfiguration(), ""), ChatAppConfigDO.class);
+        AgentServiceImpl service = new AgentServiceImpl();
+        setField(service, "chatAppConfigMapper", configMapper);
+        setField(service, "chatModelService", Mockito.mock(ChatModelService.class));
+        return service;
+    }
+
+    private Agent convert(AgentServiceImpl service, String prompt) throws Exception {
+        AgentDO agentDO = new AgentDO();
+        agentDO.setId(7);
+        agentDO.setChatModelConfig("{\"S2SQL_PARSER\":{\"name\":\"Parser\","
+                + "\"description\":\"description\",\"prompt\":\"" + prompt
+                + "\",\"enable\":true,\"chatModelId\":1}}");
+        Method convert = AgentServiceImpl.class.getDeclaredMethod("convert", AgentDO.class);
+        convert.setAccessible(true);
+        return (Agent) convert.invoke(service, agentDO);
+    }
+
+    private void setField(Object target, String name, Object value) throws Exception {
+        Field field = AgentServiceImpl.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
+    }
+}

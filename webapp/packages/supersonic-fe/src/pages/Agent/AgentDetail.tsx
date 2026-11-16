@@ -7,6 +7,7 @@ import AgentForm from './AgentForm';
 type Props = {
   currentAgent?: AgentType;
   onSaveAgent: (agent: AgentType, noTip?: boolean) => Promise<void>;
+  onRefreshAgent: (agentId: number) => Promise<void>;
   onCreateToolBtnClick?: () => void;
   goBack: () => void;
 };
@@ -14,6 +15,7 @@ type Props = {
 const ToolsSection: React.FC<Props> = ({
   currentAgent,
   onSaveAgent,
+  onRefreshAgent,
   onCreateToolBtnClick,
   goBack,
 }) => {
@@ -33,7 +35,9 @@ const ToolsSection: React.FC<Props> = ({
               size="small"
               defaultChecked={currentAgent?.status === 1}
               onChange={(value) => {
-                onSaveAgent({ ...currentAgent, status: value ? 1 : 0 }, true);
+                if (currentAgent) {
+                  onSaveAgent({ ...currentAgent, status: value ? 1 : 0 }, true);
+                }
               }}
             />
           </span>
@@ -42,6 +46,7 @@ const ToolsSection: React.FC<Props> = ({
       <div className={styles.basicInfo}>
         <AgentForm
           onSaveAgent={onSaveAgent}
+          onRefreshAgent={onRefreshAgent}
           editAgent={currentAgent}
           onCreateToolBtnClick={onCreateToolBtnClick}
         />

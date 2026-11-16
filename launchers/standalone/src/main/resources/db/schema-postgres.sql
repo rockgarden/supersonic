@@ -502,3 +502,31 @@ CREATE TABLE IF NOT EXISTS s2_user (
     last_login timestamp NULL,
     UNIQUE(name)
 );
+
+CREATE TABLE IF NOT EXISTS s2_agent_version (
+    id BIGSERIAL PRIMARY KEY,
+    agent_id BIGINT NOT NULL,
+    version integer NOT NULL,
+    status varchar(16) NOT NULL,
+    snapshot text NOT NULL,
+    created_by varchar(64),
+    created_at timestamp DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_agent_version UNIQUE (agent_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS s2_chat_app_config (
+    id BIGSERIAL PRIMARY KEY,
+    agent_id BIGINT NOT NULL,
+    app_key varchar(64) NOT NULL,
+    version integer NOT NULL,
+    status varchar(16) NOT NULL,
+    prompt text,
+    chat_model_id bigint,
+    enable boolean,
+    created_by varchar(64),
+    created_at timestamp DEFAULT CURRENT_TIMESTAMP,
+    updated_at timestamp DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_chat_app_version UNIQUE (agent_id, app_key, version)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_chat_app_active
+    ON s2_chat_app_config (agent_id, app_key) WHERE status = 'active';

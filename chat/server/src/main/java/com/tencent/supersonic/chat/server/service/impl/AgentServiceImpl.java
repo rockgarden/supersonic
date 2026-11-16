@@ -1,5 +1,7 @@
 package com.tencent.supersonic.chat.server.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.tencent.supersonic.auth.api.authentication.service.UserService;
 import com.tencent.supersonic.chat.api.pojo.request.ChatMemoryFilter;
@@ -7,7 +9,11 @@ import com.tencent.supersonic.chat.api.pojo.request.ChatParseReq;
 import com.tencent.supersonic.chat.server.agent.Agent;
 import com.tencent.supersonic.chat.server.agent.VisualConfig;
 import com.tencent.supersonic.chat.server.persistence.dataobject.AgentDO;
+import com.tencent.supersonic.chat.server.persistence.dataobject.AgentVersionDO;
+import com.tencent.supersonic.chat.server.persistence.dataobject.ChatAppConfigDO;
 import com.tencent.supersonic.chat.server.persistence.mapper.AgentDOMapper;
+import com.tencent.supersonic.chat.server.persistence.mapper.AgentVersionMapper;
+import com.tencent.supersonic.chat.server.persistence.mapper.ChatAppConfigMapper;
 import com.tencent.supersonic.chat.server.pojo.ChatMemory;
 import com.tencent.supersonic.chat.server.service.AgentService;
 import com.tencent.supersonic.chat.server.service.ChatQueryService;
@@ -17,6 +23,7 @@ import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.User;
 import com.tencent.supersonic.common.pojo.enums.AuthType;
 import com.tencent.supersonic.common.service.ChatModelService;
+import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.common.util.JsonUtil;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
@@ -24,9 +31,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
 
+import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -45,6 +56,12 @@ public class AgentServiceImpl extends ServiceImpl<AgentDOMapper, AgentDO> implem
 
     @Autowired
     private ChatModelService chatModelService;
+
+    @Autowired
+    private ChatAppConfigMapper chatAppConfigMapper;
+
+    @Autowired
+    private AgentVersionMapper agentVersionMapper;
 
     @Autowired
     private UserService userService;
@@ -100,6 +117,33 @@ public class AgentServiceImpl extends ServiceImpl<AgentDOMapper, AgentDO> implem
     }
 
     @Override
+    public void updateNonVersionedFields(Agent agent, User user) {
+        UpdateWrapper<AgentDO> update = new UpdateWrapper<>();
+        update.eq("id", agent.getId());
+        if (agent.getExamples() != null) {
+            update.set("examples", JsonUtil.toString(agent.getExamples()));
+        }
+        if (agent.getAdmins() != null) {
+            update.set("admin", JsonUtil.toString(agent.getAdmins()));
+        }
+        if (agent.getViewers() != null) {
+            update.set("viewer", JsonUtil.toString(agent.getViewers()));
+        }
+        if (agent.getAdminOrgs() != null) {
+            update.set("admin_org", JsonUtil.toString(agent.getAdminOrgs()));
+        }
+        if (agent.getViewOrgs() != null) {
+            update.set("view_org", JsonUtil.toString(agent.getViewOrgs()));
+        }
+        if (agent.getIsOpen() != null) {
+            update.set("is_open", agent.getIsOpen());
+        }
+        update.set("updated_by", user.getName()).set("updated_at", new Date());
+        update(update);
+        refreshAgentExamples(agent.getId());
+    }
+
+    @Override
     public Agent getAgent(Integer id) {
         if (id == null) {
             return null;
@@ -108,7 +152,21 @@ public class AgentServiceImpl extends ServiceImpl<AgentDOMapper, AgentDO> implem
     }
 
     @Override
+    public void refreshAgentExamples(Integer id) {
+        Agent agent = getAgent(id);
+        if (agent != null) {
+            executeAgentExamplesAsync(agent);
+        }
+    }
+
+    @Override
+    @Transactional
     public void deleteAgent(Integer id) {
+        agentVersionMapper.delete(
+                new LambdaQueryWrapper<AgentVersionDO>().eq(AgentVersionDO::getAgentId, id));
+        chatAppConfigMapper.delete(
+                new LambdaQueryWrapper<ChatAppConfigDO>()
+                        .eq(ChatAppConfigDO::getAgentId, id));
         removeById(id);
     }
 
@@ -159,8 +217,33 @@ public class AgentServiceImpl extends ServiceImpl<AgentDOMapper, AgentDO> implem
         BeanUtils.copyProperties(agentDO, agent);
         agent.setToolConfig(agentDO.getToolConfig());
         agent.setExamples(JsonUtil.toList(agentDO.getExamples(), String.class));
-        agent.setChatAppConfig(
-                JsonUtil.toMap(agentDO.getChatModelConfig(), String.class, ChatApp.class));
+        Map<String, ChatApp> chatAppConfig =
+                JsonUtil.toMap(agentDO.getChatModelConfig(), String.class, ChatApp.class);
+        if (chatAppConfig == null) {
+            chatAppConfig = new LinkedHashMap<>();
+        } else {
+            chatAppConfig = new LinkedHashMap<>(chatAppConfig);
+        }
+        List<ChatAppConfigDO> activeApps = chatAppConfigMapper.selectList(
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<ChatAppConfigDO>()
+                        .eq(ChatAppConfigDO::getAgentId, agentDO.getId())
+                        .eq(ChatAppConfigDO::getStatus, "active"));
+        for (ChatAppConfigDO activeApp : activeApps) {
+            ChatApp app = chatAppConfig.get(activeApp.getAppKey());
+            if (app == null) {
+                app = ChatAppManager.getApp(activeApp.getAppKey()).map(template -> ChatApp.builder()
+                        .name(template.getName()).description(template.getDescription())
+                        .appModule(template.getAppModule()).build()).orElseGet(ChatApp::new);
+            }
+            app.setPrompt(activeApp.getPrompt());
+            app.setChatModelId(activeApp.getChatModelId() == null ? null
+                    : activeApp.getChatModelId().intValue());
+            app.setEnable(Boolean.TRUE.equals(activeApp.getEnable()));
+            app.setVersion(activeApp.getVersion());
+            app.setStatus(activeApp.getStatus());
+            chatAppConfig.put(activeApp.getAppKey(), app);
+        }
+        agent.setChatAppConfig(chatAppConfig);
         agent.setVisualConfig(JsonUtil.toObject(agentDO.getVisualConfig(), VisualConfig.class));
         agent.getChatAppConfig().values().forEach(c -> {
             if (c.isEnable()) {// 优化，减少访问数据库的次数

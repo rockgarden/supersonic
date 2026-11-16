@@ -74,3 +74,30 @@ CREATE TABLE IF NOT EXISTS `brand_revenue` (
     `profit_growth_year_on_year` double NOT NULL
     );
 
+CREATE TABLE IF NOT EXISTS s2_agent_version (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    agent_id BIGINT NOT NULL,
+    version INT NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    snapshot CLOB NOT NULL,
+    created_by VARCHAR(64),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uk_agent_version UNIQUE (agent_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS s2_chat_app_config (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    agent_id BIGINT NOT NULL,
+    app_key VARCHAR(64) NOT NULL,
+    version INT NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    prompt CLOB,
+    chat_model_id BIGINT,
+    enable BOOLEAN,
+    created_by VARCHAR(64),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    active_flag INT GENERATED ALWAYS AS (CASE WHEN status = 'active' THEN 1 ELSE NULL END),
+    CONSTRAINT uk_chat_app_version UNIQUE (agent_id, app_key, version),
+    CONSTRAINT uk_chat_app_active UNIQUE (agent_id, app_key, active_flag)
+);
