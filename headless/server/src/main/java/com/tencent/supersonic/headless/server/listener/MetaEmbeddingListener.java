@@ -6,7 +6,7 @@ import com.tencent.supersonic.common.pojo.DataItem;
 import com.tencent.supersonic.common.pojo.enums.EventType;
 import com.tencent.supersonic.common.service.EmbeddingService;
 import dev.langchain4j.data.segment.TextSegment;
-import dev.langchain4j.store.embedding.TextSegmentConvert;
+import com.tencent.supersonic.common.langchain4j.store.embedding.TextSegmentConvert;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;

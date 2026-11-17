@@ -1,4 +1,4 @@
-package dev.langchain4j.store.embedding;
+package com.tencent.supersonic.common.langchain4j.store.embedding;
 
 import com.alibaba.fastjson.JSONObject;
 import com.tencent.supersonic.common.pojo.Constants;

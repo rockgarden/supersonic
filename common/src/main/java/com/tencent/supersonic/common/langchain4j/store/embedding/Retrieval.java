@@ -1,4 +1,4 @@
-package dev.langchain4j.store.embedding;
+package com.tencent.supersonic.common.langchain4j.store.embedding;
 
 import com.google.common.base.Objects;
 import com.tencent.supersonic.common.pojo.Constants;

@@ -12,7 +12,7 @@ import com.tencent.supersonic.headless.chat.ChatQueryContext;
 import com.tencent.supersonic.headless.chat.knowledge.EmbeddingResult;
 import com.tencent.supersonic.headless.chat.knowledge.builder.BaseWordBuilder;
 import com.tencent.supersonic.headless.chat.knowledge.helper.HanlpHelper;
-import dev.langchain4j.store.embedding.Retrieval;
+import com.tencent.supersonic.common.langchain4j.store.embedding.Retrieval;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.util.CollectionUtils;
 

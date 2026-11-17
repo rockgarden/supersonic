@@ -1,4 +1,4 @@
-package dev.langchain4j.provider;
+package com.tencent.supersonic.common.langchain4j.provider;
 
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.common.pojo.EmbeddingModelConfig;

@@ -1,4 +1,4 @@
-package dev.langchain4j.provider;
+package com.tencent.supersonic.common.langchain4j.provider;
 
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.embedding.onnx.allminilml6v2q.AllMiniLmL6V2QuantizedEmbeddingModel;

@@ -10,9 +10,9 @@ import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementType;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
 import com.tencent.supersonic.headless.chat.knowledge.MetaEmbeddingService;
-import dev.langchain4j.store.embedding.Retrieval;
-import dev.langchain4j.store.embedding.RetrieveQuery;
-import dev.langchain4j.store.embedding.RetrieveQueryResult;
+import com.tencent.supersonic.common.langchain4j.store.embedding.Retrieval;
+import com.tencent.supersonic.common.langchain4j.store.embedding.RetrieveQuery;
+import com.tencent.supersonic.common.langchain4j.store.embedding.RetrieveQueryResult;
 import org.springframework.util.CollectionUtils;
 
 import java.util.*;

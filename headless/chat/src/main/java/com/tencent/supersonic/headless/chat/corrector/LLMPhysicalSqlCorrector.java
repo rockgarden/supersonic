@@ -9,7 +9,7 @@ import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.model.input.Prompt;
 import dev.langchain4j.model.input.PromptTemplate;
 import dev.langchain4j.model.output.structured.Description;
-import dev.langchain4j.provider.ModelProvider;
+import com.tencent.supersonic.common.langchain4j.provider.ModelProvider;
 import dev.langchain4j.service.AiServices;
 import lombok.Data;
 import lombok.ToString;

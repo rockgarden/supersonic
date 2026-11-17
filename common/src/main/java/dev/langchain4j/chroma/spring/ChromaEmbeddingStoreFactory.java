@@ -1,7 +1,7 @@
 package dev.langchain4j.chroma.spring;
 
 import com.tencent.supersonic.common.pojo.EmbeddingStoreConfig;
-import dev.langchain4j.store.embedding.BaseEmbeddingStoreFactory;
+import com.tencent.supersonic.common.langchain4j.store.embedding.BaseEmbeddingStoreFactory;
 import dev.langchain4j.store.embedding.EmbeddingStore;
 import dev.langchain4j.store.embedding.chroma.ChromaEmbeddingStore;
 import lombok.extern.slf4j.Slf4j;

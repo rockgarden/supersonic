@@ -1,8 +1,8 @@
 package com.tencent.supersonic.common.service;
 
 import dev.langchain4j.data.segment.TextSegment;
-import dev.langchain4j.store.embedding.RetrieveQuery;
-import dev.langchain4j.store.embedding.RetrieveQueryResult;
+import com.tencent.supersonic.common.langchain4j.store.embedding.RetrieveQuery;
+import com.tencent.supersonic.common.langchain4j.store.embedding.RetrieveQueryResult;
 
 import java.util.List;
 

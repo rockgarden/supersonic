@@ -2,7 +2,7 @@ package dev.langchain4j.opensearch.spring;
 
 import com.tencent.supersonic.common.pojo.EmbeddingStoreConfig;
 import dev.langchain4j.data.segment.TextSegment;
-import dev.langchain4j.store.embedding.BaseEmbeddingStoreFactory;
+import com.tencent.supersonic.common.langchain4j.store.embedding.BaseEmbeddingStoreFactory;
 import dev.langchain4j.store.embedding.EmbeddingStore;
 import dev.langchain4j.store.embedding.opensearch.OpenSearchEmbeddingStore;
 import org.apache.hc.client5.http.auth.AuthScope;

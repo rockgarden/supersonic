@@ -1,6 +1,6 @@
 package dev.langchain4j.opensearch.spring;
 
-import dev.langchain4j.store.embedding.EmbeddingStoreFactory;
+import com.tencent.supersonic.common.langchain4j.store.embedding.EmbeddingStoreFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;

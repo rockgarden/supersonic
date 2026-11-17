@@ -2,7 +2,7 @@ package com.tencent.supersonic.common.pojo;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
-import dev.langchain4j.provider.*;
+import com.tencent.supersonic.common.langchain4j.provider.*;
 
 import java.util.ArrayList;
 import java.util.List;

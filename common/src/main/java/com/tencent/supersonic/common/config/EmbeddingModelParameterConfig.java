@@ -4,10 +4,10 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
 import com.tencent.supersonic.common.pojo.EmbeddingModelConfig;
 import com.tencent.supersonic.common.pojo.Parameter;
-import dev.langchain4j.provider.EmbeddingModelConstant;
-import dev.langchain4j.provider.InMemoryModelFactory;
-import dev.langchain4j.provider.OllamaModelFactory;
-import dev.langchain4j.provider.OpenAiModelFactory;
+import com.tencent.supersonic.common.langchain4j.provider.EmbeddingModelConstant;
+import com.tencent.supersonic.common.langchain4j.provider.InMemoryModelFactory;
+import com.tencent.supersonic.common.langchain4j.provider.OllamaModelFactory;
+import com.tencent.supersonic.common.langchain4j.provider.OpenAiModelFactory;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
