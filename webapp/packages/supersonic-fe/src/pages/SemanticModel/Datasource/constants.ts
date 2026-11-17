@@ -32,15 +32,9 @@ export const modelDataClass = {
   [EnumModelDataType.MEASURES]: [EnumDataSourceType.MEASURES],
 };
 
+// 维度类型(DimensionType)与模型字段的语义类型是两套枚举：
+// 主键/外键属于语义类型，由模型字段的“语义类型”维护，不在维度类型下拉中展示。
 export const DIM_OPTIONS = [
-  // {
-  //   label: '主键',
-  //   value: EnumDataSourceType.PRIMARY_KEY,
-  // },
-  // {
-  //   label: '外键',
-  //   value: EnumDataSourceType.FOREIGN_KEY,
-  // },
   {
     label: '枚举',
     value: EnumDataSourceType.CATEGORICAL,
@@ -54,6 +48,18 @@ export const DIM_OPTIONS = [
     value: EnumDataSourceType.PARTITION_TIME,
   },
 ];
+
+const DIM_TYPE_VALUES = DIM_OPTIONS.map((item) => item.value);
+
+/**
+ * 将任意来源的维度类型收敛为合法的维度类型。
+ * 历史数据/旧接口可能返回primary_key、foreign_key等语义类型，统一回退为“枚举”，
+ * 避免Select因找不到匹配选项而直接展示原始值。
+ */
+export const normalizeDimensionType = (type?: string): EnumDataSourceType =>
+  DIM_TYPE_VALUES.includes(type as EnumDataSourceType)
+    ? (type as EnumDataSourceType)
+    : EnumDataSourceType.CATEGORICAL;
 
 export const TYPE_OPTIONS_LABEL: Record<string, string> = {
   [EnumModelDataType.DIMENSION]: '枚举',

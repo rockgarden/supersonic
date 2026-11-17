@@ -52,6 +52,7 @@ public class DimensionConverter {
         if (Objects.nonNull(dimensionReq.getTypeParams())) {
             dimensionDO.setTypeParams(JSONObject.toJSONString(dimensionReq.getTypeParams()));
         }
+        normalizeType(dimensionDO, dimensionReq);
         return dimensionDO;
     }
 
@@ -73,6 +74,7 @@ public class DimensionConverter {
         if (dimensionReq.getTypeParams() != null) {
             dimensionDO.setTypeParams(JSONObject.toJSONString(dimensionReq.getTypeParams()));
         }
+        normalizeType(dimensionDO, dimensionReq);
         dimensionDO.setStatus(StatusEnum.ONLINE.getCode());
         return dimensionDO;
     }
@@ -118,12 +120,32 @@ public class DimensionConverter {
     }
 
     private static DimensionType getType(String type) {
+        if (StringUtils.isBlank(type)) {
+            return DimensionType.categorical;
+        }
+        // 主键/外键是模型字段的语义类型(IdentifyType)，不属于维度类型；
+        // 历史数据中可能存在primary/foreign/primary_key/foreign_key等值，
+        // 统一回退为枚举，避免维度管理界面展示未匹配的原始值。
+        if (isIdentifyType(type)) {
+            return DimensionType.categorical;
+        }
         try {
-            // Support compatibility with legacy data.
-            IdentifyType.valueOf(type.toLowerCase());
-            return DimensionType.primary_key;
+            return DimensionType.valueOf(type.trim().toLowerCase());
         } catch (IllegalArgumentException e) {
-            return DimensionType.valueOf(type);
+            return DimensionType.categorical;
+        }
+    }
+
+    private static boolean isIdentifyType(String type) {
+        return IdentifyType.primary.name().equalsIgnoreCase(type)
+                || IdentifyType.foreign.name().equalsIgnoreCase(type)
+                || DimensionType.primary_key.name().equalsIgnoreCase(type)
+                || DimensionType.foreign_key.name().equalsIgnoreCase(type);
+    }
+
+    private static void normalizeType(DimensionDO dimensionDO, DimensionReq dimensionReq) {
+        if (StringUtils.isNotBlank(dimensionReq.getType())) {
+            dimensionDO.setType(getType(dimensionReq.getType()).name());
         }
     }
 

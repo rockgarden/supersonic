@@ -1,16 +1,15 @@
 package com.tencent.supersonic.headless.api.pojo.enums;
 
+/**
+ * Dimension type of a dimension.
+ *
+ * <p>
+ * Notice that it is different from {@link IdentifyType}, which describes the semantic type of a
+ * model field (primary/foreign key). {@code primary_key} and {@code foreign_key} are only kept for
+ * compatibility with legacy data and the dataset schema; they are not selectable dimension types.
+ */
 public enum DimensionType {
     categorical, time, partition_time, primary_key, foreign_key;
-
-    public static DimensionType fromIdentify(String identify) {
-        if (IdentifyType.foreign.name().equalsIgnoreCase(identify)) {
-            return DimensionType.foreign_key;
-        } else if (IdentifyType.primary.name().equalsIgnoreCase(identify)) {
-            return DimensionType.primary_key;
-        }
-        return DimensionType.categorical;
-    }
 
     public static boolean isTimeDimension(String type) {
         try {

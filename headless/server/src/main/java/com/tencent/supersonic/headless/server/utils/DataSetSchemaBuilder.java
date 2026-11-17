@@ -4,6 +4,8 @@ import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.tencent.supersonic.common.pojo.DimensionConstants;
 import com.tencent.supersonic.headless.api.pojo.*;
+import com.tencent.supersonic.headless.api.pojo.enums.DimensionType;
+import com.tencent.supersonic.headless.api.pojo.enums.IdentifyType;
 import com.tencent.supersonic.headless.api.pojo.response.DataSetSchemaResp;
 import com.tencent.supersonic.headless.api.pojo.response.DimSchemaResp;
 import com.tencent.supersonic.headless.api.pojo.response.MetricSchemaResp;
@@ -100,6 +102,7 @@ public class DataSetSchemaBuilder {
                     modelResp.getModelDetail().getFields().stream().collect(Collectors
                             .toMap(Field::getFieldName, Field::getDataType, (k1, k2) -> k2)));
         }
+        Map<Long, Map<String, IdentifyType>> identifyTypeMap = getIdentifyTypeMap(resp);
 
         for (DimSchemaResp dim : resp.getDimensions()) {
             List<String> alias = SchemaItem.getAliasList(dim.getAlias());
@@ -117,7 +120,8 @@ public class DataSetSchemaBuilder {
                     .name(dim.getName()).bizName(dim.getBizName()).useCnt(dim.getUseCnt())
                     .alias(alias).schemaValueMaps(schemaValueMaps).isTag(dim.getIsTag())
                     .description(dim.getDescription()).type(SchemaElementType.DIMENSION).build();
-            dimToAdd.getExtInfo().put(DimensionConstants.DIMENSION_TYPE, dim.getType());
+            dimToAdd.getExtInfo().put(DimensionConstants.DIMENSION_TYPE,
+                    resolveDimensionType(dim, identifyTypeMap));
             // data type
             if (dim.getDataType() != null) {
                 dimToAdd.getExtInfo().put(DimensionConstants.DIMENSION_DATA_TYPE,
@@ -136,6 +140,53 @@ public class DataSetSchemaBuilder {
             dimensions.add(dimToAdd);
         }
         return dimensions;
+    }
+
+    /**
+     * 主键/外键属于模型字段的语义类型(IdentifyType)，维度表中只保存维度自身的类型。 这里根据modelDetail.identifiers还原主键/外键标识，供数据集schema使用。
+     */
+    private static Map<Long, Map<String, IdentifyType>> getIdentifyTypeMap(
+            DataSetSchemaResp resp) {
+        Map<Long, Map<String, IdentifyType>> identifyTypeMap = Maps.newHashMap();
+        for (ModelResp modelResp : resp.getModelResps()) {
+            ModelDetail modelDetail = modelResp.getModelDetail();
+            if (modelDetail == null || CollectionUtils.isEmpty(modelDetail.getIdentifiers())) {
+                continue;
+            }
+            Map<String, IdentifyType> modelIdentifyTypes = Maps.newHashMap();
+            for (Identify identify : modelDetail.getIdentifiers()) {
+                IdentifyType identifyType = parseIdentifyType(identify.getType());
+                if (identifyType != null && StringUtils.isNotBlank(identify.getBizName())) {
+                    modelIdentifyTypes.put(identify.getBizName(), identifyType);
+                }
+            }
+            identifyTypeMap.put(modelResp.getId(), modelIdentifyTypes);
+        }
+        return identifyTypeMap;
+    }
+
+    private static DimensionType resolveDimensionType(DimSchemaResp dim,
+            Map<Long, Map<String, IdentifyType>> identifyTypeMap) {
+        IdentifyType identifyType = identifyTypeMap
+                .getOrDefault(dim.getModelId(), new HashMap<>()).get(dim.getBizName());
+        if (IdentifyType.primary == identifyType) {
+            return DimensionType.primary_key;
+        }
+        if (IdentifyType.foreign == identifyType) {
+            return DimensionType.foreign_key;
+        }
+        return Objects.isNull(dim.getType()) ? DimensionType.categorical : dim.getType();
+    }
+
+    private static IdentifyType parseIdentifyType(String type) {
+        if (StringUtils.isBlank(type)) {
+            return null;
+        }
+        try {
+            return IdentifyType.valueOf(type.trim().toLowerCase());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private static Set<SchemaElement> getDimensionValues(DataSetSchemaResp resp) {

@@ -142,7 +142,9 @@ public class ModelConverter {
         dimensionReq.setSemanticType(SemanticType.CATEGORY.name());
         dimensionReq.setModelId(modelDO.getId());
         dimensionReq.setExpr(identify.getBizName());
-        dimensionReq.setType(DimensionType.fromIdentify(identify.getType()).name());
+        // 主键/外键是模型字段的语义类型(IdentifyType)，由modelDetail.identifiers维护，
+        // 不应转换成维度类型，否则两套枚举会混用并在维度管理中出现primary_key等原始值。
+        dimensionReq.setType(DimensionType.categorical.name());
         return dimensionReq;
     }
 

@@ -10,6 +10,7 @@ import {
   EnumDataSourceType,
   PARTITION_TIME_FORMATTER,
   DATE_FORMATTER,
+  normalizeDimensionType,
 } from '@/pages/SemanticModel/Datasource/constants';
 import { InfoCircleOutlined } from '@ant-design/icons';
 import {
@@ -75,8 +76,9 @@ const DimensionInfoForm: React.FC<CreateFormProps> = forwardRef(
     const saveDimension = async (fieldsValue: any) => {
       const queryParams = {
         modelId: isEdit ? dimensionItem.modelId : modelId,
-        type: 'categorical',
         ...fieldsValue,
+        // 维度类型只允许维度自身的枚举/时间类型，历史数据中的primary_key等语义类型统一收敛
+        type: normalizeDimensionType(fieldsValue.type),
       };
       let saveDimensionQuery = createDimension;
       if (queryParams.id) {
@@ -129,10 +131,11 @@ const DimensionInfoForm: React.FC<CreateFormProps> = forwardRef(
         const { alias } = dimensionItem;
         const dimensionData = {
           ...dimensionItem,
+          type: normalizeDimensionType(dimensionItem.type),
           alias: alias && alias.trim() ? alias.split(',') : [],
         };
         setFieldsValue(dimensionData);
-        setFormData(dimensionData);
+        setFormData({ ...dimensionData, alias });
       }
     };
 
@@ -253,6 +256,7 @@ const DimensionInfoForm: React.FC<CreateFormProps> = forwardRef(
           <FormItem
             name="type"
             label="类型"
+            tooltip="维度类型，与模型字段的语义类型（主键/外键）无关"
             rules={[{ required: true, message: '请选择维度类型' }]}
           >
             <Select placeholder="请选择维度类型">
