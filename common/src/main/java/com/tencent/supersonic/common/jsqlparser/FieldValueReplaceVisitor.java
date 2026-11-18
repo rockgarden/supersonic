@@ -182,7 +182,7 @@ public class FieldValueReplaceVisitor extends ExpressionVisitorAdapter {
     private String getReplaceValue(Map<String, String> valueMap, String beforeValue) {
         String afterValue = valueMap.get(String.valueOf(beforeValue));
         if (StringUtils.isEmpty(afterValue)) {
-            return SqlReplaceHelper.getReplaceValue(beforeValue, valueMap, exactReplace);
+            return SqlReplaceHelper.getFuzzyReplaceValue(beforeValue, valueMap, exactReplace);
         }
         return afterValue;
     }

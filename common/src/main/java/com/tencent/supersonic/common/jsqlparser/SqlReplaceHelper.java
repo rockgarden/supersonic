@@ -1,6 +1,8 @@
 package com.tencent.supersonic.common.jsqlparser;
 
+import com.tencent.supersonic.common.config.SqlReplaceConfig;
 import com.tencent.supersonic.common.pojo.enums.AggOperatorEnum;
+import com.tencent.supersonic.common.util.ContextUtils;
 import com.tencent.supersonic.common.util.EditDistanceUtils;
 import com.tencent.supersonic.common.util.StringUtil;
 import lombok.extern.slf4j.Slf4j;
@@ -28,7 +30,6 @@ import org.springframework.util.CollectionUtils;
 
 import java.util.*;
 import java.util.function.UnaryOperator;
-import java.util.stream.Collectors;
 
 /**
  * Sql Parser replace Helper
@@ -36,7 +37,29 @@ import java.util.stream.Collectors;
 @Slf4j
 public class SqlReplaceHelper {
 
-    private final static double replaceColumnThreshold = 0.5;
+    /** 列名/字段名严格替换阈值；无 Spring 配置时回退默认 0.8 */
+    public static double columnThreshold() {
+        return thresholdConfig(SqlReplaceConfig::getColumnThreshold,
+                SqlReplaceConfig.defaultColumnThreshold());
+    }
+
+    /** WHERE 维度取值模糊替换阈值；无 Spring 配置时回退默认 0.5 */
+    public static double fuzzyThreshold() {
+        return thresholdConfig(SqlReplaceConfig::getFuzzyThreshold,
+                SqlReplaceConfig.defaultFuzzyThreshold());
+    }
+
+    private static double thresholdConfig(
+            java.util.function.ToDoubleFunction<SqlReplaceConfig> getter,
+            double defaultThreshold) {
+        try {
+            SqlReplaceConfig config = ContextUtils.getBean(SqlReplaceConfig.class);
+            return getter.applyAsDouble(config);
+        } catch (Exception e) {
+            // Spring 上下文不可用（如纯单元测试）时使用默认值
+            return defaultThreshold;
+        }
+    }
 
     public static String escapeTableName(String table) {
         return String.format("`%s`", table);
@@ -863,27 +886,57 @@ public class SqlReplaceHelper {
             return null;
         }
 
-        // 比对输入与命中的别名(key)或技术名(value)的最大相似度进行降序排序
         Optional<Map.Entry<String, String>> first =
                 valueMap.entrySet().stream().sorted((k1, k2) -> {
-                    Double k1Similarity = Math.max(
-                            EditDistanceUtils.getSimilarity(beforeValue, k1.getKey()),
-                            EditDistanceUtils.getSimilarity(beforeValue, k1.getValue())
-                    );
-                    Double k2Similarity = Math.max(
-                            EditDistanceUtils.getSimilarity(beforeValue, k2.getKey()),
-                            EditDistanceUtils.getSimilarity(beforeValue, k2.getValue())
-                    );
+                    String k1Value = k1.getKey();
+                    String k2Value = k2.getKey();
+                    Double k1Similarity = EditDistanceUtils.getSimilarity(beforeValue, k1Value);
+                    Double k2Similarity = EditDistanceUtils.getSimilarity(beforeValue, k2Value);
                     return k2Similarity.compareTo(k1Similarity);
                 }).findFirst();
 
         if (first.isPresent()) {
             replaceValue = first.get().getValue();
-            // 同时比对与别名(key)和标准名(value)的相似度，取最大值
+            double similarity = EditDistanceUtils.getSimilarity(beforeValue, replaceValue);
+            if (similarity > columnThreshold()) {
+                return replaceValue;
+            }
+        }
+        return beforeValue;
+
+    }
+
+    /**
+     * WHERE 值替换：先精确匹配，未命中时按「入参与 key/value 的最大相似度」进行模糊匹配。
+     * 该路径用于维度取值到技术名的映射（如「深圳 市」→「sz」），与替换列名的严格路径解耦。
+     */
+    public static String getFuzzyReplaceValue(String beforeValue, Map<String, String> valueMap,
+            boolean exactReplace) {
+        String replaceValue = valueMap.get(beforeValue);
+        if (StringUtils.isNotBlank(replaceValue)) {
+            return replaceValue;
+        }
+        if (exactReplace) {
+            return null;
+        }
+
+        Optional<Map.Entry<String, String>> first = valueMap.entrySet().stream()
+                .sorted((k1, k2) -> {
+                    Double k1Similarity = Math.max(
+                            EditDistanceUtils.getSimilarity(beforeValue, k1.getKey()),
+                            EditDistanceUtils.getSimilarity(beforeValue, k1.getValue()));
+                    Double k2Similarity = Math.max(
+                            EditDistanceUtils.getSimilarity(beforeValue, k2.getKey()),
+                            EditDistanceUtils.getSimilarity(beforeValue, k2.getValue()));
+                    return k2Similarity.compareTo(k1Similarity);
+                }).findFirst();
+
+        if (first.isPresent()) {
+            replaceValue = first.get().getValue();
             double keySimilarity = EditDistanceUtils.getSimilarity(beforeValue, first.get().getKey());
             double valSimilarity = EditDistanceUtils.getSimilarity(beforeValue, replaceValue);
             double similarity = Math.max(keySimilarity, valSimilarity);
-            if (similarity > replaceColumnThreshold) {
+            if (similarity > fuzzyThreshold()) {
                 return replaceValue;
             }
         }

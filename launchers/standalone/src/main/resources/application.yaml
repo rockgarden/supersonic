@@ -19,8 +19,15 @@ spring:
     pathmatch:
       matching-strategy: ANT_PATH_MATCHER
 
+supersonic:
+  replace:
+    # 列名/字段名替换相似度阈值（严格路径，建议较高）
+    column-threshold: 0.8
+    # WHERE 维度取值替换相似度阈值（模糊路径，建议较低）
+    fuzzy-threshold: 0.5
+
 mybatis:
-  mapper-locations=classpath:mappers/custom/*.xml,classpath*:/mappers/*.xml
+  mapper-locations: classpath:mappers/custom/*.xml,classpath*:/mappers/*.xml
 
 logging:
   level:
