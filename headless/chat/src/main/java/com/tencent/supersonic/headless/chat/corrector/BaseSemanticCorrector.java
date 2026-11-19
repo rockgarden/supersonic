@@ -100,7 +100,7 @@ public abstract class BaseSemanticCorrector implements SemanticCorrector {
 
     private static void addVariants(String text, String standardName,
             Map<String, Set<String>> variantToStandardMap) {
-        Set<String> variants = SchemaItem.generateVariants(text);
+        Set<String> variants = SchemaItem.generateAbbreviationVariants(text);
         for (String v : variants) {
             if (StringUtils.isNotBlank(v)) {
                 variantToStandardMap.computeIfAbsent(v, k -> new HashSet<>()).add(standardName);

@@ -59,7 +59,30 @@ public class SchemaItem extends RecordInfo {
         return Arrays.asList(alias.split("[,;，；]"));
     }
 
+    /**
+     * 列名的表层变体集合（精确叫法 + 确定的派生形态），所有规则集中在 {@link #buildVariants}。
+     * 该集合严格、无歧义，可安全地被任何消费方直接使用（如关键词匹配 SqlQueryParser）。
+     */
     public static Set<String> generateVariants(String text) {
+        return buildVariants(text, false);
+    }
+
+    /**
+     * 在 {@link #generateVariants} 基础上追加"中文列名前缀缩写"候选（如 用户 -> 用户名、播放 -> 播放量）。
+     * 此类别仅适合在带歧义守卫的消费方使用（如 SchemaCorrector），避免同前缀多字段时被误当作简称命中。
+     */
+    public static Set<String> generateAbbreviationVariants(String text) {
+        return buildVariants(text, true);
+    }
+
+    /**
+     * 列名候选构造器（唯一规则来源）。派生规则：
+     * 1. 尾部标点裁剪；
+     * 2. 交通/路线前缀剥离：公路、道路、航道、水路；
+     * 3. 含"总"字去总；4. 以"名称"结尾则去"名称"；
+     * 5. （可选）中文名的最小前缀缩写：去掉末位汉字且保持长度 >= 2、整体为纯汉字。
+     */
+    private static Set<String> buildVariants(String text, boolean withAbbreviation) {
         if (StringUtils.isBlank(text)) {
             return Collections.emptySet();
         }
@@ -106,6 +129,25 @@ public class SchemaItem extends RecordInfo {
                 }
             }
         }
+
+        if (withAbbreviation) {
+            String abbreviation = cjkPrefixAbbreviation(trimmed);
+            if (StringUtils.isNotBlank(abbreviation)) {
+                variants.add(abbreviation);
+            }
+        }
         return variants;
+    }
+
+    /**
+     * 中文列名的最小前缀缩写：去掉末位汉字（用户 -> 用户名、播放 -> 播放量）。
+     * 要求整体为纯汉字且去掉后长度仍 >= 2，避免产出残缺候选。
+     */
+    private static String cjkPrefixAbbreviation(String text) {
+        if (text.length() < 3 || text.codePoints()
+                .anyMatch(cp -> Character.UnicodeScript.of(cp) != Character.UnicodeScript.HAN)) {
+            return null;
+        }
+        return text.substring(0, text.length() - 1);
     }
 }
