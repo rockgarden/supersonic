@@ -87,7 +87,11 @@ public class SemanticParseInfo implements Serializable {
                     difference = mr1.getMaxMetricUseCnt() - mr2.getMaxMetricUseCnt();
                 }
             }
-            return difference >= 0 ? -1 : 1;
+            if (Math.abs(difference) < 0.0005) {
+                // 匹配程度相同的 schema：优先选择查询得分更高的解析结果。
+                difference = o1.getScore() - o2.getScore();
+            }
+            return difference > 0 ? -1 : (difference < 0 ? 1 : 0);
         }
 
         private DataSetMatchResult getDataSetMatchResult(List<SchemaElementMatch> elementMatches) {

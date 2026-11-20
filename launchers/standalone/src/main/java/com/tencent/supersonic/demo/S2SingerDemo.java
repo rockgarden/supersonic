@@ -53,6 +53,8 @@ public class S2SingerDemo extends S2BaseDemo {
             ModelResp singerModel = addModel(singerDomain, demoDatabase);
             long dataSetId = addDataSet(singerDomain, singerModel);
             addAgent(dataSetId);
+            // load dict word so that dimension values are available to the value mapper
+            loadDictWord();
         } catch (Exception e) {
             log.error("Failed to add model demo data", e);
         }
