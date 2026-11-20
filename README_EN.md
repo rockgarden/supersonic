@@ -71,6 +71,28 @@ cd supersonic-standalone-<version>
 
 启动后访问 <http://localhost:9080> 。
 
+#### 测试
+
+部分模块（如 launchers-chat 等）打包时它需要把 reactor 内的模块依赖（如 common:jar）以jar 文件形式打进 texgz。但当前这次 Maven 构建对上游模块 common 没有执行 jar 打包（源码里 mvn test / 断点续跑 -rf ：launchers-chat 这类构建只跑到 test 或未产出/注册 jar），Maven 就把该 inter-module 依赖解析到了编译输出目录 common/target/classes —— 这是一个目录，而 assembly 要求是文件，于是报 "isn't a file"。
+
+按仓库文档的完整构建命令，先走完整的 clean package(或 install)，把各依赖模块的 jar 都产出来，再单独跑测试：
+
+```powershell
+# 完整构建(生成所有模块 jar)
+mvn clean install -DskipTests "-Dspotless.skip=true"
+
+# 之后单独跑测试，不会触发 launchers-chat 的汇编打包
+mvn test "-Dspotless.skip=true"
+
+# 限定模块与单元测试，不会触发汇编打包
+mvn test -pl headless/chat -am "-Dtest=SchemaCorrectorTest" "-Dspotless.skip=true"
+
+# 限定模块测试
+mvn test -pl launchers/standalone "-Dspotless.skip=true"
+```
+
+> bash环境不用加""号。
+
 ### 前端
 
 要求：Node.js >= 16，pnpm 9.12.3+。
