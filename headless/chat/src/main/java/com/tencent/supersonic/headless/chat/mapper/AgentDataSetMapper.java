@@ -5,6 +5,7 @@ import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.tencent.supersonic.common.util.ContextUtils;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
+import com.tencent.supersonic.headless.api.pojo.DataSetCandidateInfo;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementMatch;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementType;
@@ -22,6 +23,7 @@ import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -206,13 +208,48 @@ public class AgentDataSetMapper extends BaseMapper {
             if (dataSetSchema == null) {
                 continue;
             }
-            matchMetricsAndDimensionsAll(queryText, dataSetSchema, dataSetId,
+            matchExplicitMetricsAndDimensions(queryText, dataSetSchema, dataSetId,
                     chatQueryContext.getMapInfo());
         }
 
-        // Step 4: Keep only the best dataset, remove others from mapInfo and semanticSchema
+        if (chatQueryContext.getRequest().isPreserveDataSetCandidates()) {
+            List<DataSetCandidateInfo> candidateSnapshots = candidates.stream()
+                    .filter(Objects::nonNull)
+                    .filter(candidate -> candidate.getDataSetId() != null)
+                    .map(candidate -> {
+                        DataSetSchema dataSetSchema =
+                                semanticSchema.getDataSetSchema(candidate.getDataSetId());
+                        if (dataSetSchema == null || dataSetSchema.getDataSet() == null) {
+                            return null;
+                        }
+                        DataSetCandidateInfo snapshot = new DataSetCandidateInfo();
+                        snapshot.setDataSetId(candidate.getDataSetId());
+                        snapshot.setDataSetName(candidate.getDataSetName());
+                        snapshot.setScore(candidate.getScore());
+                        snapshot.setDataSetSchema(dataSetSchema);
+                        List<SchemaElementMatch> matches = chatQueryContext.getMapInfo()
+                                .getMatchedElements(candidate.getDataSetId());
+                        snapshot.setElementMatches(matches == null
+                                ? new ArrayList<>() : new ArrayList<>(matches));
+                        return snapshot;
+                    })
+                    .filter(Objects::nonNull)
+                    .collect(Collectors.toList());
+            chatQueryContext.setDataSetCandidates(candidateSnapshots);
+        }
+
+        // Step 4: Keep only the best dataset for normal parsing.
+        // When decomposition is enabled, preserve every candidate for the decomposition parser.
         Long hitDataSetId;
-        if (candidates.size() > 1) {
+        if (chatQueryContext.getRequest().isPreserveDataSetCandidates()) {
+            hitDataSetId = candidates.get(0).getDataSetId();
+            Set<Long> candidateIds = candidates.stream()
+                    .map(DataSetCandidate::getDataSetId)
+                    .filter(Objects::nonNull)
+                    .collect(Collectors.toCollection(LinkedHashSet::new));
+            chatQueryContext.setAgentSelectedDataSetIds(candidateIds);
+            log.info("Agent preserved all {} datasets for QUERY_DECOMPOSE", candidateIds.size());
+        } else if (candidates.size() > 1) {
             Long bestDataSetId = refineBestDataset(candidates, queryText, semanticSchema);
            // log.warn("LLM semanticSchema: {}",JSONObject.toJSONString(semanticSchema));
 
@@ -633,32 +670,44 @@ public class AgentDataSetMapper extends BaseMapper {
         }
     }
 
-    private void matchMetricsAndDimensionsAll(String queryText, DataSetSchema dataSetSchema,
-                                           Long dataSetId, SchemaMapInfo mapInfo) {
-        try {
-            Set<SchemaElement> metrics = dataSetSchema.getMetrics();
-            if (metrics != null) {
-                for (SchemaElement metric : metrics) {
-                    Long metricId = metric.getId();
-                    double similarity = 1;
-                    addElementToMap(dataSetSchema, dataSetId, SchemaElementType.METRIC,
-                            metricId, queryText, similarity, mapInfo);
-                }
-            }
+    void matchExplicitMetricsAndDimensions(String queryText, DataSetSchema dataSetSchema,
+            Long dataSetId, SchemaMapInfo mapInfo) {
+        addExplicitMatches(queryText, dataSetSchema.getMetrics(), dataSetId, mapInfo);
+        addExplicitMatches(queryText, dataSetSchema.getDimensions(), dataSetId, mapInfo);
+    }
 
-            Set<SchemaElement> dimensions = dataSetSchema.getDimensions();
-            if (dimensions != null) {
-                for (SchemaElement dim : dimensions) {
-                    Long dimId = dim.getId();
-                    double similarity = 1;
-                    addElementToMap(dataSetSchema, dataSetId, SchemaElementType.DIMENSION,
-                            dimId, queryText, similarity, mapInfo);
-                }
-            }
-
-        } catch (Exception e) {
-            log.error("Error matching metrics/dimensions with Agent for dataset {}", dataSetId, e);
+    private void addExplicitMatches(String queryText, Set<SchemaElement> elements,
+            Long dataSetId, SchemaMapInfo mapInfo) {
+        if (elements == null) {
+            return;
         }
+        for (SchemaElement element : elements) {
+            if (element == null) {
+                continue;
+            }
+            List<String> names = new ArrayList<>();
+            names.add(element.getName());
+            names.add(element.getBizName());
+            if (element.getAlias() != null) {
+                names.addAll(element.getAlias());
+            }
+            String matchedName = names.stream().filter(StringUtils::isNotBlank)
+                    .filter(name -> containsExplicitName(queryText, name))
+                    .max(Comparator.comparingInt(String::length)).orElse(null);
+            if (matchedName != null) {
+                addToSchemaMap(mapInfo, dataSetId, SchemaElementMatch.builder()
+                        .element(element).word(matchedName).detectWord(matchedName)
+                        .similarity(1.0).llmMatched(true).build());
+            }
+        }
+    }
+
+    private boolean containsExplicitName(String queryText, String name) {
+        if (name.matches("[A-Za-z0-9_]+")) {
+            return Pattern.compile("(?i)(?<![A-Za-z0-9_])" + Pattern.quote(name)
+                    + "(?![A-Za-z0-9_])").matcher(queryText).find();
+        }
+        return StringUtils.containsIgnoreCase(queryText, name);
     }
 
     private Long resolveElementId(JSONObject obj, Set<SchemaElement> elements) {
@@ -809,19 +858,9 @@ public class AgentDataSetMapper extends BaseMapper {
     private void boostBestDataset(Long bestDataSetId, SchemaMapInfo mapInfo) {
         log.info("Agent selected best dataset: {}, boosting its similarity", bestDataSetId);
 
-        List<SchemaElementMatch> bestMatches = mapInfo.getMatchedElements(bestDataSetId);
-        if (CollectionUtils.isNotEmpty(bestMatches)) {
-            List<SchemaElementMatch> boosted = bestMatches.stream()
-                    .map(m -> SchemaElementMatch.builder()
-                            .element(m.getElement())
-                            .word(m.getWord())
-                            .detectWord(m.getDetectWord())
-                            .similarity(Math.min(m.getSimilarity() + 0.15, 1.0))
-                            .llmMatched(true)
-                            .build())
-                    .collect(Collectors.toList());
-            mapInfo.setMatchedElements(bestDataSetId, boosted);
-        }
+        mapInfo.getMatchedElements(bestDataSetId).stream()
+                .filter(match -> SchemaElementType.DATASET.equals(match.getElement().getType()))
+                .forEach(match -> match.setSimilarity(Math.min(match.getSimilarity() + 0.15, 1.0)));
     }
 
     // ==================== LLM invocation ====================

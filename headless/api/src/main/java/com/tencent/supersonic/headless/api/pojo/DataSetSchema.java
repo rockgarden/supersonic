@@ -26,7 +26,7 @@ public class DataSetSchema implements Serializable {
     private QueryConfig queryConfig;
 
     public Long getDataSetId() {
-        return dataSet.getDataSetId();
+        return dataSet == null ? null : dataSet.getDataSetId();
     }
 
     public SchemaElement getElement(SchemaElementType elementType, long elementID) {
@@ -61,7 +61,10 @@ public class DataSetSchema implements Serializable {
         List<SchemaElement> allElements = new ArrayList<>();
         allElements.addAll(getDimensions());
         allElements.addAll(getMetrics());
-        return allElements.stream().collect(Collectors.toMap(SchemaElement::getBizName,
+        return allElements.stream()
+                .filter(element -> element != null && element.getBizName() != null
+                        && element.getName() != null)
+                .collect(Collectors.toMap(SchemaElement::getBizName,
                 SchemaElement::getName, (k1, k2) -> k1));
     }
 

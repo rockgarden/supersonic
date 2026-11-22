@@ -46,7 +46,8 @@ public class S2ChatLayerService implements ChatLayerService {
     public MapResp map(QueryNLReq queryNLReq) {
         ChatQueryContext queryCtx = buildChatQueryContext(queryNLReq);
         ComponentFactory.getSchemaMappers().forEach(mapper -> mapper.map(queryCtx));
-        return new MapResp(queryNLReq.getQueryText(), queryCtx.getMapInfo());
+        return new MapResp(queryNLReq.getQueryText(), queryCtx.getMapInfo(),
+                queryCtx.getDataSetCandidates());
     }
 
     @Override

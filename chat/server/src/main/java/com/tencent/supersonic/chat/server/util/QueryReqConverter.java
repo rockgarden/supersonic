@@ -22,6 +22,14 @@ public class QueryReqConverter {
         queryNLReq.setChatAppConfig(parseContext.getAgent().getChatAppConfig());
         queryNLReq.setSelectedParseInfo(parseContext.getRequest().getSelectedParse());
         queryNLReq.setAgentEnabled(parseContext.isAgentEnabled());
+        queryNLReq.setDecompositionChild(parseContext.getRequest().isDecompositionChild());
+        queryNLReq.setPendingSubQuestions(parseContext.getRequest().getPendingSubQuestions());
+        return queryNLReq;
+    }
+
+    public static QueryNLReq buildDecomposeQueryNLReq(ParseContext parseContext) {
+        QueryNLReq queryNLReq = buildQueryNLReq(parseContext);
+        queryNLReq.setPreserveDataSetCandidates(true);
         return queryNLReq;
     }
 

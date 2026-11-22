@@ -1,6 +1,7 @@
 package com.tencent.supersonic.headless.chat.parser.llm;
 
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
+import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.util.ContextUtils;
 import com.tencent.supersonic.headless.chat.ChatQueryContext;
 import com.tencent.supersonic.headless.chat.parser.SemanticParser;
@@ -9,6 +10,7 @@ import com.tencent.supersonic.headless.chat.query.llm.s2sql.LLMResp;
 import com.tencent.supersonic.headless.chat.query.llm.s2sql.LLMSqlResp;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections.MapUtils;
+import org.springframework.beans.BeanUtils;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -71,12 +73,26 @@ public class LLMSqlParser implements SemanticParser {
             } catch (Exception e) {
                 log.error("currentRetryRound:{}, runText2SQL failed", currentRetry, e);
             }
-            ChatModelConfig chatModelConfig = llmReq.getChatAppConfig()
-                    .get(OnePassSCSqlGenStrategy.APP_KEY).getChatModelConfig();
-            Double temperature = chatModelConfig.getTemperature();
-            if (temperature == 0) {
-                // 报错时增加随机性，减少无效重试
-                chatModelConfig.setTemperature(0.5);
+            if (currentRetry < maxRetries) {
+                ChatApp chatApp = MapUtils.isEmpty(llmReq.getChatAppConfig()) ? null
+                        : llmReq.getChatAppConfig().get(OnePassSCSqlGenStrategy.APP_KEY);
+                ChatModelConfig chatModelConfig =
+                        chatApp == null ? null : chatApp.getChatModelConfig();
+                Double temperature =
+                        chatModelConfig == null ? null : chatModelConfig.getTemperature();
+                if (Double.valueOf(0).equals(temperature)) {
+                    ChatModelConfig retryModelConfig = new ChatModelConfig();
+                    BeanUtils.copyProperties(chatModelConfig, retryModelConfig);
+                    retryModelConfig.setTemperature(0.5);
+
+                    ChatApp retryChatApp = new ChatApp();
+                    BeanUtils.copyProperties(chatApp, retryChatApp);
+                    retryChatApp.setChatModelConfig(retryModelConfig);
+                    Map<String, ChatApp> retryChatAppConfig =
+                            new HashMap<>(llmReq.getChatAppConfig());
+                    retryChatAppConfig.put(OnePassSCSqlGenStrategy.APP_KEY, retryChatApp);
+                    llmReq.setChatAppConfig(retryChatAppConfig);
+                }
             }
             currentRetry++;
         }

@@ -15,6 +15,8 @@ public class ParseResp implements Serializable {
     private ParseState state = ParseState.PENDING;
     private String errorMsg;
     private List<SemanticParseInfo> selectedParses = Lists.newArrayList();
+    private List<SubQuestionGroup> subQuestionGroups = Lists.newArrayList();
+    private String decompositionStatus;
     private ParseTimeCostResp parseTimeCost = new ParseTimeCostResp();
 
     public enum ParseState {

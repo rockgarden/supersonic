@@ -8,6 +8,7 @@ import com.tencent.supersonic.common.pojo.User;
 import com.tencent.supersonic.common.pojo.enums.Text2SQLType;
 import com.tencent.supersonic.headless.api.pojo.QueryDataType;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
+import com.tencent.supersonic.headless.api.pojo.SubQuestion;
 import com.tencent.supersonic.headless.api.pojo.enums.MapModeEnum;
 import lombok.Data;
 
@@ -31,6 +32,9 @@ public class QueryNLReq extends SemanticQueryReq implements Serializable {
     private List<Text2SQLExemplar> dynamicExemplars = Lists.newArrayList();
     private SemanticParseInfo contextParseInfo;
     private SemanticParseInfo selectedParseInfo;
+    private boolean decompositionChild;
+    private List<SubQuestion> pendingSubQuestions = Lists.newArrayList();
+    private boolean preserveDataSetCandidates;
     private boolean descriptionMapped;
     private boolean isAgentEnabled = false;
 

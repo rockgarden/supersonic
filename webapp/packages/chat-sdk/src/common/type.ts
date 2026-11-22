@@ -151,6 +151,11 @@ export type MsgDataType = {
   textResult: string;
   errorMsg: string;
   textSummary: string;
+  relatedResults?: MsgDataType[];
+  decompositionStatus?: string;
+  subQuestionId?: number;
+  subQuestionText?: string;
+  subQuestionDataSetId?: number;
 };
 
 export enum ParseStateEnum {
@@ -167,6 +172,19 @@ export type ParseDataType = {
   selectedParses: ChatContextType[];
   candidateParses: ChatContextType[];
   similarSolvedQuery: SimilarQuestionType[];
+  subQuestionGroups?: SubQuestionGroupType[];
+  decompositionStatus?: string;
+};
+
+export type SubQuestionGroupType = {
+  subQuestionId: number;
+  rewrittenQuestion: string;
+  dataSetId: number;
+  dependsOn?: number;
+  dependencySlot?: string;
+  status: 'PENDING' | 'SUCCEEDED' | 'FAILED';
+  errorMsg?: string;
+  candidateParses: ChatContextType[];
 };
 
 export type QueryDataType = {

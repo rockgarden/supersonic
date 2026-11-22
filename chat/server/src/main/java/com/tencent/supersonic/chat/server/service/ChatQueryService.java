@@ -25,6 +25,8 @@ public interface ChatQueryService {
 
     QueryResult parseAndExecute(ChatParseReq chatParseReq);
 
+    QueryResult executeDecomposed(ChatParseReq chatParseReq);
+
     Object queryData(ChatQueryDataReq chatQueryDataReq, User user) throws Exception;
 
     Object queryDimensionValue(DimensionValueReq dimensionValueReq, User user) throws Exception;

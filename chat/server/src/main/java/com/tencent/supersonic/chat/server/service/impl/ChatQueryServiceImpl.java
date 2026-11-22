@@ -31,19 +31,23 @@ import com.tencent.supersonic.common.jsqlparser.SqlReplaceHelper;
 import com.tencent.supersonic.common.jsqlparser.SqlSelectHelper;
 import com.tencent.supersonic.common.pojo.QueryColumn;
 import com.tencent.supersonic.common.pojo.User;
+import com.tencent.supersonic.common.pojo.exception.InvalidArgumentException;
 import com.tencent.supersonic.common.pojo.enums.FilterOperatorEnum;
 import com.tencent.supersonic.common.util.DateUtils;
 import com.tencent.supersonic.common.util.JsonUtil;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
+import com.tencent.supersonic.headless.api.pojo.SchemaElementType;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
 import com.tencent.supersonic.headless.api.pojo.SqlInfo;
+import com.tencent.supersonic.headless.api.pojo.SubQuestion;
 import com.tencent.supersonic.headless.api.pojo.request.DimensionValueReq;
 import com.tencent.supersonic.headless.api.pojo.request.QueryFilter;
 import com.tencent.supersonic.headless.api.pojo.request.QueryNLReq;
 import com.tencent.supersonic.headless.api.pojo.request.SemanticQueryReq;
 import com.tencent.supersonic.headless.api.pojo.response.QueryState;
 import com.tencent.supersonic.headless.api.pojo.response.SearchResult;
+import com.tencent.supersonic.headless.api.pojo.response.SubQuestionGroup;
 import com.tencent.supersonic.headless.api.pojo.response.SemanticQueryResp;
 import com.tencent.supersonic.headless.api.pojo.response.SemanticTranslateResp;
 import com.tencent.supersonic.headless.chat.query.QueryManager;
@@ -67,6 +71,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
@@ -76,6 +81,7 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.stream.Collectors;
 import com.tencent.supersonic.headless.chat.utils.UnitCompletionHelper;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -83,6 +89,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 @Slf4j
 @Service
 public class ChatQueryServiceImpl implements ChatQueryService {
+    private static final int MAX_DEPENDENCY_DEPTH = 2;
+    private static final int MAX_DEPENDENCY_SLOT_LENGTH = 512;
 
     @Autowired
     private ChatManageService chatManageService;
@@ -98,6 +106,9 @@ public class ChatQueryServiceImpl implements ChatQueryService {
 
     @Autowired
     private ExportService exportService;
+    @Autowired
+    @Qualifier("chatExecutor")
+    private ThreadPoolExecutor chatExecutor;
 
     @Value("${self-config.is-agent}")
     private boolean isAgentEnabled;
@@ -215,82 +226,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
                 }
             }
             if (!CollectionUtils.isEmpty(similarDataSets)) {
-                List<Map<String, Object>> restructuredSimilarDataSets = new ArrayList<>();
-                for (DataSetSchema schema : similarDataSets) {
-                    if (schema == null) {
-                        continue;
-                    }
-                    Map<String, Object> schemaMap = new LinkedHashMap<>();
-
-                    // 1. dataSet
-                    Long dataSetId = null;
-                    String dataSetName = null;
-                    if (schema.getDataSet() != null) {
-                        SchemaElement ds = schema.getDataSet();
-                        dataSetId = ds.getDataSetId() != null ? ds.getDataSetId() : ds.getId();
-                        dataSetName = ds.getDataSetName() != null ? ds.getDataSetName() : ds.getName();
-                        Map<String, Object> dsMap = new LinkedHashMap<>();
-                        dsMap.put("dataSetId", dataSetId);
-                        dsMap.put("dataSetName", dataSetName);
-                        dsMap.put("id", ds.getId());
-                        dsMap.put("name", ds.getName());
-                        dsMap.put("bizName", ds.getBizName());
-                        dsMap.put("type", ds.getType() != null ? ds.getType().name() : "DATASET");
-                        dsMap.put("description", ds.getDescription());
-                        schemaMap.put("dataSet", dsMap);
-                    } else {
-                        schemaMap.put("dataSet", null);
-                    }
-
-                    // 2. metrics
-                    List<Map<String, Object>> metricList = new ArrayList<>();
-                    if (!CollectionUtils.isEmpty(schema.getMetrics())) {
-                        for (SchemaElement m : schema.getMetrics()) {
-                            if (m == null) {
-                                continue;
-                            }
-                            Map<String, Object> mMap = new LinkedHashMap<>();
-                            mMap.put("dataSetId", m.getDataSetId() != null ? m.getDataSetId() : dataSetId);
-                            mMap.put("dataSetName", m.getDataSetName() != null ? m.getDataSetName() : dataSetName);
-                            mMap.put("id", m.getId());
-                            mMap.put("name", m.getName());
-                            mMap.put("bizName", m.getBizName());
-                            mMap.put("type", m.getType() != null ? m.getType().name() : "METRIC");
-                            mMap.put("alias", m.getAlias());
-                            mMap.put("schemaValueMaps", m.getSchemaValueMaps());
-                            mMap.put("description", m.getDescription());
-                            mMap.put("unit", m.getUnit());
-                            metricList.add(mMap);
-                        }
-                    }
-                    schemaMap.put("metrics", metricList);
-
-                    // 3. dimensions
-                    List<Map<String, Object>> dimList = new ArrayList<>();
-                    if (!CollectionUtils.isEmpty(schema.getDimensions())) {
-                        for (SchemaElement d : schema.getDimensions()) {
-                            if (d == null) {
-                                continue;
-                            }
-                            Map<String, Object> dMap = new LinkedHashMap<>();
-                            dMap.put("dataSetId", d.getDataSetId() != null ? d.getDataSetId() : dataSetId);
-                            dMap.put("dataSetName", d.getDataSetName() != null ? d.getDataSetName() : dataSetName);
-                            dMap.put("id", d.getId());
-                            dMap.put("name", d.getName());
-                            dMap.put("bizName", d.getBizName());
-                            dMap.put("type", d.getType() != null ? d.getType().name() : "DIMENSION");
-                            dMap.put("alias", d.getAlias());
-                            dMap.put("schemaValueMaps", d.getSchemaValueMaps());
-                            dMap.put("description", d.getDescription());
-                            dMap.put("unit", d.getUnit());
-                            dimList.add(dMap);
-                        }
-                    }
-                    schemaMap.put("dimensions", dimList);
-
-                    restructuredSimilarDataSets.add(schemaMap);
-                }
-                queryResult.setSimilarDataSets(restructuredSimilarDataSets);
+                queryResult.setSimilarDataSets(normalizeSimilarDataSets(similarDataSets));
             }
             for (ExecuteResultProcessor processor : executeResultProcessors) {
                 if (processor.accept(executeContext)) {
@@ -313,6 +249,58 @@ public class ChatQueryServiceImpl implements ChatQueryService {
         return queryResult;
     }
 
+    List<DataSetSchema> normalizeSimilarDataSets(List<DataSetSchema> schemas) {
+        List<DataSetSchema> normalized = new ArrayList<>();
+        for (DataSetSchema schema : schemas) {
+            if (schema == null) {
+                continue;
+            }
+            DataSetSchema copy = new DataSetSchema();
+            SchemaElement dataSet = schema.getDataSet();
+            Long dataSetId = dataSet == null ? null
+                    : dataSet.getDataSetId() != null ? dataSet.getDataSetId() : dataSet.getId();
+            String dataSetName = dataSet == null ? null
+                    : dataSet.getDataSetName() != null ? dataSet.getDataSetName() : dataSet.getName();
+            copy.setDataSet(dataSet == null ? null
+                    : normalizeSimilarElement(dataSet, dataSetId, dataSetName,
+                            SchemaElementType.DATASET));
+            copy.setMetrics(normalizeSimilarElements(schema.getMetrics(), dataSetId, dataSetName,
+                    SchemaElementType.METRIC));
+            copy.setDimensions(normalizeSimilarElements(schema.getDimensions(), dataSetId,
+                    dataSetName, SchemaElementType.DIMENSION));
+            normalized.add(copy);
+        }
+        return normalized;
+    }
+
+    private Set<SchemaElement> normalizeSimilarElements(Set<SchemaElement> elements, Long dataSetId,
+            String dataSetName, SchemaElementType defaultType) {
+        if (CollectionUtils.isEmpty(elements)) {
+            return new LinkedHashSet<>();
+        }
+        return elements.stream().filter(Objects::nonNull)
+                .map(element -> normalizeSimilarElement(element, dataSetId, dataSetName, defaultType))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    private SchemaElement normalizeSimilarElement(SchemaElement element, Long dataSetId,
+            String dataSetName, SchemaElementType defaultType) {
+        SchemaElement copy = new SchemaElement();
+        copy.setDataSetId(element.getDataSetId() != null ? element.getDataSetId() : dataSetId);
+        copy.setDataSetName(element.getDataSetName() != null ? element.getDataSetName() : dataSetName);
+        copy.setId(element.getId());
+        copy.setName(element.getName());
+        copy.setBizName(element.getBizName());
+        copy.setDescription(element.getDescription());
+        copy.setType(element.getType() != null ? element.getType() : defaultType);
+        if (defaultType != SchemaElementType.DATASET) {
+            copy.setAlias(element.getAlias());
+            copy.setSchemaValueMaps(element.getSchemaValueMaps());
+            copy.setUnit(element.getUnit());
+        }
+        return copy;
+    }
+
     @Override
     public QueryResult getTextSummary(ChatExecuteReq chatExecuteReq) {
         String text = DataInterpretProcessor.getTextSummary(chatExecuteReq.getQueryId());
@@ -330,6 +318,76 @@ public class ChatQueryServiceImpl implements ChatQueryService {
 
     @Override
     public QueryResult parseAndExecute(ChatParseReq chatParseReq) {
+        return parseAndExecute(chatParseReq, 0);
+    }
+
+    @Override
+    public QueryResult executeDecomposed(ChatParseReq request) {
+        ChatQueryDO storedQuery = request.getQueryId() == null
+                ? null : chatManageService.getChatQueryDO(request.getQueryId());
+        if (storedQuery == null || request.getUser() == null
+                || !Objects.equals(storedQuery.getUserName(), request.getUser().getName())
+                || !Objects.equals(storedQuery.getChatId(), request.getChatId() == null
+                        ? null : request.getChatId().longValue())
+                || !Objects.equals(storedQuery.getAgentId(), request.getAgentId())
+                || !Objects.equals(storedQuery.getQueryText(), request.getQueryText())) {
+            throw new InvalidArgumentException("Invalid decomposed query request");
+        }
+
+        List<SemanticParseInfo> parseInfos =
+                chatManageService.getParseInfos(request.getQueryId());
+        Object summaryValue = parseInfos.stream().map(SemanticParseInfo::getProperties)
+                .filter(Objects::nonNull).map(properties -> properties.get("subQuestionGroups"))
+                .filter(Objects::nonNull).findFirst().orElse(null);
+        if (summaryValue == null) {
+            throw new InvalidArgumentException("No decomposition data for query");
+        }
+
+        List<SubQuestionGroup> groups;
+        try {
+            groups = JSON.parseArray(JSON.toJSONString(summaryValue), SubQuestionGroup.class);
+        } catch (RuntimeException e) {
+            log.warn("Stored subquestion group metadata is invalid", e);
+            throw new InvalidArgumentException("Invalid decomposition metadata");
+        }
+        if (CollectionUtils.isEmpty(groups)) {
+            throw new InvalidArgumentException("No decomposition groups for query");
+        }
+
+        Map<Integer, List<SemanticParseInfo>> parsesBySubQuestion = new HashMap<>();
+        for (SemanticParseInfo parseInfo : parseInfos) {
+            if (parseInfo.getProperties() == null) {
+                continue;
+            }
+            Integer subQuestionId =
+                    toInteger(parseInfo.getProperties().get("subQuestionId"));
+            if (subQuestionId != null) {
+                parsesBySubQuestion.computeIfAbsent(subQuestionId, ignored -> new ArrayList<>())
+                        .add(parseInfo);
+            }
+        }
+        for (SubQuestionGroup group : groups) {
+            if (group.getStatus() != SubQuestionGroup.GroupStatus.SUCCEEDED) {
+                continue;
+            }
+            List<SemanticParseInfo> candidates =
+                    parsesBySubQuestion.get(group.getSubQuestionId());
+            if (CollectionUtils.isEmpty(candidates)) {
+                group.setStatus(SubQuestionGroup.GroupStatus.FAILED);
+                group.setErrorMsg("Stored parse candidates are unavailable");
+                continue;
+            }
+            SemanticParseInfo.sort(candidates);
+            group.setCandidateParses(candidates);
+        }
+
+        ChatParseResp parseResponse = new ChatParseResp(request.getQueryId());
+        parseResponse.setSelectedParses(parseInfos);
+        parseResponse.setSubQuestionGroups(groups);
+        return executeSubQuestionGroups(request, parseResponse, 0);
+    }
+
+    private QueryResult parseAndExecute(ChatParseReq chatParseReq, int dependencyDepth) {
         ChatParseResp parseResp = parse(chatParseReq);
         if (CollectionUtils.isEmpty(parseResp.getSelectedParses())) {
             log.debug("chatId:{}, agentId:{}, queryText:{}, parseResp.getSelectedParses() is empty",
@@ -337,15 +395,367 @@ public class ChatQueryServiceImpl implements ChatQueryService {
                     chatParseReq.getQueryText());
             return null;
         }
+        if (!CollectionUtils.isEmpty(parseResp.getSubQuestionGroups())) {
+            return executeSubQuestionGroups(chatParseReq, parseResp, dependencyDepth);
+        }
         ChatExecuteReq executeReq = new ChatExecuteReq();
         executeReq.setQueryId(parseResp.getQueryId());
         executeReq.setParseId(parseResp.getSelectedParses().get(0).getId());
         executeReq.setQueryText(chatParseReq.getQueryText());
         executeReq.setChatId(chatParseReq.getChatId());
-        executeReq.setUser(User.getDefaultUser());
+        executeReq.setUser(chatParseReq.getUser() == null
+                ? User.getDefaultUser() : chatParseReq.getUser());
         executeReq.setAgentId(chatParseReq.getAgentId());
-        executeReq.setSaveAnswer(true);
-        return execute(executeReq);
+        executeReq.setSaveAnswer(chatParseReq.isSaveAnswer());
+        QueryResult result = execute(executeReq);
+        if (result != null && QueryState.SUCCESS.equals(result.getQueryState())
+                && !CollectionUtils.isEmpty(chatParseReq.getPendingSubQuestions())) {
+            List<QueryResult> dependentResults =
+                    executePendingSubQuestions(chatParseReq, result, dependencyDepth);
+            result.setRelatedResults(dependentResults);
+            if (dependentResults.isEmpty()) {
+                result.setDecompositionStatus("PARTIAL");
+                log.warn("Dependent subquestion metadata was not available after parsing");
+                result.setErrorMsg("Dependent subquestion metadata was not available");
+            } else {
+                result.setDecompositionStatus(dependentResults.stream()
+                        .allMatch(this::isResultComplete) ? "SUCCEEDED" : "PARTIAL");
+            }
+        }
+        return result;
+    }
+
+    private QueryResult executeSubQuestionGroups(ChatParseReq chatParseReq,
+            ChatParseResp parseResp, int dependencyDepth) {
+        List<CompletableFuture<QueryResult>> futures = new ArrayList<>();
+        List<QueryResult> branchResults = new ArrayList<>();
+        List<SubQuestionGroup> groups = parseResp.getSubQuestionGroups();
+        for (SubQuestionGroup group : groups) {
+            if (group.getStatus() != SubQuestionGroup.GroupStatus.SUCCEEDED
+                    || CollectionUtils.isEmpty(group.getCandidateParses())) {
+                continue;
+            }
+            SemanticParseInfo parseInfo = group.getCandidateParses().get(0);
+            try {
+                futures.add(CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return executeSubQuestion(chatParseReq, parseResp.getQueryId(), group,
+                                parseInfo, dependencyDepth);
+                    } catch (Exception e) {
+                        log.warn("Subquestion {} processing failed", group.getSubQuestionId(), e);
+                        return failedSubQuestionResult(group, "Subquestion processing failed");
+                    }
+                }, chatExecutor));
+            } catch (RuntimeException e) {
+                log.warn("Subquestion {} could not be scheduled", group.getSubQuestionId(), e);
+                branchResults.add(
+                        failedSubQuestionResult(group, "Subquestion could not be scheduled"));
+            }
+        }
+
+        branchResults.addAll(futures.stream().map(CompletableFuture::join)
+                .collect(Collectors.toList()));
+        for (SubQuestionGroup group : groups) {
+            if (group.getStatus() == SubQuestionGroup.GroupStatus.SUCCEEDED
+                    && !CollectionUtils.isEmpty(group.getCandidateParses())) {
+                continue;
+            }
+            if (group.getStatus() == SubQuestionGroup.GroupStatus.PENDING
+                    && isSubQuestionCompleted(branchResults, group.getSubQuestionId())) {
+                continue;
+            }
+            QueryResult skipped = new QueryResult();
+            skipped.setSubQuestionId(group.getSubQuestionId());
+            skipped.setSubQuestionText(group.getRewrittenQuestion());
+            skipped.setSubQuestionDataSetId(group.getDataSetId());
+            skipped.setDecompositionStatus(group.getStatus().name());
+            skipped.setQueryState(group.getStatus() == SubQuestionGroup.GroupStatus.PENDING
+                    ? QueryState.EMPTY : QueryState.INVALID);
+            skipped.setErrorMsg(group.getErrorMsg());
+            branchResults.add(skipped);
+        }
+        if (CollectionUtils.isEmpty(branchResults)) {
+            return null;
+        }
+
+        QueryResult primary = branchResults.stream()
+                .filter(result -> QueryState.SUCCESS.equals(result.getQueryState()))
+                .findFirst().orElse(branchResults.get(0));
+        List<QueryResult> relatedResults = branchResults.stream()
+                .filter(result -> result != primary).collect(Collectors.toList());
+        primary.setRelatedResults(relatedResults);
+        boolean complete = branchResults.stream()
+                .allMatch(result -> QueryState.SUCCESS.equals(result.getQueryState()))
+                && groups.stream().allMatch(group ->
+                        group.getStatus() == SubQuestionGroup.GroupStatus.SUCCEEDED
+                                || (group.getStatus() == SubQuestionGroup.GroupStatus.PENDING
+                                        && isSubQuestionCompleted(branchResults,
+                                                group.getSubQuestionId())));
+        primary.setDecompositionStatus(complete ? "SUCCEEDED" : "PARTIAL");
+
+        ChatExecuteReq saveReq = new ChatExecuteReq();
+        saveReq.setQueryId(parseResp.getQueryId());
+        saveReq.setParseId(1);
+        saveReq.setQueryText(chatParseReq.getQueryText());
+        saveReq.setChatId(chatParseReq.getChatId());
+        saveReq.setAgentId(chatParseReq.getAgentId());
+        saveReq.setUser(chatParseReq.getUser() == null
+                ? User.getDefaultUser() : chatParseReq.getUser());
+        saveReq.setSaveAnswer(chatParseReq.isSaveAnswer());
+        saveQueryResult(saveReq, primary);
+        return primary;
+    }
+
+    private QueryResult executeSubQuestion(ChatParseReq chatParseReq, Long queryId,
+            SubQuestionGroup group, SemanticParseInfo parseInfo, int dependencyDepth) {
+        QueryResult result;
+        try {
+            ChatExecuteReq executeReq = new ChatExecuteReq();
+            executeReq.setQueryId(queryId);
+            executeReq.setParseId(parseInfo.getId());
+            executeReq.setQueryText(group.getRewrittenQuestion());
+            executeReq.setChatId(chatParseReq.getChatId());
+            executeReq.setUser(chatParseReq.getUser() == null
+                    ? User.getDefaultUser() : chatParseReq.getUser());
+            executeReq.setAgentId(chatParseReq.getAgentId());
+            result = execute(executeReq);
+            if (result == null) {
+                result = new QueryResult();
+                result.setQueryState(QueryState.INVALID);
+                result.setErrorMsg("Subquestion execution returned no result");
+            }
+        } catch (Exception e) {
+            log.warn("Subquestion {} execution failed", group.getSubQuestionId(), e);
+            result = new QueryResult();
+            result.setQueryState(QueryState.INVALID);
+            result.setErrorMsg("Subquestion execution failed");
+        }
+        result.setSubQuestionId(group.getSubQuestionId());
+        result.setSubQuestionText(group.getRewrittenQuestion());
+        result.setSubQuestionDataSetId(group.getDataSetId());
+        result.setDecompositionStatus(result.getQueryState() == QueryState.SUCCESS
+                ? "SUCCEEDED" : "FAILED");
+        if (result.getQueryState() == QueryState.SUCCESS) {
+            List<QueryResult> dependentResults =
+                    executePendingSubQuestions(chatParseReq, result, dependencyDepth);
+            if (!CollectionUtils.isEmpty(dependentResults)) {
+                result.setRelatedResults(dependentResults);
+                result.setDecompositionStatus(deriveDecompositionStatus(result));
+            } else if (hasPendingSubQuestions(result)) {
+                log.warn("Dependent subquestion metadata was not available after execution");
+                result.setDecompositionStatus("PARTIAL");
+                result.setErrorMsg("Dependent subquestion metadata was not available");
+            }
+        }
+        return result;
+    }
+
+    private QueryResult failedSubQuestionResult(SubQuestionGroup group, String errorMessage) {
+        QueryResult result = new QueryResult();
+        result.setQueryState(QueryState.INVALID);
+        result.setSubQuestionId(group.getSubQuestionId());
+        result.setSubQuestionText(group.getRewrittenQuestion());
+        result.setSubQuestionDataSetId(group.getDataSetId());
+        result.setDecompositionStatus("FAILED");
+        result.setErrorMsg(errorMessage);
+        return result;
+    }
+
+    private List<QueryResult> executePendingSubQuestions(ChatParseReq parentRequest,
+            QueryResult upstreamResult, int dependencyDepth) {
+        SemanticParseInfo upstreamParse = upstreamResult.getChatContext();
+        if (upstreamParse == null || upstreamParse.getProperties() == null) {
+            return Collections.emptyList();
+        }
+        Object pendingValue = upstreamParse.getProperties().get("pendingSubQuestions");
+        if (pendingValue == null) {
+            return Collections.emptyList();
+        }
+        List<SubQuestion> pendingQuestions;
+        try {
+            pendingQuestions = JSON.parseArray(JSON.toJSONString(pendingValue), SubQuestion.class);
+        } catch (RuntimeException e) {
+            log.warn("Stored dependent subquestion metadata is invalid", e);
+            return Collections.emptyList();
+        }
+        if (CollectionUtils.isEmpty(pendingQuestions)) {
+            return Collections.emptyList();
+        }
+
+        List<QueryResult> results = new ArrayList<>();
+        for (SubQuestion subQuestion : pendingQuestions) {
+            QueryResult related = new QueryResult();
+            related.setSubQuestionId(subQuestion.getId());
+            related.setSubQuestionText(subQuestion.getRewrittenQuestion());
+            related.setSubQuestionDataSetId(subQuestion.getDataSetId());
+            try {
+                if (dependencyDepth >= MAX_DEPENDENCY_DEPTH) {
+                    related.setQueryState(QueryState.INVALID);
+                    related.setDecompositionStatus("FAILED");
+                    related.setErrorMsg("Maximum dependent subquestion depth reached");
+                    results.add(related);
+                    continue;
+                }
+                String slotValue = extractDependencySlot(upstreamResult,
+                        subQuestion.getDependencySlot());
+                if (StringUtils.isBlank(slotValue)
+                        || slotValue.length() > MAX_DEPENDENCY_SLOT_LENGTH) {
+                    related.setQueryState(QueryState.EMPTY);
+                    related.setDecompositionStatus("SKIPPED");
+                    related.setErrorMsg("Dependency slot value is empty or oversized");
+                    results.add(related);
+                    continue;
+                }
+                String expandedQuestion =
+                        subQuestion.getRewrittenQuestion().replace("{{slot}}", slotValue);
+                if (expandedQuestion.length() > 2000
+                        || expandedQuestion.contains("{{slot}}")) {
+                    related.setQueryState(QueryState.INVALID);
+                    related.setDecompositionStatus("FAILED");
+                    related.setErrorMsg("Dependent subquestion could not be safely expanded");
+                    results.add(related);
+                    continue;
+                }
+                ChatParseReq childRequest = ChatParseReq.builder()
+                        .queryText(expandedQuestion)
+                        .chatId(parentRequest.getChatId())
+                        .agentId(parentRequest.getAgentId())
+                        .dataSetId(subQuestion.getDataSetId())
+                        .user(parentRequest.getUser())
+                        .queryFilters(parentRequest.getQueryFilters())
+                        .saveAnswer(parentRequest.isSaveAnswer())
+                        .decompositionChild(true)
+                        .pendingSubQuestions(subQuestion.getPendingSubQuestions())
+                        .build();
+                QueryResult childResult = parseAndExecute(childRequest, dependencyDepth + 1);
+                if (childResult == null) {
+                    related.setQueryState(QueryState.INVALID);
+                    related.setDecompositionStatus("FAILED");
+                    related.setErrorMsg("Dependent subquestion returned no result");
+                } else {
+                    related = childResult;
+                    related.setSubQuestionId(subQuestion.getId());
+                    related.setSubQuestionText(expandedQuestion);
+                    related.setSubQuestionDataSetId(subQuestion.getDataSetId());
+                    related.setDecompositionStatus(deriveDecompositionStatus(related));
+                }
+            } catch (Exception e) {
+                log.warn("Dependent subquestion {} execution failed", subQuestion.getId(), e);
+                related.setQueryState(QueryState.INVALID);
+                related.setDecompositionStatus("FAILED");
+                related.setErrorMsg("Dependent subquestion execution failed");
+            }
+            results.add(related);
+        }
+        return results;
+    }
+
+    private String deriveDecompositionStatus(QueryResult result) {
+        if (!QueryState.SUCCESS.equals(result.getQueryState())) {
+            return "FAILED";
+        }
+        return isResultComplete(result) ? "SUCCEEDED" : "PARTIAL";
+    }
+
+    private boolean hasPendingSubQuestions(QueryResult result) {
+        SemanticParseInfo parse = result.getChatContext();
+        if (parse == null || parse.getProperties() == null) {
+            return false;
+        }
+        Object pending = parse.getProperties().get("pendingSubQuestions");
+        return pending instanceof List<?> && !((List<?>) pending).isEmpty();
+    }
+
+    private String normalizeDependencyColumn(String column) {
+        if (StringUtils.isBlank(column)) {
+            return "";
+        }
+        return column.trim().toLowerCase(Locale.ROOT)
+                .replace(" ", "")
+                .replace("_", "")
+                .replace("-", "")
+                .replace("名称", "")
+                .replace("name", "");
+    }
+
+    private Integer toInteger(Object value) {
+        if (value instanceof Number) {
+            return ((Number) value).intValue();
+        }
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(value.toString());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private boolean isResultComplete(QueryResult result) {
+        if (!QueryState.SUCCESS.equals(result.getQueryState())) {
+            return false;
+        }
+        if (result.getDecompositionStatus() != null
+                && !"SUCCEEDED".equals(result.getDecompositionStatus())) {
+            return false;
+        }
+        if (CollectionUtils.isEmpty(result.getRelatedResults())) {
+            return true;
+        }
+        return result.getRelatedResults().stream().allMatch(this::isResultComplete);
+    }
+
+    String extractDependencySlot(QueryResult result, String dependencySlot) {
+        if (CollectionUtils.isEmpty(result.getQueryResults())) {
+            return null;
+        }
+        if (result.getQueryResults().size() > 1) {
+            log.info("Dependent subquestion uses the first row of {} upstream rows",
+                    result.getQueryResults().size());
+        }
+        Map<String, Object> firstRow = result.getQueryResults().get(0);
+        if (firstRow == null || firstRow.isEmpty()) {
+            return null;
+        }
+        if (StringUtils.isNotBlank(dependencySlot)) {
+            for (Map.Entry<String, Object> entry : firstRow.entrySet()) {
+                if (dependencySlot.equalsIgnoreCase(entry.getKey())) {
+                    return entry.getValue() == null ? null : String.valueOf(entry.getValue());
+                }
+            }
+            String normalizedSlot = normalizeDependencyColumn(dependencySlot);
+            for (Map.Entry<String, Object> entry : firstRow.entrySet()) {
+                if (normalizedSlot.equals(normalizeDependencyColumn(entry.getKey()))) {
+                    return entry.getValue() == null ? null : String.valueOf(entry.getValue());
+                }
+            }
+            if ("page".equals(normalizedSlot) || "页面".equals(normalizedSlot)) {
+                for (Map.Entry<String, Object> entry : firstRow.entrySet()) {
+                    String normalizedKey = normalizeDependencyColumn(entry.getKey());
+                    if (normalizedKey.contains("页面") || normalizedKey.contains("page")) {
+                        return entry.getValue() == null ? null : String.valueOf(entry.getValue());
+                    }
+                }
+            }
+            return null;
+        }
+        Object firstValue = firstRow.values().iterator().next();
+        return firstValue == null ? null : String.valueOf(firstValue);
+    }
+
+    private boolean isSubQuestionCompleted(List<QueryResult> results, Integer subQuestionId) {
+        for (QueryResult result : results) {
+            if (Objects.equals(result.getSubQuestionId(), subQuestionId)
+                    && "SUCCEEDED".equals(result.getDecompositionStatus())) {
+                return true;
+            }
+            if (!CollectionUtils.isEmpty(result.getRelatedResults())
+                    && isSubQuestionCompleted(result.getRelatedResults(), subQuestionId)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private ParseContext buildParseContext(ChatParseReq chatParseReq, ChatParseResp chatParseResp) {

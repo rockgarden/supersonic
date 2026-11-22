@@ -8,6 +8,7 @@ import {
   ParseTimeCostType,
   RangeValue,
   SimilarQuestionType,
+  SubQuestionGroupType,
 } from '../../common/type';
 import { createContext, useEffect, useRef, useState } from 'react';
 import {
@@ -17,6 +18,7 @@ import {
   deleteQuery,
   switchEntity,
   getExecuteSummary,
+  executeDecomposed,
 } from '../../service';
 import { PARSE_ERROR_TIP, PREFIX_CLS, SEARCH_EXCEPTION_TIP } from '../../common/constants';
 import { message, Spin } from 'antd';
@@ -33,6 +35,7 @@ import { AgentType } from '../../Chat/type';
 import dayjs, { Dayjs } from 'dayjs';
 import { exportCsvFile } from '../../utils/utils';
 import { useMethodRegister } from '../../hooks';
+import DecompositionResults from './DecompositionResults';
 
 type Props = {
   msg: string;
@@ -109,6 +112,8 @@ const ChatItem: React.FC<Props> = ({
     {}
   );
   const [isParserError, setIsParseError] = useState<boolean>(false);
+  const [decompositionGroups, setDecompositionGroups] = useState<SubQuestionGroupType[]>([]);
+  const [decompositionError, setDecompositionError] = useState('');
   const resetState = () => {
     setParseLoading(false);
     setParseTimeCost(undefined);
@@ -126,6 +131,8 @@ const ChatItem: React.FC<Props> = ({
     setEntityInfo({} as EntityInfoType);
     setDataCache({});
     setIsParseError(false);
+    setDecompositionGroups([]);
+    setDecompositionError('');
   };
 
   const prefixCls = `${PREFIX_CLS}-item`;
@@ -238,7 +245,65 @@ const ChatItem: React.FC<Props> = ({
     });
     setParseLoading(false);
     const { code, data } = parseData || {};
-    const { state, selectedParses, candidateParses, queryId, parseTimeCost, errorMsg } = data || {};
+    const {
+      state,
+      selectedParses,
+      candidateParses,
+      queryId,
+      parseTimeCost,
+      errorMsg,
+      subQuestionGroups,
+    } = data || {};
+    if (code === 200 && subQuestionGroups?.length) {
+      setDecompositionGroups(subQuestionGroups);
+      setDecompositionError('');
+      setParseTimeCost(parseTimeCost);
+      setParseInfoOptions([]);
+      setPreParseInfoOptions([]);
+      const firstCandidate = subQuestionGroups[0].candidateParses?.[0];
+      setParseInfo(firstCandidate ? { ...firstCandidate, queryId } : undefined);
+      setExecuteMode(true);
+      setExecuteLoading(true);
+      setExecuteTip('');
+      if (queryId == null) {
+        setExecuteLoading(false);
+        setDecompositionError('缺少拆解查询标识，无法执行子问题。');
+        return;
+      }
+      try {
+        const executeResp = await executeDecomposed({
+          queryText: msg,
+          chatId: conversationId,
+          agentId,
+          queryId,
+          filters: filter,
+        });
+        if (executeResp.code === 200 && executeResp.data) {
+          setData(executeResp.data);
+          setExecuteErrorMsg(executeResp.data.errorMsg || '');
+          onMsgDataLoaded?.(
+            {
+              ...executeResp.data,
+              parseInfos: subQuestionGroups
+                .flatMap(group => group.candidateParses || [])
+                .map(parseInfo => ({ ...parseInfo, queryId })),
+              queryId,
+            },
+            executeResp.data.queryState === 'SUCCESS'
+          );
+        } else {
+          setDecompositionError(executeResp.msg || SEARCH_EXCEPTION_TIP);
+        }
+      } catch (e) {
+        setDecompositionError(SEARCH_EXCEPTION_TIP);
+      } finally {
+        setExecuteLoading(false);
+      }
+      return;
+    }
+
+    setDecompositionGroups([]);
+    setDecompositionError('');
     const parses = selectedParses?.concat(candidateParses || []) || [];
     if (
       code !== 200 ||
@@ -277,16 +342,20 @@ const ChatItem: React.FC<Props> = ({
 
   const initChatItem = (msg, msgData) => {
     if (msgData) {
-      const parseInfoOptionsValue =
-        parseInfos && parseInfos.length > 0
-          ? parseInfos.map(item => ({ ...item, queryId: msgData.queryId }))
-          : [{ ...msgData.chatContext, queryId: msgData.queryId }];
+      const isDecomposed = Boolean(
+        msgData.decompositionStatus || msgData.relatedResults?.length,
+      );
+      const parseInfoOptionsValue = isDecomposed
+        ? []
+        : parseInfos && parseInfos.length > 0
+        ? parseInfos.map(item => ({ ...item, queryId: msgData.queryId }))
+        : [{ ...msgData.chatContext, queryId: msgData.queryId }];
       const parseInfoValue = parseInfoOptionsValue[0];
       setParseInfoOptions(parseInfoOptionsValue);
       setParseInfo(parseInfoValue);
       setParseTimeCost(parseTimeCostValue);
-      updateDimensionFitlers(parseInfoValue.dimensionFilters || []);
-      setDateInfo(parseInfoValue.dateInfo);
+      updateDimensionFitlers(parseInfoValue?.dimensionFilters || []);
+      setDateInfo(parseInfoValue?.dateInfo);
       setExecuteMode(true);
       updateData({ code: 200, data: msgData, msg: 'success' });
     } else if (msg) {
@@ -436,6 +505,14 @@ const ChatItem: React.FC<Props> = ({
   };
 
   const onExportData = () => {
+    if (
+      decompositionGroups.length > 0 ||
+      data?.decompositionStatus ||
+      data?.relatedResults?.length
+    ) {
+      message.info('多数据集查询结果暂不支持合并导出');
+      return;
+    }
     const { queryColumns, queryResults } = data || {};
     if (!!queryResults && !!queryColumns) {
       const exportData = queryResults.map(item => {
@@ -459,6 +536,10 @@ const ChatItem: React.FC<Props> = ({
   const contentClass = classNames(`${prefixCls}-content`, {
     [`${prefixCls}-content-mobile`]: isMobile,
   });
+  const isDecompositionResult =
+    decompositionGroups.length > 0 ||
+    Boolean(data?.decompositionStatus) ||
+    Boolean(data?.relatedResults?.length);
 
   const { llmReq, llmResp } = parseInfo?.properties?.CONTEXT || {};
 
@@ -527,6 +608,7 @@ const ChatItem: React.FC<Props> = ({
               <Spin spinning={entitySwitchLoading}>
                 <div style={{ minHeight: 50 }}>
                   {!isMobile &&
+                    !isDecompositionResult &&
                     parseInfo?.sqlInfo &&
                     isDeveloper &&
                     isDebugMode &&
@@ -544,21 +626,32 @@ const ChatItem: React.FC<Props> = ({
                         executeErrorMsg={executeErrorMsg}
                       />
                     )}
-                  <ExecuteItem
-                    isSimpleMode={isSimpleMode}
-                    queryId={parseInfo?.queryId}
-                    question={actualQueryText}
-                    queryMode={parseInfo?.queryMode}
-                    executeLoading={executeLoading}
-                    executeTip={executeTip}
-                    executeErrorMsg={executeErrorMsg}
-                    chartIndex={0}
-                    data={data}
-                    triggerResize={triggerResize}
-                    executeItemNode={executeItemNode}
-                    isDeveloper={isDeveloper}
-                    renderCustomExecuteNode={renderCustomExecuteNode}
-                  />
+                  {isDecompositionResult ? (
+                    <DecompositionResults
+                      groups={decompositionGroups}
+                      data={data}
+                      loading={executeLoading}
+                      executionError={decompositionError}
+                      isSimpleMode={isSimpleMode}
+                      triggerResize={triggerResize}
+                    />
+                  ) : (
+                    <ExecuteItem
+                      isSimpleMode={isSimpleMode}
+                      queryId={parseInfo?.queryId}
+                      question={actualQueryText}
+                      queryMode={parseInfo?.queryMode}
+                      executeLoading={executeLoading}
+                      executeTip={executeTip}
+                      executeErrorMsg={executeErrorMsg}
+                      chartIndex={0}
+                      data={data}
+                      triggerResize={triggerResize}
+                      executeItemNode={executeItemNode}
+                      isDeveloper={isDeveloper}
+                      renderCustomExecuteNode={renderCustomExecuteNode}
+                    />
+                  )}
                 </div>
               </Spin>
             )}

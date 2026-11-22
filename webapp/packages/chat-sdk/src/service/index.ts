@@ -75,6 +75,35 @@ export function chatParse({
   });
 }
 
+export function executeDecomposed({
+  queryText,
+  chatId,
+  agentId,
+  queryId,
+  filters,
+}: {
+  queryText: string;
+  chatId?: number;
+  agentId?: number;
+  queryId: number;
+  filters?: any[];
+}) {
+  return axios.post<MsgDataType, Result<MsgDataType>>(
+    `${prefix}/chat/query/executeDecomposed`,
+    {
+      queryText,
+      chatId: chatId || DEFAULT_CHAT_ID,
+      agentId,
+      queryId,
+      queryFilters: filters
+        ? {
+            filters,
+          }
+        : undefined,
+    }
+  );
+}
+
 export function chatExecute(
   queryText: string,
   chatId: number,

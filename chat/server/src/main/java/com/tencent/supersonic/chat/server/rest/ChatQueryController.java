@@ -49,6 +49,13 @@ public class ChatQueryController {
         return chatQueryService.parse(chatParseReq);
     }
 
+    @PostMapping("executeDecomposed")
+    public Object executeDecomposed(@RequestBody ChatParseReq chatParseReq,
+            HttpServletRequest request, HttpServletResponse response) {
+        chatParseReq.setUser(UserHolder.findUser(request, response));
+        return chatQueryService.executeDecomposed(chatParseReq);
+    }
+
     @PostMapping("execute")
     public Object execute(@RequestBody ChatExecuteReq chatExecuteReq, HttpServletRequest request,
             HttpServletResponse response) throws Exception {
@@ -69,17 +76,11 @@ public class ChatQueryController {
             HttpServletResponse response) throws Exception {
         User user = UserHolder.findUser(request, response);
         chatParseReq.setUser(user);
-        ChatParseResp parseResp = chatQueryService.parse(chatParseReq);
-
-        if (CollectionUtils.isEmpty(parseResp.getSelectedParses())) {
+        QueryResult queryResult = chatQueryService.parseAndExecute(chatParseReq);
+        if (queryResult == null) {
             throw new InvalidArgumentException("parser error,no selectedParses");
         }
-        SemanticParseInfo semanticParseInfo = parseResp.getSelectedParses().get(0);
-        ChatExecuteReq chatExecuteReq = ChatExecuteReq.builder().build();
-        BeanUtils.copyProperties(chatParseReq, chatExecuteReq);
-        chatExecuteReq.setQueryId(parseResp.getQueryId());
-        chatExecuteReq.setParseId(semanticParseInfo.getId());
-        return chatQueryService.execute(chatExecuteReq);
+        return queryResult;
     }
 
     @PostMapping("queryData")

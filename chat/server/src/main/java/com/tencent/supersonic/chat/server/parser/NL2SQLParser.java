@@ -1,5 +1,6 @@
 package com.tencent.supersonic.chat.server.parser;
 
+import com.alibaba.fastjson.JSON;
 import com.google.common.collect.Lists;
 import com.tencent.supersonic.chat.api.pojo.response.ChatParseResp;
 import com.tencent.supersonic.chat.api.pojo.response.QueryResp;
@@ -8,6 +9,7 @@ import com.tencent.supersonic.chat.server.service.ChatManageService;
 import com.tencent.supersonic.chat.server.util.QueryReqConverter;
 import com.tencent.supersonic.common.config.EmbeddingConfig;
 import com.tencent.supersonic.common.pojo.ChatApp;
+import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.common.pojo.Text2SQLExemplar;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
 import com.tencent.supersonic.common.pojo.enums.Text2SQLType;
@@ -15,15 +17,18 @@ import com.tencent.supersonic.common.service.impl.ExemplarServiceImpl;
 import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.common.util.ContextUtils;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
+import com.tencent.supersonic.headless.api.pojo.DataSetCandidateInfo;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementMatch;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementType;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
+import com.tencent.supersonic.headless.api.pojo.SubQuestion;
 import com.tencent.supersonic.headless.api.pojo.enums.MapModeEnum;
 import com.tencent.supersonic.headless.api.pojo.request.QueryNLReq;
 import com.tencent.supersonic.headless.api.pojo.response.MapResp;
 import com.tencent.supersonic.headless.api.pojo.response.ParseResp;
 import com.tencent.supersonic.headless.api.pojo.response.QueryState;
+import com.tencent.supersonic.headless.api.pojo.response.SubQuestionGroup;
 import com.tencent.supersonic.headless.chat.parser.ParserConfig;
 import com.tencent.supersonic.headless.server.facade.service.ChatLayerService;
 import com.tencent.supersonic.headless.server.utils.ModelConfigHelper;
@@ -33,6 +38,7 @@ import dev.langchain4j.model.input.Prompt;
 import dev.langchain4j.model.input.PromptTemplate;
 import dev.langchain4j.model.output.Response;
 import com.tencent.supersonic.common.langchain4j.provider.ModelProvider;
+import org.springframework.beans.BeanUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -51,6 +57,21 @@ public class NL2SQLParser implements ChatQueryParser {
     private static final Logger keyPipelineLog = LoggerFactory.getLogger("keyPipeline");
 
     public static final String APP_KEY_MULTI_TURN = "REWRITE_MULTI_TURN";
+    public static final String APP_KEY_QUERY_DECOMPOSE = "QUERY_DECOMPOSE";
+    private static final int MAX_DECOMPOSE_DATASETS = 8;
+    private static final int MAX_DECOMPOSE_SUBQUESTIONS = 8;
+    private static final int MAX_DECOMPOSE_QUESTION_LENGTH = 2000;
+    private static final int MAX_DECOMPOSE_PROMPT_LENGTH = 12000;
+    private static final long MAX_DECOMPOSE_TIMEOUT_SECONDS = 30L;
+    private static final String QUERY_DECOMPOSE_INSTRUCTION = ""
+            + "将用户问题拆解成可独立查询的子问题。只返回 JSON 数组，每项包含从 1 开始连续编号的 id、dataSetId、"
+            + "rewrittenQuestion；依赖项可包含 dependsOn（前序子问题 id）和 dependencySlot，"
+            + "dependsOn 必须是整数或 null，禁止使用数组；不能输出 []；"
+            + "rewrittenQuestion 中依赖占位符必须且只能使用 {{slot}}，禁止使用 {{1}}、{{2}} 等编号占位符；"
+            + "dependencySlot 必须填写上游查询结果中真实存在的列名，例如 page、页面；"
+            + "只能使用候选数据集，"
+            + "保留用户的指标、过滤、时间、粒度和语言，不补造条件或字段。"
+            + "\n用户问题：{{question}}\n候选数据集：\n{{candidate_datasets}}\nJSON：";
     private static final String REWRITE_MULTI_TURN_INSTRUCTION = ""
             + "#Role: You are a data product manager experienced in data requirements."
             + "#Task: Your will be provided with current and history questions asked by a user,"
@@ -69,6 +90,10 @@ public class NL2SQLParser implements ChatQueryParser {
                 ChatApp.builder().prompt(REWRITE_MULTI_TURN_INSTRUCTION).name("多轮对话改写")
                         .appModule(AppModule.CHAT).description("通过大模型根据历史对话来改写本轮对话").enable(false)
                         .build());
+        ChatAppManager.register(APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().prompt(QUERY_DECOMPOSE_INSTRUCTION).name("多数据集问题拆解")
+                        .appModule(AppModule.CHAT)
+                        .description("将问题拆解为绑定数据集的独立语义子问题").enable(false).build());
     }
 
     public boolean accept(ParseContext parseContext) {
@@ -77,6 +102,9 @@ public class NL2SQLParser implements ChatQueryParser {
 
 
     public void parseOriginal(ParseContext parseContext) {
+        if (tryDecompose(parseContext)) {
+            return;
+        }
         List<SemanticParseInfo> allParses = Lists.newArrayList();
         // first go with rule-based parsers unless the user has already selected one parse.
         if (Objects.isNull(parseContext.getRequest().getSelectedParse())) {
@@ -199,11 +227,14 @@ public class NL2SQLParser implements ChatQueryParser {
       }else{
           parseOriginal(parseContext);
       }
-
+      attachPendingSubQuestions(parseContext);
     }
 
 
     public void parseAgent(ParseContext parseContext) {
+        if (tryDecompose(parseContext)) {
+            return;
+        }
         List<SemanticParseInfo> allParses = Lists.newArrayList();
         if (Objects.isNull(parseContext.getRequest().getSelectedParse())) {
             QueryNLReq queryNLReq = QueryReqConverter.buildQueryNLReq(parseContext);
@@ -330,6 +361,17 @@ public class NL2SQLParser implements ChatQueryParser {
         if (StringUtils.isBlank(histSQL)) // 优化性能,如果问答不是chat bi 则无需重写，因为数据都不全
             return;
 
+        ChatModelConfig modelConfig = chatApp.getChatModelId() == null ? null
+                : ModelConfigHelper.getChatModelConfig(chatApp);
+        if (chatApp.getChatModelId() == null || modelConfig == null
+                || StringUtils.isBlank(modelConfig.getProvider())
+                || StringUtils.isBlank(modelConfig.getBaseUrl())
+                || StringUtils.isBlank(modelConfig.getModelName())
+                || StringUtils.isBlank(chatApp.getPrompt())) {
+            log.warn("REWRITE_MULTI_TURN skipped: enabled app has incomplete model configuration");
+            return;
+        }
+
         // derive mapping result of current question and parsing result of last question.
         ChatLayerService chatLayerService = ContextUtils.getBean(ChatLayerService.class);
         MapResp currentMapResult = chatLayerService.map(queryNLReq); // 优化性能 ,只有满足条件才mapping
@@ -347,15 +389,490 @@ public class NL2SQLParser implements ChatQueryParser {
         variables.put("history_sql", histSQL);
 
         Prompt prompt = PromptTemplate.from(chatApp.getPrompt()).apply(variables);
-        ChatLanguageModel chatLanguageModel =
-                ModelProvider.getChatModel(ModelConfigHelper.getChatModelConfig(chatApp));
+        ChatLanguageModel chatLanguageModel = ModelProvider.getChatModel(modelConfig);
         Response<AiMessage> response = chatLanguageModel.generate(prompt.toUserMessage());
         String rewrittenQuery = response.content().text();
         keyPipelineLog.info("QueryRewrite modelReq:\n{} \nmodelResp:\n{}", prompt.text(), response);
-        parseContext.getRequest().setQueryText(rewrittenQuery);
         queryNLReq.setQueryText(rewrittenQuery);
         log.info("Last Query: {} Current Query: {}, Rewritten Query: {}", lastQuery.getQueryText(),
                 currentMapResult.getQueryText(), rewrittenQuery);
+    }
+
+    private boolean tryDecompose(ParseContext parseContext) {
+        String skipReason = decomposeSkipReason(parseContext);
+        if (skipReason != null) {
+            log.info("QUERY_DECOMPOSE skipped: {}", skipReason);
+            return false;
+        }
+
+        ChatApp decomposeApp = parseContext.getAgent().getChatAppConfig()
+                .get(APP_KEY_QUERY_DECOMPOSE);
+        ChatModelConfig modelConfig = decomposeApp.getChatModelConfig();
+        if (decomposeApp.getChatModelId() == null || modelConfig == null
+                || StringUtils.isBlank(modelConfig.getProvider())
+                || StringUtils.isBlank(modelConfig.getBaseUrl())
+                || StringUtils.isBlank(modelConfig.getModelName())) {
+            log.warn("QUERY_DECOMPOSE skipped: enabled app has incomplete model configuration");
+            return false;
+        }
+
+        QueryNLReq queryNLReq = QueryReqConverter.buildDecomposeQueryNLReq(parseContext);
+        Set<Long> allowedDataSetIds = queryNLReq.getDataSetIds();
+        if (!CollectionUtils.isEmpty(allowedDataSetIds) && allowedDataSetIds.size() < 2) {
+            log.info("QUERY_DECOMPOSE skipped: agent has fewer than two allowed datasets");
+            return false;
+        }
+
+        try {
+            rewriteMultiTurn(parseContext, queryNLReq);
+            if (StringUtils.isBlank(queryNLReq.getQueryText())
+                    || queryNLReq.getQueryText().length() > MAX_DECOMPOSE_QUESTION_LENGTH) {
+                log.warn("QUERY_DECOMPOSE skipped: question is empty or exceeds the input limit");
+                return false;
+            }
+
+            ChatLayerService chatLayerService = ContextUtils.getBean(ChatLayerService.class);
+            MapResp mapResp = chatLayerService.map(queryNLReq);
+            List<DataSetCandidateInfo> candidates = mapResp.getDataSetCandidates().stream()
+                    .filter(candidate -> candidate != null && candidate.getDataSetId() != null
+                            && (CollectionUtils.isEmpty(allowedDataSetIds)
+                            || allowedDataSetIds.contains(candidate.getDataSetId()))
+                            && candidate.getDataSetSchema() != null
+                            && candidate.getDataSetSchema().getDataSet() != null)
+                    .sorted(Comparator.comparingDouble(DataSetCandidateInfo::getScore).reversed()
+                            .thenComparing(DataSetCandidateInfo::getDataSetId))
+                    .collect(Collectors.toList());
+            log.info("QUERY_DECOMPOSE mapping result: dataSetIds={}, allowedDataSetIds={}",
+                    candidates.stream().map(DataSetCandidateInfo::getDataSetId)
+                            .collect(Collectors.toList()),
+                    allowedDataSetIds);
+            if (candidates.size() < 2 || candidates.size() > MAX_DECOMPOSE_DATASETS) {
+                log.info("QUERY_DECOMPOSE skipped: candidate count {} is outside supported range",
+                        candidates.size());
+                return false;
+            }
+
+            String candidateSummary = buildCandidateSummary(candidates);
+            Prompt prompt = buildDecomposePrompt(decomposeApp.getPrompt(),
+                    queryNLReq.getQueryText(), candidateSummary);
+            if (prompt.text().length() > MAX_DECOMPOSE_PROMPT_LENGTH) {
+                log.warn("QUERY_DECOMPOSE skipped: prompt exceeds the input limit");
+                return false;
+            }
+            ChatModelConfig boundedModelConfig = new ChatModelConfig();
+            BeanUtils.copyProperties(modelConfig, boundedModelConfig);
+            Long timeout = boundedModelConfig.getTimeOut();
+            if (timeout == null || timeout <= 0) {
+                log.warn("QUERY_DECOMPOSE skipped: model timeout is missing or invalid");
+                return false;
+            }
+            boundedModelConfig.setTimeOut(Math.min(timeout, MAX_DECOMPOSE_TIMEOUT_SECONDS));
+            ChatLanguageModel model = ModelProvider.getChatModel(boundedModelConfig);
+            Response<AiMessage> response = model.generate(prompt.toUserMessage());
+            String output = response == null || response.content() == null
+                    ? null : response.content().text();
+            if (output == null || output.length() > MAX_DECOMPOSE_PROMPT_LENGTH) {
+                log.warn("QUERY_DECOMPOSE rejected model output because it is empty or oversized");
+                return false;
+            }
+            List<SubQuestion> subQuestions = JSON.parseArray(output, SubQuestion.class);
+            normalizeSubQuestions(subQuestions);
+            log.info("QUERY_DECOMPOSE model result count={}",
+                    subQuestions == null ? 0 : subQuestions.size());
+            String validationError = validateSubQuestions(subQuestions, candidates);
+            if (validationError != null) {
+                log.warn("QUERY_DECOMPOSE rejected model output: {}", validationError);
+                return false;
+            }
+            linkDependentSubQuestions(subQuestions);
+
+            return parseSubQuestions(parseContext, queryNLReq, subQuestions, chatLayerService);
+        } catch (Exception e) {
+            log.warn("QUERY_DECOMPOSE failed; falling back to the existing parser path", e);
+            return false;
+        }
+    }
+
+    String decomposeSkipReason(ParseContext parseContext) {
+        if (!parseContext.isAgentEnabled()) {
+            return "agent mode is disabled";
+        }
+        if (!parseContext.enableLLM()) {
+            return "LLM is disabled for this request";
+        }
+        if (parseContext.getRequest().isDecompositionChild()) {
+            return "request is a decomposition child";
+        }
+        if (parseContext.getRequest().getDataSetId() != null) {
+            return "request specifies a dataset";
+        }
+        if (parseContext.getRequest().getSelectedParse() != null) {
+            return "request specifies a selected parse";
+        }
+        Map<String, ChatApp> config = parseContext.getAgent().getChatAppConfig();
+        ChatApp app = config == null ? null : config.get(APP_KEY_QUERY_DECOMPOSE);
+        return app == null || !app.isEnable() ? "app is not enabled for this agent" : null;
+    }
+
+    Prompt buildDecomposePrompt(String instruction, String question, String candidateSummary) {
+        Map<String, Object> variables = new HashMap<>();
+        variables.put("question", question);
+        variables.put("candidate_datasets", candidateSummary);
+        variables.put("slot", "{{slot}}");
+        // Keep the numbered examples in existing prompts as literal text.
+        variables.put("1", "{{1}}");
+        variables.put("2", "{{2}}");
+        return PromptTemplate.from(
+                StringUtils.defaultIfBlank(instruction, QUERY_DECOMPOSE_INSTRUCTION))
+                .apply(variables);
+    }
+
+    String buildCandidateSummary(List<DataSetCandidateInfo> candidates) {
+        StringBuilder summary = new StringBuilder();
+        for (DataSetCandidateInfo candidate : candidates) {
+            DataSetSchema schema = candidate.getDataSetSchema();
+            String dataSetName = StringUtils.defaultIfBlank(candidate.getDataSetName(),
+                    schema.getDataSet().getName());
+            summary.append("dataSetId=").append(candidate.getDataSetId())
+                    .append(", name=").append(dataSetName)
+                    .append(", score=").append(candidate.getScore());
+            if (StringUtils.isNotBlank(schema.getDataSet().getDescription())) {
+                summary.append(", description=").append(schema.getDataSet().getDescription());
+            }
+            summary.append("\nMetrics:");
+            schema.getMetrics().stream().sorted(Comparator.comparing(SchemaElement::getName))
+                    .forEach(element -> appendElement(summary, element));
+            summary.append("\nDimensions:");
+            schema.getDimensions().stream().sorted(Comparator.comparing(SchemaElement::getName))
+                    .forEach(element -> appendElement(summary, element));
+            summary.append("\n");
+        }
+        return summary.toString();
+    }
+
+    private void appendElement(StringBuilder summary, SchemaElement element) {
+        summary.append(" [").append(element.getName()).append("]");
+        if (StringUtils.isNotBlank(element.getBizName())) {
+            summary.append(" (").append(element.getBizName()).append(")");
+        }
+        if (!CollectionUtils.isEmpty(element.getAlias())) {
+            summary.append(" alias=").append(String.join(",", element.getAlias()));
+        }
+        if (StringUtils.isNotBlank(element.getDescription())) {
+            summary.append(" - ").append(element.getDescription());
+        }
+    }
+
+    void normalizeSubQuestions(List<SubQuestion> subQuestions) {
+        if (CollectionUtils.isEmpty(subQuestions)) {
+            return;
+        }
+        for (SubQuestion subQuestion : subQuestions) {
+            if (subQuestion == null) {
+                continue;
+            }
+            if (StringUtils.isNotBlank(subQuestion.getRewrittenQuestion())) {
+                subQuestion.setRewrittenQuestion(
+                        subQuestion.getRewrittenQuestion()
+                                .replaceAll("\\{\\{\\d+\\}\\}", "{{slot}}"));
+            }
+            if (subQuestion.getDependsOn() == null) {
+                subQuestion.setDependencySlot(null);
+                continue;
+            }
+            String slot = subQuestion.getDependencySlot();
+            if (StringUtils.isBlank(slot)
+                    || slot.matches("\\{\\{.*\\}\\}")
+                    || slot.matches("\\d+")) {
+                SubQuestion upstream = subQuestions.stream()
+                        .filter(candidate -> candidate != null
+                                && Objects.equals(candidate.getId(),
+                                        subQuestion.getDependsOn()))
+                        .findFirst()
+                        .orElse(null);
+                slot = inferDependencySlot(upstream);
+            }
+            subQuestion.setDependencySlot(slot);
+            if (StringUtils.isNotBlank(subQuestion.getRewrittenQuestion())
+                    && !subQuestion.getRewrittenQuestion().contains("{{slot}}")) {
+                subQuestion.setRewrittenQuestion(
+                        subQuestion.getRewrittenQuestion().trim() + "（{{slot}}）");
+            }
+        }
+    }
+
+    private String inferDependencySlot(SubQuestion upstream) {
+        if (upstream == null || StringUtils.isBlank(upstream.getRewrittenQuestion())) {
+            return null;
+        }
+        String upstreamQuestion = upstream.getRewrittenQuestion().toLowerCase(Locale.ROOT);
+        if (upstreamQuestion.contains("页面") || upstreamQuestion.contains("page")) {
+            return "页面";
+        }
+        if (upstreamQuestion.contains("部门") || upstreamQuestion.contains("department")) {
+            return "部门";
+        }
+        if (upstreamQuestion.contains("用户名") || upstreamQuestion.contains("user_name")
+                || upstreamQuestion.contains("username")) {
+            return "用户名";
+        }
+        if (upstreamQuestion.contains("日期") || upstreamQuestion.contains("date")) {
+            return "数据日期";
+        }
+        return null;
+    }
+
+    String validateSubQuestions(List<SubQuestion> subQuestions,
+            List<DataSetCandidateInfo> candidates) {
+        if (CollectionUtils.isEmpty(subQuestions)
+                || subQuestions.size() > MAX_DECOMPOSE_SUBQUESTIONS) {
+            return "empty or oversized subquestion list";
+        }
+        Set<Long> allowedDataSetIds = candidates.stream().map(DataSetCandidateInfo::getDataSetId)
+                .collect(Collectors.toSet());
+        Set<String> uniqueQuestions = new HashSet<>();
+        for (int i = 0; i < subQuestions.size(); i++) {
+            SubQuestion subQuestion = subQuestions.get(i);
+            if (subQuestion == null || !Objects.equals(subQuestion.getId(), i + 1)
+                    || subQuestion.getDataSetId() == null
+                    || !allowedDataSetIds.contains(subQuestion.getDataSetId())
+                    || StringUtils.isBlank(subQuestion.getRewrittenQuestion())
+                    || subQuestion.getRewrittenQuestion().length()
+                            > MAX_DECOMPOSE_QUESTION_LENGTH) {
+                return "missing, invalid, or unauthorized subquestion fields";
+            }
+            String deduplicationKey = subQuestion.getDataSetId() + "\n"
+                    + subQuestion.getRewrittenQuestion().trim();
+            if (!uniqueQuestions.add(deduplicationKey)) {
+                return "duplicate subquestion";
+            }
+            if (subQuestion.getDependsOn() != null) {
+                if (subQuestion.getDependsOn() < 1
+                        || subQuestion.getDependsOn() >= subQuestion.getId()
+                        || StringUtils.isBlank(subQuestion.getDependencySlot())
+                        || !subQuestion.getRewrittenQuestion().contains("{{slot}}")) {
+                    return "invalid dependency or slot reference";
+                }
+            } else if (StringUtils.isNotBlank(subQuestion.getDependencySlot())
+                    || subQuestion.getRewrittenQuestion().contains("{{slot}}")) {
+                return "slot specified without a dependency";
+            }
+        }
+        return null;
+    }
+
+    private boolean parseSubQuestions(ParseContext parseContext, QueryNLReq originalRequest,
+            List<SubQuestion> subQuestions, ChatLayerService chatLayerService) {
+        List<SubQuestionGroup> groups = new ArrayList<>();
+        List<SemanticParseInfo> allParses = new ArrayList<>();
+        long startTime = System.currentTimeMillis();
+        for (SubQuestion subQuestion : subQuestions) {
+            SubQuestionGroup group = new SubQuestionGroup();
+            group.setSubQuestionId(subQuestion.getId());
+            group.setRewrittenQuestion(subQuestion.getRewrittenQuestion());
+            group.setDataSetId(subQuestion.getDataSetId());
+            group.setDependsOn(subQuestion.getDependsOn());
+            group.setDependencySlot(subQuestion.getDependencySlot());
+            groups.add(group);
+            if (StringUtils.isNotBlank(subQuestion.getCannotAnswerReason())) {
+                group.setStatus(SubQuestionGroup.GroupStatus.FAILED);
+                group.setErrorMsg(subQuestion.getCannotAnswerReason());
+                continue;
+            }
+            if (subQuestion.getDependsOn() != null) {
+                group.setStatus(SubQuestionGroup.GroupStatus.PENDING);
+                continue;
+            }
+            try {
+                QueryNLReq childRequest = copyQueryRequest(originalRequest);
+                childRequest.setQueryText(subQuestion.getRewrittenQuestion());
+                childRequest.setDataSetId(subQuestion.getDataSetId());
+                childRequest.setDataSetIds(Collections.singleton(subQuestion.getDataSetId()));
+                childRequest.setSelectedParseInfo(null);
+                childRequest.setContextParseInfo(null);
+                childRequest.setDecompositionChild(true);
+                childRequest.setPreserveDataSetCandidates(false);
+                addDynamicExemplars(parseContext, childRequest);
+                ParseResp childResponse = chatLayerService.parse(childRequest);
+                List<SemanticParseInfo> candidatesForQuestion = childResponse.getSelectedParses()
+                        .stream()
+                        .filter(parse -> Objects.equals(parse.getDataSetId(),
+                                subQuestion.getDataSetId())
+                                && parse.getSqlInfo() != null
+                                && StringUtils.isNotBlank(parse.getSqlInfo().getQuerySQL()))
+                        .collect(Collectors.toList());
+                if (CollectionUtils.isEmpty(candidatesForQuestion)) {
+                    group.setStatus(SubQuestionGroup.GroupStatus.FAILED);
+                    group.setErrorMsg(StringUtils.defaultIfBlank(childResponse.getErrorMsg(),
+                            "No executable parse candidates"));
+                    continue;
+                }
+                int showCount = Integer.parseInt(ContextUtils.getBean(ParserConfig.class)
+                        .getParameterValue(PARSER_SHOW_COUNT));
+                if (showCount <= 0) {
+                    group.setStatus(SubQuestionGroup.GroupStatus.FAILED);
+                    group.setErrorMsg("Parser show count must be positive");
+                    continue;
+                }
+                List<SemanticParseInfo> topParses = candidatesForQuestion.subList(0,
+                        Math.min(showCount, candidatesForQuestion.size()));
+                for (SemanticParseInfo parse : topParses) {
+                    Map<String, Object> properties = parse.getProperties();
+                    if (properties == null) {
+                        properties = new HashMap<>();
+                        parse.setProperties(properties);
+                    }
+                    properties.put("subQuestionId", subQuestion.getId());
+                    properties.put("subQuestionText", subQuestion.getRewrittenQuestion());
+                    properties.put("originalQuestion", parseContext.getRequest().getQueryText());
+                    allParses.add(parse);
+                }
+                group.setCandidateParses(topParses);
+                group.setStatus(SubQuestionGroup.GroupStatus.SUCCEEDED);
+            } catch (Exception e) {
+                group.setStatus(SubQuestionGroup.GroupStatus.FAILED);
+                group.setErrorMsg("Subquestion parsing failed");
+                log.warn("QUERY_DECOMPOSE subquestion {} failed", subQuestion.getId(), e);
+            }
+        }
+
+        if (CollectionUtils.isEmpty(allParses)) {
+            log.warn("QUERY_DECOMPOSE produced no executable candidates; falling back to the "
+                    + "existing parser path");
+            return false;
+        }
+
+        for (SubQuestion dependent : subQuestions) {
+            if (dependent.getDependsOn() == null) {
+                continue;
+            }
+            SubQuestionGroup upstream = groups.get(dependent.getDependsOn() - 1);
+            SubQuestionGroup group = groups.get(dependent.getId() - 1);
+            if (upstream.getStatus() == SubQuestionGroup.GroupStatus.PENDING) {
+                continue;
+            }
+            if (upstream.getStatus() != SubQuestionGroup.GroupStatus.SUCCEEDED) {
+                group.setStatus(SubQuestionGroup.GroupStatus.FAILED);
+                group.setErrorMsg("Upstream subquestion has no parse candidate");
+                continue;
+            }
+            for (SemanticParseInfo parse : upstream.getCandidateParses()) {
+                Map<String, Object> properties = parse.getProperties();
+                if (properties == null) {
+                    properties = new HashMap<>();
+                    parse.setProperties(properties);
+                }
+                Object existing = properties.get("pendingSubQuestions");
+                List<SubQuestion> pending = new ArrayList<>();
+                if (existing instanceof List<?>) {
+                    for (Object item : (List<?>) existing) {
+                        if (item instanceof SubQuestion) {
+                            pending.add((SubQuestion) item);
+                        }
+                    }
+                }
+                pending.add(dependent);
+                properties.put("pendingSubQuestions", pending);
+            }
+        }
+
+        SemanticParseInfo.sort(allParses);
+        ChatParseResp response = parseContext.getResponse();
+        response.setSelectedParses(allParses);
+        response.setAllParses(new ArrayList<>(allParses));
+        response.setSubQuestionGroups(groups);
+        boolean incomplete = groups.stream().anyMatch(group ->
+                group.getStatus() != SubQuestionGroup.GroupStatus.SUCCEEDED);
+        List<SubQuestionGroup> groupSummaries = groups.stream().map(group -> {
+            SubQuestionGroup summary = new SubQuestionGroup();
+            summary.setSubQuestionId(group.getSubQuestionId());
+            summary.setRewrittenQuestion(group.getRewrittenQuestion());
+            summary.setDataSetId(group.getDataSetId());
+            summary.setDependsOn(group.getDependsOn());
+            summary.setDependencySlot(group.getDependencySlot());
+            summary.setStatus(group.getStatus());
+            summary.setErrorMsg(group.getErrorMsg());
+            return summary;
+        }).collect(Collectors.toList());
+        for (SemanticParseInfo parse : allParses) {
+            Map<String, Object> properties = parse.getProperties();
+            if (properties == null) {
+                properties = new HashMap<>();
+                parse.setProperties(properties);
+            }
+            properties.put("subQuestionGroups", groupSummaries);
+        }
+        response.setDecompositionStatus(incomplete ? "PARTIAL" : "SUCCEEDED");
+        response.setState(ParseResp.ParseState.COMPLETED);
+        response.getParseTimeCost().setParseTime(System.currentTimeMillis() - startTime);
+        return true;
+    }
+
+    void linkDependentSubQuestions(List<SubQuestion> subQuestions) {
+        for (SubQuestion subQuestion : subQuestions) {
+            if (subQuestion.getDependsOn() == null) {
+                continue;
+            }
+            SubQuestion upstream = subQuestions.get(subQuestion.getDependsOn() - 1);
+            if (upstream.getPendingSubQuestions() == null) {
+                upstream.setPendingSubQuestions(new ArrayList<>());
+            }
+            upstream.getPendingSubQuestions().add(subQuestion);
+        }
+    }
+
+    private void attachPendingSubQuestions(ParseContext parseContext) {
+        if (!parseContext.getRequest().isDecompositionChild()
+                || CollectionUtils.isEmpty(parseContext.getRequest().getPendingSubQuestions())) {
+            return;
+        }
+        Long requestedDataSetId = parseContext.getRequest().getDataSetId();
+        for (SemanticParseInfo parse : parseContext.getResponse().getSelectedParses()) {
+            if (!Objects.equals(requestedDataSetId, parse.getDataSetId())) {
+                log.warn("Pending subquestions were not attached because the parse dataset differs "
+                        + "from the requested dataset");
+                continue;
+            }
+            Map<String, Object> properties = parse.getProperties();
+            if (properties == null) {
+                properties = new HashMap<>();
+                parse.setProperties(properties);
+            }
+            properties.put("pendingSubQuestions",
+                    new ArrayList<>(parseContext.getRequest().getPendingSubQuestions()));
+        }
+    }
+
+    private QueryNLReq copyQueryRequest(QueryNLReq source) {
+        QueryNLReq copy = new QueryNLReq();
+        BeanUtils.copyProperties(source, copy);
+        copy.setDataSetIds(source.getDataSetIds() == null
+                ? Collections.emptySet() : new HashSet<>(source.getDataSetIds()));
+        copy.setDynamicExemplars(source.getDynamicExemplars() == null
+                ? new ArrayList<>() : new ArrayList<>(source.getDynamicExemplars()));
+        copy.setChatAppConfig(copyChatAppConfig(source.getChatAppConfig()));
+        return copy;
+    }
+
+    private Map<String, ChatApp> copyChatAppConfig(Map<String, ChatApp> source) {
+        if (source == null) {
+            return Collections.emptyMap();
+        }
+        Map<String, ChatApp> copy = new HashMap<>();
+        source.forEach((key, app) -> {
+            if (app == null) {
+                return;
+            }
+            ChatApp appCopy = new ChatApp();
+            BeanUtils.copyProperties(app, appCopy);
+            if (app.getChatModelConfig() != null) {
+                ChatModelConfig modelConfig = new ChatModelConfig();
+                BeanUtils.copyProperties(app.getChatModelConfig(), modelConfig);
+                appCopy.setChatModelConfig(modelConfig);
+            }
+            copy.put(key, appCopy);
+        });
+        return copy;
     }
 
     private String generateSchemaPrompt(List<SchemaElementMatch> elementMatches) {

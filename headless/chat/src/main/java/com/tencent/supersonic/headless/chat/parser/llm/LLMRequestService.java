@@ -32,8 +32,11 @@ public class LLMRequestService {
     }
 
     public LLMReq getLlmReq(ChatQueryContext queryCtx, Long dataSetId) {
+        return getLlmReq(queryCtx, dataSetId, queryCtx.getRequest().getQueryText());
+    }
+
+    public LLMReq getLlmReq(ChatQueryContext queryCtx, Long dataSetId, String queryText) {
         Map<Long, String> dataSetIdToName = queryCtx.getSemanticSchema().getDataSetIdToName();
-        String queryText = queryCtx.getRequest().getQueryText();
 
         LLMReq.LLMSchema llmSchema = new LLMReq.LLMSchema();
         int fieldCntThreshold =

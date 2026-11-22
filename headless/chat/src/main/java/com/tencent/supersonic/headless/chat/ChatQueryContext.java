@@ -3,6 +3,7 @@ package com.tencent.supersonic.headless.chat;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.tencent.supersonic.common.pojo.enums.Text2SQLType;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
+import com.tencent.supersonic.headless.api.pojo.DataSetCandidateInfo;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.SchemaMapInfo;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
@@ -40,6 +41,8 @@ public class ChatQueryContext implements Serializable {
      * 供下游流程组装至 QueryResult 中返回
      */
     private List<DataSetSchema> similarDataSets = new ArrayList<>();
+    @JsonIgnore
+    private List<DataSetCandidateInfo> dataSetCandidates = new ArrayList<>();
     @JsonIgnore
     private SemanticSchema semanticSchema;
     private ChatWorkflowState chatWorkflowState;

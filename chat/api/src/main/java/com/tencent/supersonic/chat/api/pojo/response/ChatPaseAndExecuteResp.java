@@ -46,7 +46,7 @@ public class ChatPaseAndExecuteResp {
 
     private List<SchemaElement> recommendedDimensions;
 
-    private List similarDataSets;
+    private List<DataSetSchema> similarDataSets;
 
     private AggregateInfo aggregateInfo;
 
