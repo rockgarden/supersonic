@@ -24,6 +24,8 @@ public class ChatParseResp {
     private List<SemanticParseInfo> allParses = Lists.newArrayList();
     private List<SubQuestionGroup> subQuestionGroups = Lists.newArrayList();
     private String decompositionStatus;
+    private String decompositionWarning;
+    private boolean decompositionUncertain;
     public ChatParseResp(Long queryId) {
         this.queryId = queryId;
     }

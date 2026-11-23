@@ -1,10 +1,11 @@
 package com.tencent.supersonic.headless.api.pojo;
 
 import com.google.common.collect.Lists;
+import com.tencent.supersonic.headless.api.pojo.request.QueryFilters;
 import lombok.Data;
 
 import java.io.Serializable;
-import java.util.Collection;
+import java.math.BigDecimal;
 import java.util.List;
 
 @Data
@@ -15,28 +16,20 @@ public class SubQuestion implements Serializable {
     private Integer dependsOn;
     private String dependencySlot;
     private String cannotAnswerReason;
+    private QueryFilters queryFilters;
     private List<SubQuestion> pendingSubQuestions = Lists.newArrayList();
 
     public void setDependsOn(Object value) {
         if (value == null) {
             this.dependsOn = null;
         } else if (value instanceof Number) {
-            this.dependsOn = ((Number) value).intValue();
-        } else if (value instanceof Collection<?> collection) {
-            this.dependsOn = collection.stream()
-                    .filter(Number.class::isInstance)
-                    .map(Number.class::cast)
-                    .map(Number::intValue)
-                    .findFirst()
-                    .orElse(null);
-        } else if (value instanceof String stringValue) {
             try {
-                this.dependsOn = Integer.valueOf(stringValue.trim());
-            } catch (NumberFormatException ignored) {
-                this.dependsOn = null;
+                this.dependsOn = new BigDecimal(value.toString()).intValueExact();
+            } catch (NumberFormatException | ArithmeticException e) {
+                throw new IllegalArgumentException("dependsOn must be an integer", e);
             }
         } else {
-            this.dependsOn = null;
+            throw new IllegalArgumentException("dependsOn must be an integer or null");
         }
     }
 }

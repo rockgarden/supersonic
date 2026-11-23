@@ -228,6 +228,14 @@ public class ChatQueryServiceImpl implements ChatQueryService {
             if (!CollectionUtils.isEmpty(similarDataSets)) {
                 queryResult.setSimilarDataSets(normalizeSimilarDataSets(similarDataSets));
             }
+            if (executeContext.getParseInfo() != null
+                    && executeContext.getParseInfo().getProperties() != null) {
+                Object warning = executeContext.getParseInfo().getProperties()
+                        .get("decompositionWarning");
+                if (warning instanceof String) {
+                    queryResult.setDecompositionWarning((String) warning);
+                }
+            }
             for (ExecuteResultProcessor processor : executeResultProcessors) {
                 if (processor.accept(executeContext)) {
                     processor.process(executeContext);
@@ -377,19 +385,38 @@ public class ChatQueryServiceImpl implements ChatQueryService {
                 group.setErrorMsg("Stored parse candidates are unavailable");
                 continue;
             }
-            SemanticParseInfo.sort(candidates);
+            candidates.sort(new SemanticParseInfo.SemanticParseComparator());
             group.setCandidateParses(candidates);
         }
 
         ChatParseResp parseResponse = new ChatParseResp(request.getQueryId());
         parseResponse.setSelectedParses(parseInfos);
         parseResponse.setSubQuestionGroups(groups);
+        parseInfos.stream().map(SemanticParseInfo::getProperties).filter(Objects::nonNull)
+                .filter(properties -> Boolean.TRUE.equals(properties.get("decompositionUncertain")))
+                .findFirst().ifPresent(properties -> {
+                    parseResponse.setDecompositionUncertain(true);
+                    Object warning = properties.get("decompositionWarning");
+                    if (warning instanceof String) {
+                        parseResponse.setDecompositionWarning((String) warning);
+                    }
+                });
         return executeSubQuestionGroups(request, parseResponse, 0);
     }
 
     private QueryResult parseAndExecute(ChatParseReq chatParseReq, int dependencyDepth) {
         ChatParseResp parseResp = parse(chatParseReq);
         if (CollectionUtils.isEmpty(parseResp.getSelectedParses())) {
+            if ("FAILED".equals(parseResp.getDecompositionStatus())
+                    && StringUtils.isNotBlank(parseResp.getErrorMsg())) {
+                QueryResult failed = new QueryResult();
+                failed.setQueryId(parseResp.getQueryId());
+                failed.setQueryState(QueryState.INVALID);
+                failed.setDecompositionStatus("FAILED");
+                failed.setDecompositionWarning(parseResp.getDecompositionWarning());
+                failed.setErrorMsg(parseResp.getErrorMsg());
+                return failed;
+            }
             log.debug("chatId:{}, agentId:{}, queryText:{}, parseResp.getSelectedParses() is empty",
                     chatParseReq.getChatId(), chatParseReq.getAgentId(),
                     chatParseReq.getQueryText());
@@ -407,6 +434,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
                 ? User.getDefaultUser() : chatParseReq.getUser());
         executeReq.setAgentId(chatParseReq.getAgentId());
         executeReq.setSaveAnswer(chatParseReq.isSaveAnswer());
+        executeReq.setDecompositionChild(chatParseReq.isDecompositionChild());
         QueryResult result = execute(executeReq);
         if (result != null && QueryState.SUCCESS.equals(result.getQueryState())
                 && !CollectionUtils.isEmpty(chatParseReq.getPendingSubQuestions())) {
@@ -461,7 +489,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
                 continue;
             }
             if (group.getStatus() == SubQuestionGroup.GroupStatus.PENDING
-                    && isSubQuestionCompleted(branchResults, group.getSubQuestionId())) {
+                    && hasSubQuestionResult(branchResults, group.getSubQuestionId())) {
                 continue;
             }
             QueryResult skipped = new QueryResult();
@@ -481,17 +509,21 @@ public class ChatQueryServiceImpl implements ChatQueryService {
         QueryResult primary = branchResults.stream()
                 .filter(result -> QueryState.SUCCESS.equals(result.getQueryState()))
                 .findFirst().orElse(branchResults.get(0));
-        List<QueryResult> relatedResults = branchResults.stream()
-                .filter(result -> result != primary).collect(Collectors.toList());
-        primary.setRelatedResults(relatedResults);
-        boolean complete = branchResults.stream()
-                .allMatch(result -> QueryState.SUCCESS.equals(result.getQueryState()))
+        boolean complete = !parseResp.isDecompositionUncertain() && branchResults.stream()
+                .allMatch(this::isResultComplete)
                 && groups.stream().allMatch(group ->
                         group.getStatus() == SubQuestionGroup.GroupStatus.SUCCEEDED
                                 || (group.getStatus() == SubQuestionGroup.GroupStatus.PENDING
                                         && isSubQuestionCompleted(branchResults,
                                                 group.getSubQuestionId())));
+        List<QueryResult> relatedResults = new ArrayList<>();
+        if (!CollectionUtils.isEmpty(primary.getRelatedResults())) {
+            relatedResults.addAll(primary.getRelatedResults());
+        }
+        branchResults.stream().filter(result -> result != primary).forEach(relatedResults::add);
+        primary.setRelatedResults(relatedResults);
         primary.setDecompositionStatus(complete ? "SUCCEEDED" : "PARTIAL");
+        primary.setDecompositionWarning(parseResp.getDecompositionWarning());
 
         ChatExecuteReq saveReq = new ChatExecuteReq();
         saveReq.setQueryId(parseResp.getQueryId());
@@ -596,6 +628,14 @@ public class ChatQueryServiceImpl implements ChatQueryService {
                     results.add(related);
                     continue;
                 }
+                if (!CollectionUtils.isEmpty(upstreamResult.getQueryResults())
+                        && upstreamResult.getQueryResults().size() > 1) {
+                    related.setQueryState(QueryState.INVALID);
+                    related.setDecompositionStatus("FAILED");
+                    related.setErrorMsg("Dependency returned multiple rows; a single value is required");
+                    results.add(related);
+                    continue;
+                }
                 String slotValue = extractDependencySlot(upstreamResult,
                         subQuestion.getDependencySlot());
                 if (StringUtils.isBlank(slotValue)
@@ -622,7 +662,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
                         .agentId(parentRequest.getAgentId())
                         .dataSetId(subQuestion.getDataSetId())
                         .user(parentRequest.getUser())
-                        .queryFilters(parentRequest.getQueryFilters())
+                        .queryFilters(subQuestion.getQueryFilters())
                         .saveAnswer(parentRequest.isSaveAnswer())
                         .decompositionChild(true)
                         .pendingSubQuestions(subQuestion.getPendingSubQuestions())
@@ -711,8 +751,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
             return null;
         }
         if (result.getQueryResults().size() > 1) {
-            log.info("Dependent subquestion uses the first row of {} upstream rows",
-                    result.getQueryResults().size());
+            return null;
         }
         Map<String, Object> firstRow = result.getQueryResults().get(0);
         if (firstRow == null || firstRow.isEmpty()) {
@@ -752,6 +791,17 @@ public class ChatQueryServiceImpl implements ChatQueryService {
             }
             if (!CollectionUtils.isEmpty(result.getRelatedResults())
                     && isSubQuestionCompleted(result.getRelatedResults(), subQuestionId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasSubQuestionResult(List<QueryResult> results, Integer subQuestionId) {
+        for (QueryResult result : results) {
+            if (Objects.equals(result.getSubQuestionId(), subQuestionId)
+                    || (!CollectionUtils.isEmpty(result.getRelatedResults())
+                            && hasSubQuestionResult(result.getRelatedResults(), subQuestionId))) {
                 return true;
             }
         }
@@ -1291,7 +1341,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
 
     public void saveQueryResult(ChatExecuteReq chatExecuteReq, QueryResult queryResult) {
         // The history record only retains the query result of the first parse
-        if (chatExecuteReq.getParseId() > 1) {
+        if (chatExecuteReq.isDecompositionChild() || chatExecuteReq.getParseId() > 1) {
             return;
         }
         chatManageService.saveQueryResult(chatExecuteReq, queryResult);

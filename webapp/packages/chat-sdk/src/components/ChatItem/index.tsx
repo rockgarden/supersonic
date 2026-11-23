@@ -21,7 +21,7 @@ import {
   executeDecomposed,
 } from '../../service';
 import { PARSE_ERROR_TIP, PREFIX_CLS, SEARCH_EXCEPTION_TIP } from '../../common/constants';
-import { message, Spin } from 'antd';
+import { Alert, message, Spin } from 'antd';
 import IconFont from '../IconFont';
 import ExpandParseTip from './ExpandParseTip';
 import ParseTip from './ParseTip';
@@ -114,6 +114,7 @@ const ChatItem: React.FC<Props> = ({
   const [isParserError, setIsParseError] = useState<boolean>(false);
   const [decompositionGroups, setDecompositionGroups] = useState<SubQuestionGroupType[]>([]);
   const [decompositionError, setDecompositionError] = useState('');
+  const [decompositionWarning, setDecompositionWarning] = useState('');
   const resetState = () => {
     setParseLoading(false);
     setParseTimeCost(undefined);
@@ -133,6 +134,7 @@ const ChatItem: React.FC<Props> = ({
     setIsParseError(false);
     setDecompositionGroups([]);
     setDecompositionError('');
+    setDecompositionWarning('');
   };
 
   const prefixCls = `${PREFIX_CLS}-item`;
@@ -253,7 +255,9 @@ const ChatItem: React.FC<Props> = ({
       parseTimeCost,
       errorMsg,
       subQuestionGroups,
+      decompositionWarning: parseWarning,
     } = data || {};
+    setDecompositionWarning(parseWarning || '');
     if (code === 200 && subQuestionGroups?.length) {
       setDecompositionGroups(subQuestionGroups);
       setDecompositionError('');
@@ -342,6 +346,7 @@ const ChatItem: React.FC<Props> = ({
 
   const initChatItem = (msg, msgData) => {
     if (msgData) {
+      setDecompositionWarning(msgData.decompositionWarning || '');
       const isDecomposed = Boolean(
         msgData.decompositionStatus || msgData.relatedResults?.length,
       );
@@ -357,7 +362,13 @@ const ChatItem: React.FC<Props> = ({
       updateDimensionFitlers(parseInfoValue?.dimensionFilters || []);
       setDateInfo(parseInfoValue?.dateInfo);
       setExecuteMode(true);
-      updateData({ code: 200, data: msgData, msg: 'success' });
+      if (isDecomposed) {
+        setData(msgData);
+        setExecuteTip('');
+        setExecuteErrorMsg(msgData.errorMsg || '');
+      } else {
+        updateData({ code: 200, data: msgData, msg: 'success' });
+      }
     } else if (msg) {
       sendMsg();
     }
@@ -604,6 +615,9 @@ const ChatItem: React.FC<Props> = ({
               )}
             </>
 
+            {decompositionWarning && (
+              <Alert type="warning" showIcon message={decompositionWarning} />
+            )}
             {executeMode && (
               <Spin spinning={entitySwitchLoading}>
                 <div style={{ minHeight: 50 }}>

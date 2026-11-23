@@ -1,9 +1,16 @@
 import { render, screen } from '@testing-library/react';
 import React from 'react';
 import { MsgDataType, SubQuestionGroupType } from '../../common/type';
+import * as service from '../../service';
 import DecompositionResults from './DecompositionResults';
+import ChatItem from './index';
 
 jest.mock('./ExecuteItem', () => () => null);
+jest.mock('./ParseTip', () => () => null);
+jest.mock('./ExpandParseTip', () => () => null);
+jest.mock('./SqlItem', () => () => null);
+jest.mock('./SimilarQuestionItem', () => () => null);
+jest.mock('../Tools', () => () => null);
 
 describe('DecompositionResults', () => {
   it('shows each failed subquestion and explains that results are not merged', () => {
@@ -44,5 +51,54 @@ describe('DecompositionResults', () => {
     expect(screen.getByText('查询订单总额')).toBeInTheDocument();
     expect(screen.getByText('查询执行失败')).toBeInTheDocument();
     expect(screen.getByText('多数据集查询部分完成')).toBeInTheDocument();
+  });
+
+  it('renders every failed group when restoring a failed chat item', async () => {
+    const data = {
+      decompositionStatus: 'PARTIAL',
+      subQuestionId: 1,
+      subQuestionText: '查询订单',
+      subQuestionDataSetId: 12,
+      queryState: 'INVALID',
+      errorMsg: '订单查询失败',
+      relatedResults: [{
+        subQuestionId: 2,
+        subQuestionText: '查询库存',
+        subQuestionDataSetId: 13,
+        queryState: 'INVALID',
+        errorMsg: '库存查询失败',
+      }],
+    } as MsgDataType;
+
+    render(<ChatItem msg="查询订单和库存" msgData={data} isSimpleMode />);
+
+    expect(await screen.findByText('订单查询失败')).toBeInTheDocument();
+    expect(screen.getByText('库存查询失败')).toBeInTheDocument();
+  });
+
+  it('shows a coverage warning when restoring a fallback result', async () => {
+    const data = {
+      queryState: 'SUCCESS',
+      queryMode: 'PLAIN_TEXT',
+      decompositionWarning: '请确认结果是否覆盖完整问题',
+    } as MsgDataType;
+
+    render(<ChatItem msg="查询问题" msgData={data} isSimpleMode />);
+
+    expect(await screen.findByText('请确认结果是否覆盖完整问题')).toBeInTheDocument();
+  });
+
+  it('shows the coverage warning even when fallback parsing fails', async () => {
+    jest.spyOn(service, 'chatParse').mockResolvedValue({
+      code: 200,
+      data: {
+        state: 'FAILED',
+        decompositionWarning: '拆解未完成，请核对问题覆盖范围',
+      },
+    } as never);
+
+    render(<ChatItem msg="查询问题" isSimpleMode />);
+
+    expect(await screen.findByText('拆解未完成，请核对问题覆盖范围')).toBeInTheDocument();
   });
 });

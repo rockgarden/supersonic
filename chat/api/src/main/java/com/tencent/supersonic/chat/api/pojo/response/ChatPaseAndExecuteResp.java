@@ -52,4 +52,15 @@ public class ChatPaseAndExecuteResp {
 
     private String errorMsg;
 
+    private List<QueryResult> relatedResults;
+
+    private String decompositionStatus;
+
+    private String decompositionWarning;
+
+    private Integer subQuestionId;
+
+    private String subQuestionText;
+
+    private Long subQuestionDataSetId;
 }

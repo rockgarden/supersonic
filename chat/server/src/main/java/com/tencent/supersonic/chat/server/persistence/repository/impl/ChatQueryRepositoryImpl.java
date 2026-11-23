@@ -149,7 +149,7 @@ public class ChatQueryRepositoryImpl implements ChatQueryRepository {
         chatQueryDO.setQueryText(chatParseReq.getQueryText());
         chatQueryDO.setAgentId(chatParseReq.getAgentId());
         chatQueryDO.setQueryResult("{}");
-        chatQueryDO.setQueryState(1);
+        chatQueryDO.setQueryState(chatParseReq.isDecompositionChild() ? 0 : 1);
         try {
             chatQueryDOMapper.insert(chatQueryDO);
         } catch (Exception e) {

@@ -36,6 +36,10 @@ With these ideas in mind, we develop SuperSonic as a practical reference impleme
 - Built-in support for input auto-completion, multi-turn conversation as well as post-query recommendation
 - Built-in support for three-level data access control: dataset-level, column-level and row-level
 
+### Multi-dataset decomposition
+
+When `QUERY_DECOMPOSE` is enabled with a configured model, questions can be split into separate dataset queries. Results are not aggregated across datasets; check that all parts of the question are covered. The interface warns when recall is insufficient or decomposition is incomplete. Dependent questions currently require a single upstream row. Request filters must be identifiable in each child dataset; incompatible branches fail rather than silently dropping filters.
+
 ## Extensible Components
 
 The high-level architecture and main process flow is as follows:

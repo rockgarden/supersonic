@@ -13,6 +13,7 @@ import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.common.pojo.Text2SQLExemplar;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
 import com.tencent.supersonic.common.pojo.enums.Text2SQLType;
+import com.tencent.supersonic.common.pojo.enums.FilterOperatorEnum;
 import com.tencent.supersonic.common.service.impl.ExemplarServiceImpl;
 import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.common.util.ContextUtils;
@@ -25,6 +26,8 @@ import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
 import com.tencent.supersonic.headless.api.pojo.SubQuestion;
 import com.tencent.supersonic.headless.api.pojo.enums.MapModeEnum;
 import com.tencent.supersonic.headless.api.pojo.request.QueryNLReq;
+import com.tencent.supersonic.headless.api.pojo.request.QueryFilter;
+import com.tencent.supersonic.headless.api.pojo.request.QueryFilters;
 import com.tencent.supersonic.headless.api.pojo.response.MapResp;
 import com.tencent.supersonic.headless.api.pojo.response.ParseResp;
 import com.tencent.supersonic.headless.api.pojo.response.QueryState;
@@ -57,7 +60,7 @@ public class NL2SQLParser implements ChatQueryParser {
     private static final Logger keyPipelineLog = LoggerFactory.getLogger("keyPipeline");
 
     public static final String APP_KEY_MULTI_TURN = "REWRITE_MULTI_TURN";
-    public static final String APP_KEY_QUERY_DECOMPOSE = "QUERY_DECOMPOSE";
+    public static final String APP_KEY_QUERY_DECOMPOSE = QueryNLReq.APP_KEY_QUERY_DECOMPOSE;
     private static final int MAX_DECOMPOSE_DATASETS = 8;
     private static final int MAX_DECOMPOSE_SUBQUESTIONS = 8;
     private static final int MAX_DECOMPOSE_QUESTION_LENGTH = 2000;
@@ -228,6 +231,18 @@ public class NL2SQLParser implements ChatQueryParser {
           parseOriginal(parseContext);
       }
       attachPendingSubQuestions(parseContext);
+      if (StringUtils.isNotBlank(parseContext.getDecompositionWarning())) {
+          parseContext.getResponse().setDecompositionWarning(parseContext.getDecompositionWarning());
+          for (SemanticParseInfo parse : parseContext.getResponse().getSelectedParses()) {
+              if (parse.getProperties() == null) {
+                  parse.setProperties(new HashMap<>());
+              }
+              parse.getProperties().put("decompositionWarning", parseContext.getDecompositionWarning());
+              if (parseContext.getResponse().isDecompositionUncertain()) {
+                  parse.getProperties().put("decompositionUncertain", true);
+              }
+          }
+      }
     }
 
 
@@ -404,6 +419,8 @@ public class NL2SQLParser implements ChatQueryParser {
             log.info("QUERY_DECOMPOSE skipped: {}", skipReason);
             return false;
         }
+        parseContext.setDecompositionWarning(
+                "多数据集拆解未完成，已使用原有解析；请确认结果是否覆盖完整问题。");
 
         ChatApp decomposeApp = parseContext.getAgent().getChatAppConfig()
                 .get(APP_KEY_QUERY_DECOMPOSE);
@@ -484,9 +501,28 @@ public class NL2SQLParser implements ChatQueryParser {
                 log.warn("QUERY_DECOMPOSE rejected model output: {}", validationError);
                 return false;
             }
+            for (SubQuestion subQuestion : subQuestions) {
+                subQuestion.setPendingSubQuestions(new ArrayList<>());
+                subQuestion.setQueryFilters(queryNLReq.getQueryFilters());
+                DataSetSchema schema = candidates.stream()
+                        .filter(candidate -> candidate.getDataSetId().equals(subQuestion.getDataSetId()))
+                        .map(DataSetCandidateInfo::getDataSetSchema).findFirst().orElse(null);
+                String filterError = validateChildFilters(queryNLReq.getQueryFilters(), schema);
+                if (filterError != null) {
+                    subQuestion.setCannotAnswerReason(filterError);
+                }
+            }
             linkDependentSubQuestions(subQuestions);
 
-            return parseSubQuestions(parseContext, queryNLReq, subQuestions, chatLayerService);
+            boolean parsed = parseSubQuestions(parseContext, queryNLReq, subQuestions, chatLayerService);
+            if (parsed) {
+                boolean uncertain = subQuestions.size() == 1;
+                parseContext.getResponse().setDecompositionUncertain(uncertain);
+                parseContext.setDecompositionWarning(uncertain
+                        ? "仅识别出一个子问题，无法确认是否覆盖完整问题，请核对结果。"
+                        : null);
+            }
+            return parsed;
         } catch (Exception e) {
             log.warn("QUERY_DECOMPOSE failed; falling back to the existing parser path", e);
             return false;
@@ -661,6 +697,40 @@ public class NL2SQLParser implements ChatQueryParser {
         return null;
     }
 
+    String validateChildFilters(QueryFilters filters, DataSetSchema schema) {
+        if (filters == null || CollectionUtils.isEmpty(filters.getFilters())) {
+            return null;
+        }
+        List<SchemaElement> elements = new ArrayList<>();
+        if (schema != null) {
+            if (schema.getMetrics() != null) {
+                elements.addAll(schema.getMetrics());
+            }
+            if (schema.getDimensions() != null) {
+                elements.addAll(schema.getDimensions());
+            }
+        }
+        for (QueryFilter filter : filters.getFilters()) {
+            if (filter == null || StringUtils.isBlank(filter.getName())
+                    || filter.getOperator() == FilterOperatorEnum.SQL_PART
+                    || filter.getOperator() == FilterOperatorEnum.EXISTS) {
+                return "无法确定筛选条件是否适用于该数据集";
+            }
+            boolean matched = elements.stream().filter(Objects::nonNull).anyMatch(element ->
+                    (filter.getElementID() == null
+                            || filter.getElementID().equals(element.getId()))
+                    && (StringUtils.equalsIgnoreCase(filter.getName(), element.getName())
+                            || StringUtils.equalsIgnoreCase(filter.getName(), element.getBizName())
+                            || (element.getAlias() != null && element.getAlias().stream()
+                                    .anyMatch(alias -> StringUtils.equalsIgnoreCase(
+                                            filter.getName(), alias)))));
+            if (!matched) {
+                return "筛选条件无法应用于该数据集: " + filter.getName();
+            }
+        }
+        return null;
+    }
+
     private boolean parseSubQuestions(ParseContext parseContext, QueryNLReq originalRequest,
             List<SubQuestion> subQuestions, ChatLayerService chatLayerService) {
         List<SubQuestionGroup> groups = new ArrayList<>();
@@ -737,6 +807,19 @@ public class NL2SQLParser implements ChatQueryParser {
         }
 
         if (CollectionUtils.isEmpty(allParses)) {
+            if (originalRequest.getQueryFilters() != null
+                    && CollectionUtils.isNotEmpty(originalRequest.getQueryFilters().getFilters())) {
+                String errors = groups.stream()
+                        .filter(group -> StringUtils.isNotBlank(group.getErrorMsg()))
+                        .map(group -> "子问题 " + group.getSubQuestionId() + ": " + group.getErrorMsg())
+                        .collect(Collectors.joining("; "));
+                ChatParseResp response = parseContext.getResponse();
+                response.setState(ParseResp.ParseState.FAILED);
+                response.setDecompositionStatus("FAILED");
+                response.setErrorMsg(StringUtils.defaultIfBlank(errors,
+                        "无法在子问题中安全应用筛选条件"));
+                return true;
+            }
             log.warn("QUERY_DECOMPOSE produced no executable candidates; falling back to the "
                     + "existing parser path");
             return false;
@@ -748,6 +831,9 @@ public class NL2SQLParser implements ChatQueryParser {
             }
             SubQuestionGroup upstream = groups.get(dependent.getDependsOn() - 1);
             SubQuestionGroup group = groups.get(dependent.getId() - 1);
+            if (group.getStatus() == SubQuestionGroup.GroupStatus.FAILED) {
+                continue;
+            }
             if (upstream.getStatus() == SubQuestionGroup.GroupStatus.PENDING) {
                 continue;
             }
@@ -810,7 +896,8 @@ public class NL2SQLParser implements ChatQueryParser {
 
     void linkDependentSubQuestions(List<SubQuestion> subQuestions) {
         for (SubQuestion subQuestion : subQuestions) {
-            if (subQuestion.getDependsOn() == null) {
+            if (subQuestion.getDependsOn() == null
+                    || StringUtils.isNotBlank(subQuestion.getCannotAnswerReason())) {
                 continue;
             }
             SubQuestion upstream = subQuestions.get(subQuestion.getDependsOn() - 1);

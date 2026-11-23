@@ -19,6 +19,7 @@ import java.util.Set;
 
 @Data
 public class QueryNLReq extends SemanticQueryReq implements Serializable {
+    public static final String APP_KEY_QUERY_DECOMPOSE = "QUERY_DECOMPOSE";
     private Long queryId;
     private String queryText;
     private Set<Long> dataSetIds = Sets.newHashSet();

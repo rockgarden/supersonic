@@ -25,7 +25,7 @@ public class QueryRecommendProcessor implements ParseResultProcessor {
 
     @Override
     public boolean accept(ParseContext parseContext) {
-        return true;
+        return !parseContext.getRequest().isDecompositionChild();
     }
 
     @Override

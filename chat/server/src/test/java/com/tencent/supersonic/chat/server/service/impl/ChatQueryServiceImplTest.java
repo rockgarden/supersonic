@@ -2,11 +2,32 @@ package com.tencent.supersonic.chat.server.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tencent.supersonic.chat.api.pojo.request.ChatExecuteReq;
+import com.tencent.supersonic.chat.api.pojo.request.ChatParseReq;
+import com.tencent.supersonic.chat.api.pojo.request.ChatPaseAndExecuteReq;
+import com.tencent.supersonic.chat.api.pojo.response.ChatPaseAndExecuteResp;
+import com.tencent.supersonic.chat.api.pojo.response.ChatParseResp;
 import com.tencent.supersonic.chat.api.pojo.response.QueryResult;
+import com.tencent.supersonic.chat.server.persistence.dataobject.DictDO;
+import com.tencent.supersonic.chat.server.persistence.dataobject.ChatQueryDO;
+import com.tencent.supersonic.chat.server.persistence.mapper.ChatQueryDOMapper;
+import com.tencent.supersonic.chat.server.persistence.repository.impl.ChatQueryRepositoryImpl;
+import com.tencent.supersonic.chat.server.pojo.ParseContext;
+import com.tencent.supersonic.chat.server.processor.parse.QueryRecommendProcessor;
+import com.tencent.supersonic.chat.server.service.ChatManageService;
+import com.tencent.supersonic.common.pojo.User;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementType;
+import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
+import com.tencent.supersonic.headless.api.pojo.SubQuestion;
+import com.tencent.supersonic.headless.api.pojo.request.QueryFilter;
+import com.tencent.supersonic.headless.api.pojo.request.QueryFilters;
+import com.tencent.supersonic.headless.api.pojo.response.QueryState;
+import com.tencent.supersonic.headless.api.pojo.response.SubQuestionGroup;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -14,10 +35,22 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class ChatQueryServiceImplTest {
 
@@ -46,6 +79,223 @@ class ChatQueryServiceImplTest {
 
         assertEquals("搜索页", service.extractDependencySlot(result, "页面"));
         assertEquals("搜索页", service.extractDependencySlot(result, "page"));
+    }
+
+    @Test
+    void doesNotUseOnlyTheFirstRowOfASetValuedDependency() {
+        QueryResult result = new QueryResult();
+        result.setQueryResults(Arrays.asList(Collections.singletonMap("page", "first"),
+                Collections.singletonMap("page", "second")));
+
+        assertNull(service.extractDependencySlot(result, "page"));
+    }
+
+    @Test
+    void executesEachStoredGroupUsingItsOriginalParseId() {
+        ChatManageService manageService = mock(ChatManageService.class);
+        ChatQueryServiceImpl executingService = spy(new ChatQueryServiceImpl());
+        ThreadPoolExecutor executor = executor();
+        try {
+            ReflectionTestUtils.setField(executingService, "chatManageService", manageService);
+            ReflectionTestUtils.setField(executingService, "chatExecutor", executor);
+            ChatParseReq request = request();
+            storedQuery(manageService, request);
+            SubQuestionGroup first = group(1, 10L, SubQuestionGroup.GroupStatus.SUCCEEDED);
+            SubQuestionGroup second = group(2, 20L, SubQuestionGroup.GroupStatus.SUCCEEDED);
+            SemanticParseInfo firstParse = parse(1, 1, 10L);
+            SemanticParseInfo secondParse = parse(2, 2, 20L);
+            firstParse.getProperties().put("subQuestionGroups", Arrays.asList(first, second));
+            when(manageService.getParseInfos(7L)).thenReturn(Arrays.asList(firstParse, secondParse));
+            doAnswer(invocation -> {
+                ChatExecuteReq executeReq = invocation.getArgument(0);
+                QueryResult result = new QueryResult();
+                result.setQueryState(QueryState.SUCCESS);
+                result.setTextResult("parse-" + executeReq.getParseId());
+                return result;
+            }).when(executingService).execute(any(ChatExecuteReq.class));
+
+            QueryResult result = executingService.executeDecomposed(request);
+
+            assertEquals("parse-1", result.getTextResult());
+            assertEquals("parse-2", result.getRelatedResults().get(0).getTextResult());
+            assertEquals(2, secondParse.getId());
+            assertEquals("SUCCEEDED", result.getDecompositionStatus());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void preservesPrimaryBranchDependencyResultsWhenAggregating() {
+        ChatManageService manageService = mock(ChatManageService.class);
+        ChatQueryServiceImpl executingService = spy(new ChatQueryServiceImpl());
+        ThreadPoolExecutor executor = executor();
+        try {
+            ReflectionTestUtils.setField(executingService, "chatManageService", manageService);
+            ReflectionTestUtils.setField(executingService, "chatExecutor", executor);
+            ChatParseReq request = request();
+            storedQuery(manageService, request);
+            SubQuestionGroup first = group(1, 10L, SubQuestionGroup.GroupStatus.SUCCEEDED);
+            SubQuestionGroup dependent = group(2, 20L, SubQuestionGroup.GroupStatus.PENDING);
+            SemanticParseInfo firstParse = parse(1, 1, 10L);
+            firstParse.getProperties().put("subQuestionGroups", Arrays.asList(first, dependent));
+            when(manageService.getParseInfos(7L)).thenReturn(Collections.singletonList(firstParse));
+            doAnswer(invocation -> {
+                QueryResult child = new QueryResult();
+                child.setSubQuestionId(2);
+                child.setQueryState(QueryState.SUCCESS);
+                child.setDecompositionStatus("SUCCEEDED");
+                QueryResult result = new QueryResult();
+                result.setQueryState(QueryState.SUCCESS);
+                result.setRelatedResults(Collections.singletonList(child));
+                return result;
+            }).when(executingService).execute(any(ChatExecuteReq.class));
+
+            QueryResult result = executingService.executeDecomposed(request);
+
+            assertEquals(1, result.getRelatedResults().size());
+            assertEquals(2, result.getRelatedResults().get(0).getSubQuestionId());
+            assertEquals("SUCCEEDED", result.getDecompositionStatus());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void keepsFailedDependenciesAndOtherFailedGroupsWithoutDuplicates() {
+        ChatManageService manageService = mock(ChatManageService.class);
+        ChatQueryServiceImpl executingService = spy(new ChatQueryServiceImpl());
+        ThreadPoolExecutor executor = executor();
+        try {
+            ReflectionTestUtils.setField(executingService, "chatManageService", manageService);
+            ReflectionTestUtils.setField(executingService, "chatExecutor", executor);
+            ChatParseReq request = request();
+            storedQuery(manageService, request);
+            SemanticParseInfo parse = parse(1, 1, 10L);
+            parse.getProperties().put("subQuestionGroups", Arrays.asList(
+                    group(1, 10L, SubQuestionGroup.GroupStatus.SUCCEEDED),
+                    group(2, 20L, SubQuestionGroup.GroupStatus.PENDING),
+                    group(3, 30L, SubQuestionGroup.GroupStatus.FAILED)));
+            when(manageService.getParseInfos(7L)).thenReturn(Collections.singletonList(parse));
+            doAnswer(invocation -> {
+                QueryResult failed = new QueryResult();
+                failed.setSubQuestionId(2);
+                failed.setQueryState(QueryState.INVALID);
+                QueryResult result = new QueryResult();
+                result.setQueryState(QueryState.SUCCESS);
+                result.setRelatedResults(Collections.singletonList(failed));
+                return result;
+            }).when(executingService).execute(any(ChatExecuteReq.class));
+
+            QueryResult result = executingService.executeDecomposed(request);
+
+            assertEquals("PARTIAL", result.getDecompositionStatus());
+            assertEquals(2, result.getRelatedResults().size());
+            assertEquals(2, result.getRelatedResults().get(0).getSubQuestionId());
+            assertEquals(3, result.getRelatedResults().get(1).getSubQuestionId());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void singleSubquestionWithUncertainCoverageRemainsPartialAfterReloading() {
+        ChatManageService manageService = mock(ChatManageService.class);
+        ChatQueryServiceImpl executingService = spy(new ChatQueryServiceImpl());
+        ThreadPoolExecutor executor = executor();
+        try {
+            ReflectionTestUtils.setField(executingService, "chatManageService", manageService);
+            ReflectionTestUtils.setField(executingService, "chatExecutor", executor);
+            ChatParseReq request = request();
+            storedQuery(manageService, request);
+            SemanticParseInfo parse = parse(1, 1, 10L);
+            parse.getProperties().put("subQuestionGroups", Collections.singletonList(
+                    group(1, 10L, SubQuestionGroup.GroupStatus.SUCCEEDED)));
+            parse.getProperties().put("decompositionUncertain", true);
+            parse.getProperties().put("decompositionWarning", "请核对覆盖范围");
+            when(manageService.getParseInfos(7L)).thenReturn(Collections.singletonList(parse));
+            doAnswer(invocation -> {
+                QueryResult result = new QueryResult();
+                result.setQueryState(QueryState.SUCCESS);
+                return result;
+            }).when(executingService).execute(any(ChatExecuteReq.class));
+
+            QueryResult result = executingService.executeDecomposed(request);
+
+            assertEquals("PARTIAL", result.getDecompositionStatus());
+            assertEquals("请核对覆盖范围", result.getDecompositionWarning());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void encapsulatedApiKeepsDecompositionResults() {
+        ChatManageService manageService = mock(ChatManageService.class);
+        ChatQueryServiceImpl executingService = spy(new ChatQueryServiceImpl());
+        ReflectionTestUtils.setField(executingService, "chatManageService", manageService);
+        when(manageService.addChat(any(), any(), any())).thenReturn(3L);
+        doAnswer(invocation -> Collections.emptyList()).when(executingService).search(any());
+        QueryResult child = new QueryResult();
+        child.setSubQuestionId(2);
+        QueryResult parent = new QueryResult();
+        parent.setSubQuestionId(1);
+        parent.setDecompositionStatus("PARTIAL");
+        parent.setDecompositionWarning("请核对覆盖范围");
+        parent.setRelatedResults(Collections.singletonList(child));
+        doAnswer(invocation -> parent).when(executingService).parseAndExecute(any(ChatParseReq.class));
+        DictDO agent = new DictDO();
+        agent.setLabel("theme");
+        agent.setValue("4");
+        ChatPaseAndExecuteReq request = new ChatPaseAndExecuteReq();
+        request.setTheme("theme");
+        request.setQuery("question");
+
+        ChatPaseAndExecuteResp response = ReflectionTestUtils.invokeMethod(executingService,
+                "processSingleRequest", request, Collections.singletonList(agent), User.get(1L, "user"));
+
+        assertEquals("PARTIAL", response.getDecompositionStatus());
+        assertEquals("请核对覆盖范围", response.getDecompositionWarning());
+        assertEquals(1, response.getSubQuestionId());
+        assertEquals(2, response.getRelatedResults().get(0).getSubQuestionId());
+    }
+
+    @Test
+    void parseAndExecuteReportsFailedDecompositionWithoutExecuting() {
+        ChatQueryServiceImpl executingService = spy(new ChatQueryServiceImpl());
+        ChatParseResp parseResponse = new ChatParseResp(7L);
+        parseResponse.setDecompositionStatus("FAILED");
+        parseResponse.setErrorMsg("筛选条件无法应用于该数据集");
+        doAnswer(invocation -> parseResponse).when(executingService).parse(any(ChatParseReq.class));
+
+        QueryResult result = executingService.parseAndExecute(request());
+
+        assertEquals(QueryState.INVALID, result.getQueryState());
+        assertEquals("筛选条件无法应用于该数据集", result.getErrorMsg());
+        verify(executingService, never()).execute(any(ChatExecuteReq.class));
+    }
+
+    @Test
+    void dependentQueryRecordsStayHiddenAndDoNotWriteUserHistory() {
+        ChatQueryDOMapper mapper = mock(ChatQueryDOMapper.class);
+        ChatQueryRepositoryImpl repository = new ChatQueryRepositoryImpl();
+        ReflectionTestUtils.setField(repository, "chatQueryDOMapper", mapper);
+        ChatParseReq child = ChatParseReq.builder().queryText("child").chatId(3).agentId(4)
+                .user(User.get(1L, "user")).decompositionChild(true).build();
+        repository.createChatQuery(child);
+        ArgumentCaptor<ChatQueryDO> inserted = ArgumentCaptor.forClass(ChatQueryDO.class);
+        verify(mapper).insert(inserted.capture());
+        assertEquals(0, inserted.getValue().getQueryState());
+        assertFalse(new QueryRecommendProcessor().accept(new ParseContext(child, null)));
+
+        ChatManageService manageService = mock(ChatManageService.class);
+        ChatQueryServiceImpl executingService = new ChatQueryServiceImpl();
+        ReflectionTestUtils.setField(executingService, "chatManageService", manageService);
+        ChatExecuteReq execute = new ChatExecuteReq();
+        execute.setParseId(1);
+        execute.setDecompositionChild(true);
+        executingService.saveQueryResult(execute, new QueryResult());
+        verify(manageService, never()).saveQueryResult(any(), any());
     }
 
     @Test
@@ -90,9 +340,169 @@ class ChatQueryServiceImplTest {
         assertTrue(json.get(1).get("dimensions").isEmpty());
     }
 
+    @Test
+    void reportsMultipleUpstreamRowsWithoutExecutingAnIncompleteDependency() {
+        ChatManageService manageService = mock(ChatManageService.class);
+        ChatQueryServiceImpl executingService = spy(new ChatQueryServiceImpl());
+        ThreadPoolExecutor executor = executor();
+        try {
+            ReflectionTestUtils.setField(executingService, "chatManageService", manageService);
+            ReflectionTestUtils.setField(executingService, "chatExecutor", executor);
+            ChatParseReq request = request();
+            storedQuery(manageService, request);
+            SemanticParseInfo parse = parse(1, 1, 10L);
+            SubQuestion dependent = dependentQuestion();
+            parse.getProperties().put("pendingSubQuestions", Collections.singletonList(dependent));
+            parse.getProperties().put("subQuestionGroups", Arrays.asList(
+                    group(1, 10L, SubQuestionGroup.GroupStatus.SUCCEEDED),
+                    group(2, 20L, SubQuestionGroup.GroupStatus.PENDING)));
+            when(manageService.getParseInfos(7L)).thenReturn(Collections.singletonList(parse));
+            doAnswer(invocation -> {
+                QueryResult result = new QueryResult();
+                result.setQueryState(QueryState.SUCCESS);
+                result.setChatContext(parse);
+                result.setQueryResults(Arrays.asList(Collections.singletonMap("page", "one"),
+                        Collections.singletonMap("page", "two")));
+                return result;
+            }).when(executingService).execute(any(ChatExecuteReq.class));
+
+            QueryResult result = executingService.executeDecomposed(request);
+
+            assertEquals("PARTIAL", result.getDecompositionStatus());
+            assertEquals(1, result.getRelatedResults().size());
+            assertEquals(QueryState.INVALID, result.getRelatedResults().get(0).getQueryState());
+            assertTrue(result.getRelatedResults().get(0).getErrorMsg().contains("multiple rows"));
+            verify(executingService, never()).parse(any(ChatParseReq.class));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void reportsDependencyDepthLimitInsteadOfSilentlyDroppingTheBranch() {
+        SemanticParseInfo parse = parse(1, 1, 10L);
+        parse.getProperties().put("pendingSubQuestions",
+                Collections.singletonList(dependentQuestion()));
+        QueryResult upstream = result(Collections.singletonMap("page", "home"));
+        upstream.setChatContext(parse);
+
+        List<QueryResult> results = ReflectionTestUtils.invokeMethod(service,
+                "executePendingSubQuestions", request(), upstream, 2);
+
+        assertEquals(1, results.size());
+        assertEquals(QueryState.INVALID, results.get(0).getQueryState());
+        assertTrue(results.get(0).getErrorMsg().contains("depth"));
+    }
+
+    @Test
+    void dependentQueryUsesStoredFiltersInsteadOfExecutionRequestFilters() {
+        ChatManageService manageService = mock(ChatManageService.class);
+        ChatQueryServiceImpl executingService = spy(new ChatQueryServiceImpl());
+        ThreadPoolExecutor executor = executor();
+        try {
+            ReflectionTestUtils.setField(executingService, "chatManageService", manageService);
+            ReflectionTestUtils.setField(executingService, "chatExecutor", executor);
+            ChatParseReq request = request();
+            request.setQueryFilters(filters("changed"));
+            storedQuery(manageService, request);
+            SemanticParseInfo parse = parse(1, 1, 10L);
+            SubQuestion dependent = dependentQuestion();
+            dependent.setQueryFilters(filters("stored"));
+            parse.getProperties().put("pendingSubQuestions", Collections.singletonList(dependent));
+            parse.getProperties().put("subQuestionGroups", Arrays.asList(
+                    group(1, 10L, SubQuestionGroup.GroupStatus.SUCCEEDED),
+                    group(2, 20L, SubQuestionGroup.GroupStatus.PENDING)));
+            when(manageService.getParseInfos(7L)).thenReturn(Collections.singletonList(parse));
+            AtomicReference<ChatParseReq> childRequest = new AtomicReference<>();
+            doAnswer(invocation -> {
+                ChatParseReq child = invocation.getArgument(0);
+                childRequest.set(child);
+                com.tencent.supersonic.chat.api.pojo.response.ChatParseResp response =
+                        new com.tencent.supersonic.chat.api.pojo.response.ChatParseResp(8L);
+                response.getSelectedParses().add(parse(1, 2, 20L));
+                return response;
+            }).when(executingService).parse(any(ChatParseReq.class));
+            doAnswer(invocation -> {
+                ChatExecuteReq execute = invocation.getArgument(0);
+                QueryResult result = new QueryResult();
+                result.setQueryState(QueryState.SUCCESS);
+                if (execute.getQueryId().equals(7L)) {
+                    result.setChatContext(parse);
+                    result.setQueryResults(Collections.singletonList(
+                            Collections.singletonMap("page", "home")));
+                } else {
+                    assertTrue(execute.isDecompositionChild());
+                }
+                return result;
+            }).when(executingService).execute(any(ChatExecuteReq.class));
+
+            QueryResult result = executingService.executeDecomposed(request);
+
+            assertEquals("stored", childRequest.get().getQueryFilters().getFilters().get(0).getName());
+            assertTrue(childRequest.get().isDecompositionChild());
+            assertEquals("SUCCEEDED", result.getDecompositionStatus());
+            assertEquals(2, result.getRelatedResults().get(0).getSubQuestionId());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private SubQuestion dependentQuestion() {
+        SubQuestion subQuestion = new SubQuestion();
+        subQuestion.setId(2);
+        subQuestion.setDataSetId(20L);
+        subQuestion.setDependsOn(1);
+        subQuestion.setDependencySlot("page");
+        subQuestion.setRewrittenQuestion("查询 {{slot}}");
+        return subQuestion;
+    }
+
+    private QueryFilters filters(String name) {
+        QueryFilter filter = new QueryFilter();
+        filter.setName(name);
+        QueryFilters filters = new QueryFilters();
+        filters.setFilters(Collections.singletonList(filter));
+        return filters;
+    }
+
     private QueryResult result(Map<String, Object> row) {
         QueryResult result = new QueryResult();
         result.setQueryResults(Collections.singletonList(row));
         return result;
+    }
+
+    private ThreadPoolExecutor executor() {
+        return new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+    }
+
+    private ChatParseReq request() {
+        return ChatParseReq.builder().queryId(7L).queryText("question").chatId(3)
+                .agentId(4).user(User.get(1L, "user")).build();
+    }
+
+    private void storedQuery(ChatManageService manageService, ChatParseReq request) {
+        ChatQueryDO stored = new ChatQueryDO();
+        stored.setUserName(request.getUser().getName());
+        stored.setChatId(request.getChatId().longValue());
+        stored.setAgentId(request.getAgentId());
+        stored.setQueryText(request.getQueryText());
+        when(manageService.getChatQueryDO(7L)).thenReturn(stored);
+    }
+
+    private SubQuestionGroup group(int id, long dataSetId, SubQuestionGroup.GroupStatus status) {
+        SubQuestionGroup group = new SubQuestionGroup();
+        group.setSubQuestionId(id);
+        group.setDataSetId(dataSetId);
+        group.setRewrittenQuestion("question " + id);
+        group.setStatus(status);
+        return group;
+    }
+
+    private SemanticParseInfo parse(int parseId, int subQuestionId, long dataSetId) {
+        SemanticParseInfo parse = new SemanticParseInfo();
+        parse.setId(parseId);
+        parse.setDataSet(SchemaElement.builder().dataSetId(dataSetId).build());
+        parse.getProperties().put("subQuestionId", subQuestionId);
+        return parse;
     }
 }

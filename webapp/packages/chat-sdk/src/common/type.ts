@@ -153,6 +153,7 @@ export type MsgDataType = {
   textSummary: string;
   relatedResults?: MsgDataType[];
   decompositionStatus?: string;
+  decompositionWarning?: string;
   subQuestionId?: number;
   subQuestionText?: string;
   subQuestionDataSetId?: number;
@@ -174,6 +175,7 @@ export type ParseDataType = {
   similarSolvedQuery: SimilarQuestionType[];
   subQuestionGroups?: SubQuestionGroupType[];
   decompositionStatus?: string;
+  decompositionWarning?: string;
 };
 
 export type SubQuestionGroupType = {

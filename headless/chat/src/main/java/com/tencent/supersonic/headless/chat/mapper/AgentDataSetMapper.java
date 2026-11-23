@@ -4,6 +4,8 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.tencent.supersonic.common.util.ContextUtils;
+import com.tencent.supersonic.common.pojo.ChatApp;
+import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.DataSetCandidateInfo;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
@@ -11,6 +13,7 @@ import com.tencent.supersonic.headless.api.pojo.SchemaElementMatch;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementType;
 import com.tencent.supersonic.headless.api.pojo.SchemaMapInfo;
 import com.tencent.supersonic.headless.api.pojo.SemanticSchema;
+import com.tencent.supersonic.headless.api.pojo.request.QueryNLReq;
 import com.tencent.supersonic.headless.chat.ChatQueryContext;
 import com.tencent.supersonic.headless.chat.knowledge.MetaEmbeddingService;
 import dev.langchain4j.model.chat.ChatLanguageModel;
@@ -21,6 +24,7 @@ import com.tencent.supersonic.common.langchain4j.store.embedding.Retrieval;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.BeanUtils;
 
 import java.util.*;
 import java.util.regex.Pattern;
@@ -178,7 +182,7 @@ public class AgentDataSetMapper extends BaseMapper {
         }
 
         // Step 1: Use LLM to match datasets
-        List<DataSetCandidate> candidates = matchDataSets(queryText, semanticSchema);
+        List<DataSetCandidate> candidates = matchDataSets(queryText, semanticSchema, chatQueryContext);
         if (CollectionUtils.isEmpty(candidates)) {
             log.warn("No datasets matched by Agent for query: {}", queryText);
             return;
@@ -250,7 +254,8 @@ public class AgentDataSetMapper extends BaseMapper {
             chatQueryContext.setAgentSelectedDataSetIds(candidateIds);
             log.info("Agent preserved all {} datasets for QUERY_DECOMPOSE", candidateIds.size());
         } else if (candidates.size() > 1) {
-            Long bestDataSetId = refineBestDataset(candidates, queryText, semanticSchema);
+            Long bestDataSetId = refineBestDataset(candidates, queryText, semanticSchema,
+                    chatQueryContext);
            // log.warn("LLM semanticSchema: {}",JSONObject.toJSONString(semanticSchema));
 
             if (bestDataSetId == null) {
@@ -376,7 +381,8 @@ public class AgentDataSetMapper extends BaseMapper {
 
     // ==================== Step 1: Match datasets ====================
 
-    private List<DataSetCandidate> matchDataSets(String queryText, SemanticSchema semanticSchema) {
+    private List<DataSetCandidate> matchDataSets(String queryText, SemanticSchema semanticSchema,
+            ChatQueryContext context) {
         List<SchemaElement> allDataSets = null;
         try {
             allDataSets = semanticSchema.getDataSets();
@@ -386,12 +392,11 @@ public class AgentDataSetMapper extends BaseMapper {
             }
 
             StringBuilder datasetInfo = buildDatasetInfo(allDataSets, semanticSchema);
-            log.info("AgentDataSetMapper built datasetInfo:\n{}", datasetInfo);  // ← 加这行
             Map<String, Object> variable = new HashMap<>();
             variable.put("datasets", datasetInfo.toString());
             variable.put("query", queryText);
 
-            String response = callLLM(DATASET_MATCH_PROMPT, variable);
+            String response = callLLM(DATASET_MATCH_PROMPT, variable, context);
             List<DataSetCandidate> candidates = new ArrayList<>();
 
             if (StringUtils.isNotBlank(response)) {
@@ -622,7 +627,7 @@ public class AgentDataSetMapper extends BaseMapper {
     // ==================== Step 3: Match metrics/dimensions ====================
 
     private void matchMetricsAndDimensions(String queryText, DataSetSchema dataSetSchema,
-                                           Long dataSetId, SchemaMapInfo mapInfo) {
+            Long dataSetId, SchemaMapInfo mapInfo, ChatQueryContext context) {
         try {
             StringBuilder datasetInfo = buildMetricDimensionInfo(dataSetSchema);
 
@@ -630,7 +635,7 @@ public class AgentDataSetMapper extends BaseMapper {
             variable.put("dataset", datasetInfo.toString());
             variable.put("query", queryText);
 
-            String response = callLLM(METRIC_DIMENSION_MATCH_PROMPT, variable);
+            String response = callLLM(METRIC_DIMENSION_MATCH_PROMPT, variable, context);
             if (StringUtils.isBlank(response)) {
                 return;
             }
@@ -779,7 +784,7 @@ public class AgentDataSetMapper extends BaseMapper {
     // ==================== Step 4: Refine to best dataset ====================
 
     private Long refineBestDataset(List<DataSetCandidate> candidates, String queryText,
-                                   SemanticSchema semanticSchema) {
+            SemanticSchema semanticSchema, ChatQueryContext context) {
         try {
             // 第一步：从向量库搜索匹配的维度值
            /* Map<Long, Integer> dataSetDimValueHits = findMatchingDimensionValues(
@@ -803,7 +808,7 @@ public class AgentDataSetMapper extends BaseMapper {
             variable.put("candidates", candidateInfo.toString());
             variable.put("query", queryText);
 
-            String response = callLLM(REFINE_DATASET_PROMPT, variable);
+            String response = callLLM(REFINE_DATASET_PROMPT, variable, context);
             log.info("Agent refine response: {}", response);
 
             if (StringUtils.isNotBlank(response)) {
@@ -865,22 +870,31 @@ public class AgentDataSetMapper extends BaseMapper {
 
     // ==================== LLM invocation ====================
 
- /*   private String callLLM(String promptTemplate, Map<String, Object> variables) {
+    String callLLM(String promptTemplate, Map<String, Object> variables,
+            ChatQueryContext context) {
         Prompt prompt = PromptTemplate.from(promptTemplate).apply(variables);
-        ChatLanguageModel chatLanguageModel = ModelProvider.getChatModel();
-        String response = chatLanguageModel.generate(prompt.toUserMessage().singleText());
-        log.info("AgentDataSetMapper LLM query: {}, response: {}", variables.get("query"), response);
-        return response;
-    }*/
-
-    private String callLLM(String promptTemplate, Map<String, Object> variables) {
-        Prompt prompt = PromptTemplate.from(promptTemplate).apply(variables);
-        String fullPrompt = prompt.toUserMessage().singleText();
-        log.info("AgentDataSetMapper FULL PROMPT:\n{}", fullPrompt);
-        ChatLanguageModel chatLanguageModel = ModelProvider.getChatModel();
-        String response = chatLanguageModel.generate(fullPrompt);
-        log.info("AgentDataSetMapper LLM query: {}, response: {}", variables.get("query"), response);
-        return response;
+        QueryNLReq request = context.getRequest();
+        ChatApp app = request.getChatAppConfig() == null ? null
+                : request.getChatAppConfig().get(QueryNLReq.APP_KEY_QUERY_DECOMPOSE);
+        ChatLanguageModel chatLanguageModel;
+        if (request.isPreserveDataSetCandidates() || request.isDecompositionChild()
+                || (app != null && app.isEnable())) {
+            ChatModelConfig config = app == null ? null : app.getChatModelConfig();
+            if (app == null || !app.isEnable() || app.getChatModelId() == null || config == null
+                    || StringUtils.isBlank(config.getProvider())
+                    || StringUtils.isBlank(config.getBaseUrl())
+                    || StringUtils.isBlank(config.getModelName())
+                    || config.getTimeOut() == null || config.getTimeOut() <= 0) {
+                throw new IllegalStateException("Dataset mapping model configuration is incomplete");
+            }
+            ChatModelConfig bounded = new ChatModelConfig();
+            BeanUtils.copyProperties(config, bounded);
+            bounded.setTimeOut(Math.min(config.getTimeOut(), 30L));
+            chatLanguageModel = ModelProvider.getChatModel(bounded);
+        } else {
+            chatLanguageModel = ModelProvider.getChatModel();
+        }
+        return chatLanguageModel.generate(prompt.toUserMessage().singleText());
     }
 
     // ==================== Inner class ====================

@@ -10,6 +10,7 @@ import com.tencent.supersonic.common.config.EmbeddingConfig;
 import com.tencent.supersonic.common.langchain4j.provider.ModelProvider;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
+import com.tencent.supersonic.common.pojo.enums.FilterOperatorEnum;
 import com.tencent.supersonic.common.service.impl.ExemplarServiceImpl;
 import com.tencent.supersonic.common.util.ContextUtils;
 import com.tencent.supersonic.headless.api.pojo.DataSetCandidateInfo;
@@ -19,8 +20,11 @@ import com.tencent.supersonic.headless.api.pojo.SchemaMapInfo;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
 import com.tencent.supersonic.headless.api.pojo.SubQuestion;
 import com.tencent.supersonic.headless.api.pojo.request.QueryNLReq;
+import com.tencent.supersonic.headless.api.pojo.request.QueryFilter;
+import com.tencent.supersonic.headless.api.pojo.request.QueryFilters;
 import com.tencent.supersonic.headless.api.pojo.response.MapResp;
 import com.tencent.supersonic.headless.api.pojo.response.ParseResp;
+import com.tencent.supersonic.headless.api.pojo.response.SubQuestionGroup;
 import com.tencent.supersonic.headless.chat.parser.ParserConfig;
 import com.tencent.supersonic.headless.server.facade.service.ChatLayerService;
 import dev.langchain4j.data.message.AiMessage;
@@ -39,6 +43,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
@@ -102,6 +107,38 @@ class NL2SQLParserTest {
     }
 
     @Test
+    void requiresEachFilterToBelongToTheChildDataset() {
+        QueryFilter department = new QueryFilter();
+        department.setName("部门");
+        department.setElementID(5L);
+        QueryFilters filters = new QueryFilters();
+        filters.setFilters(Collections.singletonList(department));
+        DataSetSchema visits = new DataSetSchema();
+        visits.setDimensions(Collections.singleton(SchemaElement.builder().id(5L)
+                .name("部门").bizName("department").build()));
+        DataSetSchema singers = new DataSetSchema();
+        singers.setDimensions(Collections.singleton(SchemaElement.builder().id(6L)
+                .name("歌手").build()));
+
+        assertNull(parser.validateChildFilters(filters, visits));
+        assertTrue(parser.validateChildFilters(filters, singers).contains("部门"));
+        department.setOperator(FilterOperatorEnum.SQL_PART);
+        assertNotNull(parser.validateChildFilters(filters, visits));
+    }
+
+    @Test
+    void doesNotLinkAnUnanswerableDependencyForExecution() {
+        SubQuestion upstream = subQuestion(1, 10L, "Count orders");
+        SubQuestion dependent = subQuestion(2, 20L, "Find {{slot}}");
+        dependent.setDependsOn(1);
+        dependent.setCannotAnswerReason("筛选条件无法应用于该数据集");
+
+        parser.linkDependentSubQuestions(Arrays.asList(upstream, dependent));
+
+        assertTrue(upstream.getPendingSubQuestions().isEmpty());
+    }
+
+    @Test
     void acceptsThreeDatasetsForPageVisitStayTimeAndDepartmentQuestions() {
         DataSetCandidateInfo pageVisits = candidate(10L);
         DataSetCandidateInfo stayTime = candidate(20L);
@@ -127,18 +164,12 @@ class NL2SQLParserTest {
     }
 
     @Test
-    void acceptsModelDependencyArraysAndNormalizesTheSingleId() {
-        String malformedModelOutput = "["
-                + "{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"查询数据\",\"dependsOn\":[]},"
-                + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"查询 {{slot}}\","
-                + "\"dependsOn\":[1],\"dependencySlot\":\"store_id\"}]";
-
-        List<SubQuestion> subQuestions =
-                JSON.parseArray(malformedModelOutput, SubQuestion.class);
-
-        assertNull(subQuestions.get(0).getDependsOn());
-        assertEquals(Integer.valueOf(1), subQuestions.get(1).getDependsOn());
-        assertNull(parser.validateSubQuestions(subQuestions, candidates));
+    void rejectsMalformedModelDependencies() {
+        for (String value : Arrays.asList("[]", "[1,2]", "\"invalid\"", "1.5")) {
+            String output = "[{\"id\":1,\"dataSetId\":10,"
+                    + "\"rewrittenQuestion\":\"查询数据\",\"dependsOn\":" + value + "}]";
+            assertThrows(RuntimeException.class, () -> JSON.parseArray(output, SubQuestion.class));
+        }
     }
 
     @Test
@@ -233,6 +264,24 @@ class NL2SQLParserTest {
     }
 
     @Test
+    void doesNotTreatComplementarySubquestionsAsFeedbackAlternatives() {
+        ChatParseResp response = new ChatParseResp(1L);
+        response.getSelectedParses().add(new SemanticParseInfo());
+        response.getSelectedParses().add(new SemanticParseInfo());
+        ParseContext context = new ParseContext(ChatParseReq.builder().build(), response);
+        Agent agent = new Agent();
+        agent.setEnableFeedback(1);
+        context.setAgent(agent);
+        assertTrue(context.needFeedback());
+
+        response.getSubQuestionGroups().add(new SubQuestionGroup());
+        assertFalse(context.needFeedback());
+        response.getSubQuestionGroups().clear();
+        context.getRequest().setDecompositionChild(true);
+        assertFalse(context.needFeedback());
+    }
+
+    @Test
     void decomposesIndependentQuestionsAndParsesEachInItsOwnDataset() {
         String question = "分别查询过去30天访问次数最高的部门top3、周杰伦播放量";
         ChatParseReq request = ChatParseReq.builder().queryText(question).queryId(1L).build();
@@ -255,8 +304,12 @@ class NL2SQLParserTest {
         }
 
         ChatLayerService service = mock(ChatLayerService.class);
-        when(service.map(any(QueryNLReq.class)))
-                .thenReturn(new MapResp(question, new SchemaMapInfo(), candidates));
+        when(service.map(any(QueryNLReq.class))).thenReturn(
+                new MapResp(question, new SchemaMapInfo(), candidates),
+                new MapResp(question, new SchemaMapInfo(), candidates),
+                new MapResp(question, new SchemaMapInfo(), Collections.singletonList(candidates.get(0))),
+                new MapResp(question, new SchemaMapInfo(), candidates),
+                new MapResp(question, new SchemaMapInfo(), candidates));
         when(service.parse(any(QueryNLReq.class))).thenAnswer(invocation -> {
             QueryNLReq child = invocation.getArgument(0);
             SemanticParseInfo parse = new SemanticParseInfo();
@@ -276,9 +329,18 @@ class NL2SQLParserTest {
         when(exemplars.recallExemplars(anyString(), anyString(), anyInt()))
                 .thenReturn(Collections.emptyList());
         ChatLanguageModel model = mock(ChatLanguageModel.class);
-        when(model.generate(any(UserMessage.class))).thenReturn(Response.from(AiMessage.from(
-                "[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"过去30天访问次数最高的部门top3\"},"
-                + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"周杰伦播放量\"}]")));
+        when(model.generate(any(UserMessage.class))).thenReturn(
+                Response.from(AiMessage.from(
+                        "[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"过去30天访问次数最高的部门top3\"},"
+                        + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"周杰伦播放量\"}]")),
+                Response.from(AiMessage.from(
+                        "[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"过去30天访问次数最高的部门top3\"}]")),
+                Response.from(AiMessage.from(
+                        "[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"访问次数\"},"
+                        + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"播放量\"}]")),
+                Response.from(AiMessage.from(
+                        "[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"访问次数\"},"
+                        + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"播放量\"}]")));
 
         try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
                 MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
@@ -289,17 +351,68 @@ class NL2SQLParserTest {
             provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
                     .thenReturn(model);
             parser.parse(context);
+            ChatParseResp singleResponse = new ChatParseResp(2L);
+            ParseContext singleContext = new ParseContext(request, singleResponse);
+            singleContext.setAgent(agent);
+            singleContext.setAgentEnabled(true);
+            parser.parse(singleContext);
+            assertTrue(singleResponse.isDecompositionUncertain());
+            assertNotNull(singleResponse.getDecompositionWarning());
+            assertEquals(true, singleResponse.getSelectedParses().get(0)
+                    .getProperties().get("decompositionUncertain"));
+
+            ChatParseReq fallbackRequest = ChatParseReq.builder().queryText(question)
+                    .queryId(3L).build();
+            ParseContext fallback = new ParseContext(fallbackRequest, new ChatParseResp(3L));
+            fallback.setAgent(agent);
+            fallback.setAgentEnabled(true);
+            parser.parse(fallback);
+            assertNotNull(fallback.getResponse().getDecompositionWarning());
+            assertNotNull(fallback.getResponse().getSelectedParses().get(0)
+                    .getProperties().get("decompositionWarning"));
+
+            QueryFilter unsupported = new QueryFilter();
+            unsupported.setName("不存在的筛选字段");
+            QueryFilters filters = new QueryFilters();
+            filters.setFilters(Collections.singletonList(unsupported));
+            ChatParseReq filteredRequest = ChatParseReq.builder().queryText(question)
+                    .queryId(4L).queryFilters(filters).build();
+            ParseContext filtered = new ParseContext(filteredRequest, new ChatParseResp(4L));
+            filtered.setAgent(agent);
+            filtered.setAgentEnabled(true);
+            parser.parse(filtered);
+            assertEquals(ParseResp.ParseState.FAILED, filtered.getResponse().getState());
+            assertTrue(filtered.getResponse().getErrorMsg().contains("子问题 1"));
+            assertTrue(filtered.getResponse().getErrorMsg().contains("子问题 2"));
+
+            candidates.get(0).getDataSetSchema().setDimensions(Collections.singleton(
+                    SchemaElement.builder().id(5L).name("部门").build()));
+            unsupported.setName("部门");
+            ChatParseReq mixedRequest = ChatParseReq.builder().queryText(question)
+                    .queryId(5L).queryFilters(filters).build();
+            ParseContext mixed = new ParseContext(mixedRequest, new ChatParseResp(5L));
+            mixed.setAgent(agent);
+            mixed.setAgentEnabled(true);
+            parser.parse(mixed);
+            assertEquals("PARTIAL", mixed.getResponse().getDecompositionStatus());
+            assertEquals(SubQuestionGroup.GroupStatus.SUCCEEDED,
+                    mixed.getResponse().getSubQuestionGroups().get(0).getStatus());
+            assertEquals(SubQuestionGroup.GroupStatus.FAILED,
+                    mixed.getResponse().getSubQuestionGroups().get(1).getStatus());
+            assertTrue(mixed.getResponse().getSubQuestionGroups().get(1).getErrorMsg()
+                    .contains("部门"));
         }
 
         ArgumentCaptor<QueryNLReq> mapped = ArgumentCaptor.forClass(QueryNLReq.class);
-        verify(service).map(mapped.capture());
-        assertTrue(mapped.getValue().isPreserveDataSetCandidates());
+        verify(service, times(5)).map(mapped.capture());
+        assertTrue(mapped.getAllValues().stream().allMatch(QueryNLReq::isPreserveDataSetCandidates));
         ArgumentCaptor<QueryNLReq> children = ArgumentCaptor.forClass(QueryNLReq.class);
-        verify(service, times(2)).parse(children.capture());
+        verify(service, times(6)).parse(children.capture());
         assertEquals(Arrays.asList(10L, 20L), Arrays.asList(
                 children.getAllValues().get(0).getDataSetId(),
                 children.getAllValues().get(1).getDataSetId()));
-        assertTrue(children.getAllValues().stream().allMatch(QueryNLReq::isDecompositionChild));
+        assertTrue(children.getAllValues().subList(0, 3).stream()
+                .allMatch(QueryNLReq::isDecompositionChild));
         assertTrue(children.getAllValues().stream()
                 .noneMatch(QueryNLReq::isPreserveDataSetCandidates));
         assertEquals("SUCCEEDED", response.getDecompositionStatus());

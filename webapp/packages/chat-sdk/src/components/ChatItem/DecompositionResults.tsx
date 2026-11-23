@@ -57,7 +57,7 @@ const DecompositionResults: React.FC<Props> = ({
         type={isPartial ? 'warning' : 'info'}
         showIcon
         message={isPartial ? '多数据集查询部分完成' : '多数据集查询结果'}
-        description="以下子问题分别查询各自的数据集；结果独立展示，不进行跨数据集汇总或对比。"
+        description="以下子问题分别查询各自的数据集；结果独立展示，不进行跨数据集汇总或对比。请核对是否覆盖完整问题。"
       />
       {executionError && (
         <Alert

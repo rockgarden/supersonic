@@ -19,4 +19,5 @@ public class ChatExecuteReq {
     private String queryText;
     private boolean saveAnswer;
     private boolean streamingResult;
+    private boolean decompositionChild;
 }

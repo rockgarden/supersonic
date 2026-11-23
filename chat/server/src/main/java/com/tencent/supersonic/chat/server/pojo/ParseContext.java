@@ -13,6 +13,7 @@ public class ParseContext {
     private ChatParseResp response;
     private Agent agent;
     private boolean isAgentEnabled;
+    private String decompositionWarning;
 
     public ParseContext(ChatParseReq request, ChatParseResp response) {
         this.request = request;
@@ -29,8 +30,10 @@ public class ParseContext {
     }
 
     public boolean needFeedback() {
-        return agent.enableFeedback() && (Objects.isNull(request.getSelectedParse())
-                && response.getSelectedParses().size() > 1);
+        return agent.enableFeedback() && !request.isDecompositionChild()
+                && (Objects.isNull(request.getSelectedParse())
+                && response.getSelectedParses().size() > 1
+                && response.getSubQuestionGroups().isEmpty());
     }
 
     public boolean needLLMParse() {
