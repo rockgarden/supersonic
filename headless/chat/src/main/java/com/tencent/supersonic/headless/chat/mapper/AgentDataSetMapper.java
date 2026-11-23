@@ -4,6 +4,7 @@ import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONObject;
 import com.tencent.supersonic.common.util.ContextUtils;
+import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
@@ -24,6 +25,8 @@ import com.tencent.supersonic.common.langchain4j.store.embedding.Retrieval;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.BeanUtils;
 
 import java.util.*;
@@ -37,6 +40,8 @@ import java.util.stream.Collectors;
  */
 @Slf4j
 public class AgentDataSetMapper extends BaseMapper {
+
+    private static final Logger keyPipelineLog = LoggerFactory.getLogger("keyPipeline");
 
    /* private static final String DATASET_MATCH_PROMPT = ""
             + "#Role: You are a professional data analyst."
@@ -894,7 +899,10 @@ public class AgentDataSetMapper extends BaseMapper {
         } else {
             chatLanguageModel = ModelProvider.getChatModel();
         }
-        return chatLanguageModel.generate(prompt.toUserMessage().singleText());
+        String response = chatLanguageModel.generate(prompt.toUserMessage().singleText());
+        KeyPipelineLogUtils.logModelCall(keyPipelineLog, "AgentDataSetMapper",
+                request.getQueryText(), prompt.text(), response);
+        return response;
     }
 
     // ==================== Inner class ====================

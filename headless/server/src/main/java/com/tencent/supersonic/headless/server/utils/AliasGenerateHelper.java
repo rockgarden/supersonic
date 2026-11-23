@@ -12,6 +12,7 @@ import dev.langchain4j.model.input.Prompt;
 import dev.langchain4j.model.input.PromptTemplate;
 import dev.langchain4j.model.output.Response;
 import com.tencent.supersonic.common.langchain4j.provider.ModelProvider;
+import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
@@ -114,7 +115,7 @@ public class AliasGenerateHelper {
 
         Prompt prompt = PromptTemplate.from(NAME_ALIAS_INSTRUCTION).apply(variable);
         String response = getChatCompletion(prompt);
-        keyPipelineLog.info("AliasGenerateHelper.generateAlias modelReq:\n{} \nmodelResp:\n{}",
+        KeyPipelineLogUtils.logModelCall(keyPipelineLog, "AliasGenerateHelper.generateAlias", null,
                 prompt.text(), response);
         return response;
     }
@@ -125,9 +126,8 @@ public class AliasGenerateHelper {
 
         Prompt prompt = PromptTemplate.from(VALUE_ALIAS_INSTRUCTION).apply(variable);
         String response = getChatCompletion(prompt);
-        keyPipelineLog.info(
-                "AliasGenerateHelper.generateValueAlias modelReq:\n{} " + "\nmodelResp:\n{}",
-                prompt.text(), response);
+        KeyPipelineLogUtils.logModelCall(keyPipelineLog, "AliasGenerateHelper.generateValueAlias",
+                null, prompt.text(), response);
 
 
         return response;
@@ -151,8 +151,8 @@ public class AliasGenerateHelper {
 
         Prompt prompt = PromptTemplate.from(DIMENSION_DESC_INSTRUCTION).apply(variable);
         String response = getChatCompletion(prompt);
-        keyPipelineLog.info("AliasGenerateHelper.generateDimensionDescription modelReq:\n{} \nmodelResp:\n{}",
-                prompt.text(), response);
+        KeyPipelineLogUtils.logModelCall(keyPipelineLog,
+                "AliasGenerateHelper.generateDimensionDescription", null, prompt.text(), response);
         return response != null ? response.trim() : "";
     }
 
@@ -172,8 +172,8 @@ public class AliasGenerateHelper {
 
         Prompt prompt = PromptTemplate.from(METRIC_DESC_INSTRUCTION).apply(variable);
         String response = getChatCompletion(prompt);
-        keyPipelineLog.info("AliasGenerateHelper.generateMetricDescription modelReq:\n{} \nmodelResp:\n{}",
-                prompt.text(), response);
+        KeyPipelineLogUtils.logModelCall(keyPipelineLog,
+                "AliasGenerateHelper.generateMetricDescription", null, prompt.text(), response);
         return response != null ? response.trim() : "";
     }
 
@@ -194,8 +194,8 @@ public class AliasGenerateHelper {
 
         Prompt prompt = PromptTemplate.from(DATASET_DESC_INSTRUCTION).apply(variable);
         String response = getChatCompletion(prompt);
-        keyPipelineLog.info("AliasGenerateHelper.generateDataSetDescription modelReq:\n{} \nmodelResp:\n{}",
-                prompt.text(), response);
+        KeyPipelineLogUtils.logModelCall(keyPipelineLog,
+                "AliasGenerateHelper.generateDataSetDescription", null, prompt.text(), response);
         return response != null ? response.trim() : "";
     }
 
@@ -214,9 +214,8 @@ public class AliasGenerateHelper {
 
         Prompt prompt = PromptTemplate.from(MODEL_DESC_INSTRUCTION).apply(variable);
         String response = getChatCompletion(prompt);
-        keyPipelineLog.info(
-                "AliasGenerateHelper.generateModelDescription modelReq:\n{} \nmodelResp:\n{}",
-                prompt.text(), response);
+        KeyPipelineLogUtils.logModelCall(keyPipelineLog,
+                "AliasGenerateHelper.generateModelDescription", null, prompt.text(), response);
         return response != null ? response.trim() : "";
     }
 

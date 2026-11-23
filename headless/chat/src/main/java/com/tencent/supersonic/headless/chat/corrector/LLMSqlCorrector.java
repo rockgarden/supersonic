@@ -6,6 +6,7 @@ import com.tencent.supersonic.common.pojo.Constants;
 import com.tencent.supersonic.common.pojo.Text2SQLExemplar;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
 import com.tencent.supersonic.common.util.ChatAppManager;
+import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
 import com.tencent.supersonic.headless.chat.ChatQueryContext;
@@ -90,7 +91,8 @@ public class LLMSqlCorrector extends BaseSemanticCorrector {
         SemanticSql s2Sql = null;
         try {
             s2Sql = extractor.generateSemanticSql(prompt.toUserMessage().singleText());
-            keyPipelineLog.info("LLMSqlCorrector modelReq:\n{} \nmodelResp:\n{}", prompt.text(), s2Sql);
+            KeyPipelineLogUtils.logModelCall(keyPipelineLog, "LLMSqlCorrector",
+                    chatQueryContext.getRequest().getQueryText(), prompt.text(), s2Sql);
         } catch (Exception e) {
             log.warn("extractor.generateSemanticSql failed, trying raw text generation: {}", e.getMessage());
             try {

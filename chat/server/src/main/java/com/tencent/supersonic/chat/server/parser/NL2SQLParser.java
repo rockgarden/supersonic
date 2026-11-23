@@ -17,6 +17,7 @@ import com.tencent.supersonic.common.pojo.enums.FilterOperatorEnum;
 import com.tencent.supersonic.common.service.impl.ExemplarServiceImpl;
 import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.common.util.ContextUtils;
+import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.DataSetCandidateInfo;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
@@ -407,7 +408,8 @@ public class NL2SQLParser implements ChatQueryParser {
         ChatLanguageModel chatLanguageModel = ModelProvider.getChatModel(modelConfig);
         Response<AiMessage> response = chatLanguageModel.generate(prompt.toUserMessage());
         String rewrittenQuery = response.content().text();
-        keyPipelineLog.info("QueryRewrite modelReq:\n{} \nmodelResp:\n{}", prompt.text(), response);
+        KeyPipelineLogUtils.logModelCall(keyPipelineLog, "QueryRewrite",
+                currentMapResult.getQueryText(), prompt.text(), response);
         queryNLReq.setQueryText(rewrittenQuery);
         log.info("Last Query: {} Current Query: {}, Rewritten Query: {}", lastQuery.getQueryText(),
                 currentMapResult.getQueryText(), rewrittenQuery);
@@ -488,6 +490,8 @@ public class NL2SQLParser implements ChatQueryParser {
             Response<AiMessage> response = model.generate(prompt.toUserMessage());
             String output = response == null || response.content() == null
                     ? null : response.content().text();
+            KeyPipelineLogUtils.logModelCall(keyPipelineLog, "QUERY_DECOMPOSE",
+                    queryNLReq.getQueryText(), prompt.text(), output);
             if (output == null || output.length() > MAX_DECOMPOSE_PROMPT_LENGTH) {
                 log.warn("QUERY_DECOMPOSE rejected model output because it is empty or oversized");
                 return false;

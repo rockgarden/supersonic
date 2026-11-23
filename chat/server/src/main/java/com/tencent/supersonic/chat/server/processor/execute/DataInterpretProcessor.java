@@ -11,6 +11,8 @@ import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
 import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.common.util.ContextUtils;
+import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
+
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.model.StreamingResponseHandler;
 import dev.langchain4j.model.chat.ChatLanguageModel;
@@ -126,8 +128,8 @@ public class DataInterpretProcessor implements ExecuteResultProcessor {
                     ModelProvider.getChatModel(chatApp.getChatModelConfig());
             Response<AiMessage> response = chatLanguageModel.generate(prompt.toUserMessage());
             String anwser = response.content().text();
-            keyPipelineLog.info("DataInterpretProcessor modelReq:\n{} \nmodelResp:\n{}",
-                    prompt.text(), anwser);
+            KeyPipelineLogUtils.logModelCall(keyPipelineLog, "DataInterpretProcessor",
+                    executeContext.getRequest().getQueryText(), prompt.text(), anwser);
             if (StringUtils.isNotBlank(anwser)) {
                 queryResult.setTextSummary(anwser);
             }

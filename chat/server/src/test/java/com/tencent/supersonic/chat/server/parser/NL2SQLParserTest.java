@@ -13,6 +13,7 @@ import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.common.pojo.enums.FilterOperatorEnum;
 import com.tencent.supersonic.common.service.impl.ExemplarServiceImpl;
 import com.tencent.supersonic.common.util.ContextUtils;
+import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
 import com.tencent.supersonic.headless.api.pojo.DataSetCandidateInfo;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
@@ -35,6 +36,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
+import org.slf4j.Logger;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -49,6 +52,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
@@ -343,7 +348,8 @@ class NL2SQLParserTest {
                         + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"播放量\"}]")));
 
         try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
-                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
             beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
             beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
             beans.when(() -> ContextUtils.getBean(EmbeddingConfig.class)).thenReturn(embeddingConfig);
@@ -351,6 +357,12 @@ class NL2SQLParserTest {
             provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
                     .thenReturn(model);
             parser.parse(context);
+            ArgumentCaptor<UserMessage> prompt = ArgumentCaptor.forClass(UserMessage.class);
+            verify(model).generate(prompt.capture());
+            pipeline.verify(() -> KeyPipelineLogUtils.logModelCall(any(Logger.class),
+                    eq("QUERY_DECOMPOSE"), eq(question), eq(prompt.getValue().singleText()),
+                    eq("[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"过去30天访问次数最高的部门top3\"},"
+                            + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"周杰伦播放量\"}]")));
             ChatParseResp singleResponse = new ChatParseResp(2L);
             ParseContext singleContext = new ParseContext(request, singleResponse);
             singleContext.setAgent(agent);
@@ -418,6 +430,60 @@ class NL2SQLParserTest {
         assertEquals("SUCCEEDED", response.getDecompositionStatus());
         assertEquals(2, response.getSubQuestionGroups().size());
         assertEquals(2, response.getSelectedParses().size());
+    }
+
+    @Test
+    void logsRejectedDecompositionResponseButNotModelExceptions() {
+        String question = "question";
+        ChatParseReq request = ChatParseReq.builder().queryText(question).queryId(1L).build();
+        ParseContext context = new ParseContext(request, new ChatParseResp(1L));
+        ChatModelConfig config = ChatModelConfig.builder().provider("test")
+                .baseUrl("http://localhost").modelName("test").timeOut(10L).build();
+        Agent agent = new Agent();
+        agent.setId(1);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10,20]}]}");
+        agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+        context.setAgent(agent);
+        context.setAgentEnabled(true);
+        for (DataSetCandidateInfo candidate : candidates) {
+            DataSetSchema schema = new DataSetSchema();
+            schema.setDataSet(SchemaElement.builder().id(candidate.getDataSetId())
+                    .dataSetId(candidate.getDataSetId()).name("dataset").build());
+            candidate.setDataSetSchema(schema);
+        }
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class)))
+                .thenReturn(new MapResp(question, new SchemaMapInfo(), candidates));
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class)))
+                .thenReturn(Response.from(AiMessage.from("invalid json")))
+                .thenThrow(new IllegalStateException("model failed"))
+                .thenReturn(null);
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            assertEquals(Boolean.FALSE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryDecompose", context));
+            ArgumentCaptor<UserMessage> prompt = ArgumentCaptor.forClass(UserMessage.class);
+            verify(model).generate(prompt.capture());
+            pipeline.verify(() -> KeyPipelineLogUtils.logModelCall(any(Logger.class),
+                    eq("QUERY_DECOMPOSE"), eq(question), eq(prompt.getValue().singleText()),
+                    eq("invalid json")));
+            assertEquals(Boolean.FALSE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryDecompose", context));
+            pipeline.verifyNoMoreInteractions();
+            assertEquals(Boolean.FALSE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryDecompose", context));
+            pipeline.verify(() -> KeyPipelineLogUtils.logModelCall(any(Logger.class),
+                    eq("QUERY_DECOMPOSE"), eq(question), eq(prompt.getValue().singleText()),
+                    isNull()));
+            pipeline.verifyNoMoreInteractions();
+        }
     }
 
     private DataSetCandidateInfo candidate(long dataSetId) {

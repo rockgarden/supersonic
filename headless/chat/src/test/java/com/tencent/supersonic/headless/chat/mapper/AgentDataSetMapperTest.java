@@ -3,6 +3,7 @@ package com.tencent.supersonic.headless.chat.mapper;
 import com.tencent.supersonic.common.langchain4j.provider.ModelProvider;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
+import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementMatch;
@@ -14,6 +15,7 @@ import com.tencent.supersonic.headless.chat.query.rule.metric.MetricTopNQuery;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
+import org.slf4j.Logger;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -25,6 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
@@ -108,11 +111,13 @@ class AgentDataSetMapperTest {
                 .baseUrl("http://localhost").modelName("model").timeOut(90L).build();
         QueryNLReq request = new QueryNLReq();
         request.setPreserveDataSetCandidates(true);
+        request.setQueryText("query");
         request.setChatAppConfig(Collections.singletonMap(QueryNLReq.APP_KEY_QUERY_DECOMPOSE,
                 ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
         ChatLanguageModel model = mock(ChatLanguageModel.class);
         when(model.generate(anyString())).thenReturn("response");
-        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
+        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
             provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
                     .thenAnswer(invocation -> {
                         ChatModelConfig selected = invocation.getArgument(0);
@@ -122,10 +127,28 @@ class AgentDataSetMapperTest {
                     });
             assertEquals("response", new AgentDataSetMapper().callLLM("{{question}}",
                     Collections.singletonMap("question", "query"), new ChatQueryContext(request)));
+            pipeline.verify(() -> KeyPipelineLogUtils.logModelCall(any(Logger.class),
+                    eq("AgentDataSetMapper"), eq("query"), eq("query"), eq("response")));
             provider.verify(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)));
             provider.verifyNoMoreInteractions();
         }
         assertEquals(90L, config.getTimeOut());
+    }
+
+    @Test
+    void failedMappingModelCallDoesNotProduceResponseLog() {
+        QueryNLReq request = new QueryNLReq();
+        request.setQueryText("query");
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(anyString())).thenThrow(new IllegalStateException("model failed"));
+        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            provider.when(ModelProvider::getChatModel).thenReturn(model);
+            assertThrows(IllegalStateException.class, () -> new AgentDataSetMapper()
+                    .callLLM("{{question}}", Collections.singletonMap("question", "query"),
+                            new ChatQueryContext(request)));
+            pipeline.verifyNoInteractions();
+        }
     }
 
     @Test
