@@ -77,6 +77,7 @@ public class NL2SQLParser implements ChatQueryParser {
             + "dependsOn 必须是整数或 null，禁止使用数组；不能输出 []；"
             + "rewrittenQuestion 中依赖占位符必须且只能使用 {{slot}}，禁止使用 {{1}}、{{2}} 等编号占位符；"
             + "dependencySlot 必须填写上游查询结果中真实存在的列名，例如 page、页面；"
+            + "仅当后续问题确实需要上游结果且对应相同业务字段时才设置依赖；互不相关的问题必须独立查询。"
             + "只能使用候选数据集，"
             + "保留用户的指标、过滤、时间、粒度和语言，不补造条件或字段。"
             + "\n用户问题：{{question}}\n候选数据集：\n{{candidate_datasets}}\nJSON：";
@@ -715,13 +716,13 @@ public class NL2SQLParser implements ChatQueryParser {
             if (subQuestion == null) {
                 continue;
             }
-            if (StringUtils.isNotBlank(subQuestion.getRewrittenQuestion())) {
+            if (subQuestion.getDependsOn() != null
+                    && StringUtils.isNotBlank(subQuestion.getRewrittenQuestion())) {
                 subQuestion.setRewrittenQuestion(
                         subQuestion.getRewrittenQuestion()
-                                .replaceAll("\\{\\{\\d+\\}\\}", "{{slot}}"));
+                                .replace("{{" + subQuestion.getDependsOn() + "}}", "{{slot}}"));
             }
             if (subQuestion.getDependsOn() == null) {
-                subQuestion.setDependencySlot(null);
                 continue;
             }
             String slot = subQuestion.getDependencySlot();
@@ -737,11 +738,6 @@ public class NL2SQLParser implements ChatQueryParser {
                 slot = inferDependencySlot(upstream);
             }
             subQuestion.setDependencySlot(slot);
-            if (StringUtils.isNotBlank(subQuestion.getRewrittenQuestion())
-                    && !subQuestion.getRewrittenQuestion().contains("{{slot}}")) {
-                subQuestion.setRewrittenQuestion(
-                        subQuestion.getRewrittenQuestion().trim() + "（{{slot}}）");
-            }
         }
     }
 
@@ -790,6 +786,10 @@ public class NL2SQLParser implements ChatQueryParser {
             if (!uniqueQuestions.add(deduplicationKey)) {
                 return "duplicate subquestion";
             }
+            String questionWithoutSlot = subQuestion.getRewrittenQuestion().replace("{{slot}}", "");
+            if (questionWithoutSlot.contains("{{") || questionWithoutSlot.contains("}}")) {
+                return "invalid dependency placeholder";
+            }
             if (subQuestion.getDependsOn() != null) {
                 if (subQuestion.getDependsOn() < 1
                         || subQuestion.getDependsOn() >= subQuestion.getId()
@@ -797,12 +797,78 @@ public class NL2SQLParser implements ChatQueryParser {
                         || !subQuestion.getRewrittenQuestion().contains("{{slot}}")) {
                     return "invalid dependency or slot reference";
                 }
+                SubQuestion upstream = subQuestions.get(subQuestion.getDependsOn() - 1);
+                DataSetSchema upstreamSchema = candidates.stream()
+                        .filter(candidate -> Objects.equals(candidate.getDataSetId(),
+                                upstream.getDataSetId()) && candidate.getDataSetSchema() != null)
+                        .map(DataSetCandidateInfo::getDataSetSchema).findFirst().orElse(null);
+                DataSetSchema dependentSchema = candidates.stream()
+                        .filter(candidate -> Objects.equals(candidate.getDataSetId(),
+                                subQuestion.getDataSetId()) && candidate.getDataSetSchema() != null)
+                        .map(DataSetCandidateInfo::getDataSetSchema).findFirst().orElse(null);
+                if (!hasCompatibleDependency(upstream, upstreamSchema, subQuestion,
+                        dependentSchema)) {
+                    return "dependency slot does not match the upstream and dependent fields";
+                }
             } else if (StringUtils.isNotBlank(subQuestion.getDependencySlot())
                     || subQuestion.getRewrittenQuestion().contains("{{slot}}")) {
                 return "slot specified without a dependency";
             }
         }
         return null;
+    }
+
+    private boolean hasCompatibleDependency(SubQuestion upstream, DataSetSchema upstreamSchema,
+            SubQuestion dependent, DataSetSchema dependentSchema) {
+        List<SchemaElement> upstreamElements = dependencyElements(upstreamSchema);
+        List<SchemaElement> dependentElements = dependencyElements(dependentSchema);
+        String slot = dependent.getDependencySlot().toLowerCase(Locale.ROOT);
+        String upstreamQuestion = upstream.getRewrittenQuestion().toLowerCase(Locale.ROOT);
+        String dependentQuestion = dependent.getRewrittenQuestion().toLowerCase(Locale.ROOT);
+        for (SchemaElement upstreamElement : upstreamElements) {
+            Set<String> upstreamNames = dependencyNames(upstreamElement);
+            if (!upstreamNames.contains(slot)
+                    || upstreamNames.stream().noneMatch(upstreamQuestion::contains)) {
+                continue;
+            }
+            for (SchemaElement dependentElement : dependentElements) {
+                Set<String> dependentNames = dependencyNames(dependentElement);
+                if (dependentNames.stream().anyMatch(upstreamNames::contains)
+                        && dependentNames.stream().anyMatch(dependentQuestion::contains)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private List<SchemaElement> dependencyElements(DataSetSchema schema) {
+        List<SchemaElement> elements = new ArrayList<>();
+        if (schema != null) {
+            if (schema.getDimensions() != null) {
+                elements.addAll(schema.getDimensions());
+            }
+            if (schema.getMetrics() != null) {
+                elements.addAll(schema.getMetrics());
+            }
+        }
+        elements.removeIf(Objects::isNull);
+        return elements;
+    }
+
+    private Set<String> dependencyNames(SchemaElement element) {
+        Set<String> names = new HashSet<>();
+        if (StringUtils.isNotBlank(element.getName())) {
+            names.add(element.getName().toLowerCase(Locale.ROOT));
+        }
+        if (StringUtils.isNotBlank(element.getBizName())) {
+            names.add(element.getBizName().toLowerCase(Locale.ROOT));
+        }
+        if (element.getAlias() != null) {
+            element.getAlias().stream().filter(StringUtils::isNotBlank)
+                    .map(name -> name.toLowerCase(Locale.ROOT)).forEach(names::add);
+        }
+        return names;
     }
 
     String validateChildFilters(QueryFilters filters, DataSetSchema schema) {

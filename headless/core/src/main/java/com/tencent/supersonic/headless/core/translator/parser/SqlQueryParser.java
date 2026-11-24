@@ -44,7 +44,8 @@ public class SqlQueryParser implements QueryParser {
         // build ontologyQuery
         SqlQuery sqlQuery = queryStatement.getSqlQuery();
         List<String> queryFields = SqlSelectHelper.getAllSelectFields(sqlQuery.getSql());
-        Set<String> queryAliases = SqlSelectHelper.getAliasFields(sqlQuery.getSql());
+        Set<String> queryAliases = SqlSelectHelper.getAliasFields(sqlQuery.getSql()).stream()
+                .map(SqlSelectHelper::normalizeIdentifier).collect(Collectors.toSet());
         List<Pair<String, String>> ontologyMetricsDimensionsAndBizName =
                 Collections.synchronizedList(new ArrayList<>());
         Set<String> pureAliases = new HashSet<>(queryAliases);

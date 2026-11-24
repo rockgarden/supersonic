@@ -175,16 +175,21 @@ public class SqlReplaceHelper {
         Select selectStatement = SqlSelectHelper.getSelect(sql);
         // alias field should not be replaced
         Set<String> aliases = SqlSelectHelper.getAliasFields(sql);
+        Map<String, String> selectFieldNameMap = new HashMap<>(fieldNameMap);
+        aliases.forEach(alias -> {
+            String name = SqlSelectHelper.normalizeIdentifier(alias);
+            selectFieldNameMap.put(alias, selectFieldNameMap.getOrDefault(name, alias));
+        });
         aliases.forEach(alias -> fieldNameMap.put(alias, alias));
 
         Set<Select> plainSelectList = SqlSelectHelper.getAllSelect(selectStatement);
         for (Select plainSelect : plainSelectList) {
             if (plainSelect instanceof PlainSelect) {
-                replaceFieldsInPlainOneSelect(fieldNameMap, exactReplace,
+                replaceFieldsInPlainOneSelect(fieldNameMap, selectFieldNameMap, exactReplace,
                         (PlainSelect) plainSelect);
             }
             if (plainSelect instanceof SetOperationList) {
-                replaceFieldsInSetOperationList(fieldNameMap, exactReplace,
+                replaceFieldsInSetOperationList(fieldNameMap, selectFieldNameMap, exactReplace,
                         (SetOperationList) plainSelect);
             }
         }
@@ -192,7 +197,7 @@ public class SqlReplaceHelper {
     }
 
     private static void replaceFieldsInPlainOneSelect(Map<String, String> fieldNameMap,
-            boolean exactReplace, PlainSelect plainSelect) {
+            Map<String, String> selectFieldNameMap, boolean exactReplace, PlainSelect plainSelect) {
         // 1. replace where fields
         Expression where = plainSelect.getWhere();
         FieldReplaceVisitor visitor = new FieldReplaceVisitor(fieldNameMap, exactReplace);
@@ -201,8 +206,9 @@ public class SqlReplaceHelper {
         }
 
         // 2. replace select fields
+        FieldReplaceVisitor selectVisitor = new FieldReplaceVisitor(selectFieldNameMap, exactReplace);
         for (SelectItem selectItem : plainSelect.getSelectItems()) {
-            selectItem.accept(visitor);
+            selectItem.accept(selectVisitor);
         }
 
         if (plainSelect.getFromItem() instanceof ParenthesedSelect) {
@@ -210,17 +216,18 @@ public class SqlReplaceHelper {
             Select select = parenthesedSelect.getSelect();
             if (select instanceof PlainSelect) {
                 PlainSelect subPlainSelect = (PlainSelect) select;
-                replaceFieldsInPlainOneSelect(fieldNameMap, exactReplace, subPlainSelect);
+                replaceFieldsInPlainOneSelect(fieldNameMap, selectFieldNameMap, exactReplace,
+                        subPlainSelect);
             } else if (select instanceof SetOperationList) {
                 SetOperationList setOperationList = (SetOperationList) select;
                 if (!CollectionUtils.isEmpty(setOperationList.getSelects())) {
                     setOperationList.getSelects().forEach(subSelectBody -> {
                         if (subSelectBody instanceof PlainSelect) {
                             PlainSelect subPlainSelect = (PlainSelect) subSelectBody;
-                            replaceFieldsInPlainOneSelect(fieldNameMap, exactReplace,
+                            replaceFieldsInPlainOneSelect(fieldNameMap, selectFieldNameMap, exactReplace,
                                     subPlainSelect);
                         } else if (subSelectBody instanceof ParenthesedSelect) {
-                            replaceFieldsInPlainOneSelect(fieldNameMap, exactReplace,
+                            replaceFieldsInPlainOneSelect(fieldNameMap, selectFieldNameMap, exactReplace,
                                     ((ParenthesedSelect) subSelectBody).getPlainSelect());
                         }
                     });
@@ -261,7 +268,8 @@ public class SqlReplaceHelper {
 
 
     private static void replaceFieldsInSetOperationList(Map<String, String> fieldNameMap,
-            boolean exactReplace, SetOperationList operationList) {
+            Map<String, String> selectFieldNameMap, boolean exactReplace,
+            SetOperationList operationList) {
         List<OrderByElement> orderByElements = operationList.getOrderByElements();
         if (!CollectionUtils.isEmpty(orderByElements)) {
             for (OrderByElement orderByElement : orderByElements) {
@@ -272,7 +280,8 @@ public class SqlReplaceHelper {
         if (!CollectionUtils.isEmpty(selects)) {
             for (Select select : selects) {
                 if (select instanceof PlainSelect) {
-                    replaceFieldsInPlainOneSelect(fieldNameMap, exactReplace, (PlainSelect) select);
+                    replaceFieldsInPlainOneSelect(fieldNameMap, selectFieldNameMap, exactReplace,
+                            (PlainSelect) select);
                 }
             }
         }
@@ -281,9 +290,10 @@ public class SqlReplaceHelper {
             for (WithItem withItem : withItems) {
                 Select select = withItem.getSelect();
                 if (select instanceof PlainSelect) {
-                    replaceFieldsInPlainOneSelect(fieldNameMap, exactReplace, (PlainSelect) select);
+                    replaceFieldsInPlainOneSelect(fieldNameMap, selectFieldNameMap, exactReplace,
+                            (PlainSelect) select);
                 } else if (select instanceof ParenthesedSelect) {
-                    replaceFieldsInPlainOneSelect(fieldNameMap, exactReplace,
+                    replaceFieldsInPlainOneSelect(fieldNameMap, selectFieldNameMap, exactReplace,
                             select.getPlainSelect());
                 }
             }
@@ -868,8 +878,12 @@ public class SqlReplaceHelper {
 
     public static void replaceColumn(Column column, Map<String, String> fieldNameMap,
             boolean exactReplace) {
-        String columnName = StringUtil.replaceBackticks(column.getColumnName());
-        String replaceColumn = getReplaceValue(columnName, fieldNameMap, exactReplace);
+        String originalName = column.getColumnName();
+        String columnName = SqlSelectHelper.normalizeIdentifier(originalName);
+        String replaceColumn = fieldNameMap.get(originalName);
+        if (StringUtils.isBlank(replaceColumn)) {
+            replaceColumn = getReplaceValue(columnName, fieldNameMap, exactReplace);
+        }
         if (StringUtils.isNotBlank(replaceColumn)) {
             log.debug("Replaced column {} to {}", column.getColumnName(), replaceColumn);
             column.setColumnName(replaceColumn);

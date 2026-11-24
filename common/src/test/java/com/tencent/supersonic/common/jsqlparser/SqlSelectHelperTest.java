@@ -6,9 +6,20 @@ import org.junit.Assert;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
 
 /** SqlParserSelectHelper Test */
 class SqlSelectHelperTest {
+
+    @Test
+    void normalizesQuotedFieldsAndExcludesQuotedAliases() {
+        String sql = "SELECT \"品牌名称\" AS \"brand_name\", SUM(\"利润\") AS \"total_profit\" "
+                + "FROM \"企业数据集\" GROUP BY \"品牌名称\" ORDER BY total_profit DESC LIMIT 3";
+        Assert.assertEquals(Set.of("品牌名称", "利润"),
+                Set.copyOf(SqlSelectHelper.getAllSelectFields(sql)));
+        Assert.assertEquals(Set.of("品牌名称", "利润"), Set.copyOf(
+                SqlSelectHelper.getAllSelectFields(sql.replace('"', '`'))));
+    }
 
     @Test
     void testGetWhereFilterExpression() {

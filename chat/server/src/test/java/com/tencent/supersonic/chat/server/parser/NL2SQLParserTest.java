@@ -77,8 +77,10 @@ class NL2SQLParserTest {
 
     @Test
     void acceptsAuthorizedDependencyAndLinksItToItsUpstream() {
-        SubQuestion upstream = subQuestion(1, 10L, "Count orders");
-        SubQuestion dependent = subQuestion(2, 20L, "Find the store for {{slot}}");
+        candidates.get(0).setDataSetSchema(schemaWithDimension("商店", "store_id"));
+        candidates.get(1).setDataSetSchema(schemaWithDimension("商店", "store_id"));
+        SubQuestion upstream = subQuestion(1, 10L, "Find store_id");
+        SubQuestion dependent = subQuestion(2, 20L, "Find the store_id for {{slot}}");
         dependent.setDependsOn(1);
         dependent.setDependencySlot("store_id");
         List<SubQuestion> subQuestions = Arrays.asList(upstream, dependent);
@@ -148,6 +150,8 @@ class NL2SQLParserTest {
         DataSetCandidateInfo pageVisits = candidate(10L);
         DataSetCandidateInfo stayTime = candidate(20L);
         DataSetCandidateInfo departments = candidate(30L);
+        pageVisits.setDataSetSchema(schemaWithDimension("页面", "page"));
+        departments.setDataSetSchema(schemaWithDimension("页面", "page"));
         List<DataSetCandidateInfo> threeCandidates =
                 Arrays.asList(pageVisits, stayTime, departments);
 
@@ -156,9 +160,9 @@ class NL2SQLParserTest {
         SubQuestion staySubQuestion =
                 subQuestion(2, 20L, "过去7天各页面的停留时长");
         SubQuestion departmentSubQuestion =
-                subQuestion(3, 30L, "列出部门 {{slot}} 对应的用户名");
+                subQuestion(3, 30L, "列出页面 {{slot}} 对应的用户名");
         departmentSubQuestion.setDependsOn(1);
-        departmentSubQuestion.setDependencySlot("department");
+        departmentSubQuestion.setDependencySlot("page");
         List<SubQuestion> subQuestions =
                 Arrays.asList(visitSubQuestion, staySubQuestion, departmentSubQuestion);
 
@@ -191,6 +195,44 @@ class NL2SQLParserTest {
         assertEquals("查询页面为 {{slot}} 过去7天的停留时长",
                 dependent.getRewrittenQuestion());
         assertEquals("页面", dependent.getDependencySlot());
+    }
+
+    @Test
+    void rejectsWrongPlaceholdersAndUnrelatedDependencyFields() {
+        candidates.get(0).setDataSetSchema(schemaWithDimension("品牌名称", "brand_name"));
+        candidates.get(1).setDataSetSchema(schemaWithDimension("部门", "department"));
+        SubQuestion upstream = subQuestion(1, 10L, "按品牌名称统计利润前3名");
+        SubQuestion dependent = subQuestion(2, 20L, "统计部门为{{department}}的访问人数");
+        dependent.setDependsOn(1);
+        dependent.setDependencySlot("品牌名称");
+        List<SubQuestion> questions = Arrays.asList(upstream, dependent);
+        parser.normalizeSubQuestions(questions);
+        assertNotNull(parser.validateSubQuestions(questions, candidates));
+        assertEquals("统计部门为{{department}}的访问人数", dependent.getRewrittenQuestion());
+
+        dependent.setRewrittenQuestion("统计部门为{{slot}}的访问人数");
+        assertNotNull(parser.validateSubQuestions(questions, candidates));
+        dependent.setDependencySlot("不存在的字段");
+        assertNotNull(parser.validateSubQuestions(questions, candidates));
+        dependent.setRewrittenQuestion("统计部门为{{2}}的访问人数");
+        parser.normalizeSubQuestions(questions);
+        assertNotNull(parser.validateSubQuestions(questions, candidates));
+    }
+
+    @Test
+    void rejectsOrphanSlotsAndMissingPlaceholders() {
+        SubQuestion upstream = subQuestion(1, 10L, "查询页面");
+        upstream.setDependencySlot("页面");
+        parser.normalizeSubQuestions(Collections.singletonList(upstream));
+        assertNotNull(parser.validateSubQuestions(Collections.singletonList(upstream), candidates));
+
+        upstream.setDependencySlot(null);
+        SubQuestion dependent = subQuestion(2, 20L, "查询页面的访问人数");
+        dependent.setDependsOn(1);
+        dependent.setDependencySlot("页面");
+        List<SubQuestion> questions = Arrays.asList(upstream, dependent);
+        parser.normalizeSubQuestions(questions);
+        assertNotNull(parser.validateSubQuestions(questions, candidates));
     }
 
     @Test
@@ -519,6 +561,13 @@ class NL2SQLParserTest {
         DataSetCandidateInfo candidate = new DataSetCandidateInfo();
         candidate.setDataSetId(dataSetId);
         return candidate;
+    }
+
+    private DataSetSchema schemaWithDimension(String name, String bizName) {
+        DataSetSchema schema = new DataSetSchema();
+        schema.setDimensions(Collections.singleton(
+                SchemaElement.builder().name(name).bizName(bizName).build()));
+        return schema;
     }
 
     private SubQuestion subQuestion(int id, long dataSetId, String question) {

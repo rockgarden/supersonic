@@ -287,15 +287,27 @@ public class SqlSelectHelper {
         Set<String> aliases = new HashSet<>();
         for (PlainSelect plainSelect : plainSelects) {
             List<String> fields = getFieldsByPlainSelect(plainSelect);
-            Set<String> subaliases = getAliasFields(plainSelect);
+            Set<String> subaliases = getAliasFields(plainSelect).stream()
+                    .map(SqlSelectHelper::normalizeIdentifier).collect(Collectors.toSet());
             subaliases.removeAll(fields);
             results.addAll(fields);
             aliases.addAll(subaliases);
         }
         // do not account in aliases
         results.removeAll(aliases);
-        return new ArrayList<>(
-                results.stream().map(r -> r.replaceAll("`", "")).collect(Collectors.toList()));
+        return new ArrayList<>(results);
+    }
+
+    public static String normalizeIdentifier(String identifier) {
+        if (identifier != null && identifier.length() >= 2) {
+            char quote = identifier.charAt(0);
+            if ((quote == '"' || quote == '`')
+                    && identifier.charAt(identifier.length() - 1) == quote) {
+                String value = identifier.substring(1, identifier.length() - 1);
+                return value.replace("" + quote + quote, "" + quote);
+            }
+        }
+        return identifier;
     }
 
     private static List<String> getFieldsByPlainSelect(PlainSelect plainSelect) {
@@ -304,27 +316,39 @@ public class SqlSelectHelper {
         }
         List<PlainSelect> plainSelectList = new ArrayList<>();
         plainSelectList.add(plainSelect);
-        Set<String> selectFields = getSelectFields(plainSelectList);
-        Set<String> aliases = getAliasFields(plainSelect);
+        Set<String> selectFields = getSelectFields(plainSelectList).stream()
+                .map(SqlSelectHelper::normalizeIdentifier).collect(Collectors.toSet());
+        Set<String> aliases = getAliasFields(plainSelect).stream()
+                .map(SqlSelectHelper::normalizeIdentifier).collect(Collectors.toSet());
 
         Set<String> groupByFields = Sets.newHashSet();
         getGroupByFields(plainSelect, groupByFields);
+        groupByFields = groupByFields.stream().map(SqlSelectHelper::normalizeIdentifier)
+                .collect(Collectors.toSet());
         groupByFields.removeAll(aliases);
 
         Set<String> orderByFields = Sets.newHashSet();
         getOrderByFields(plainSelect, orderByFields);
+        orderByFields = orderByFields.stream().map(SqlSelectHelper::normalizeIdentifier)
+                .collect(Collectors.toSet());
         orderByFields.removeAll(aliases);
 
         Set<String> whereFields = Sets.newHashSet();
         getWhereFields(plainSelectList, whereFields);
+        whereFields = whereFields.stream().map(SqlSelectHelper::normalizeIdentifier)
+                .collect(Collectors.toSet());
         whereFields.removeAll(aliases);
 
         Set<String> havingFields = Sets.newHashSet();
         getHavingFields(plainSelect, havingFields);
+        havingFields = havingFields.stream().map(SqlSelectHelper::normalizeIdentifier)
+                .collect(Collectors.toSet());
         havingFields.removeAll(aliases);
 
         Set<String> lateralFields = Sets.newHashSet();
         getLateralViewsFields(plainSelect, lateralFields);
+        lateralFields = lateralFields.stream().map(SqlSelectHelper::normalizeIdentifier)
+                .collect(Collectors.toSet());
         lateralFields.removeAll(aliases);
 
         List<String> results = Lists.newArrayList();

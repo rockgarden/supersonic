@@ -25,6 +25,7 @@ public class FieldAliasReplaceWithBackticksVisitor extends SelectItemVisitorAdap
         }
         alias.setName(replaceValue);
         fieldAliasReplacedMap.put(aliasName, replaceValue);
+        fieldAliasReplacedMap.put(SqlSelectHelper.normalizeIdentifier(aliasName), replaceValue);
     }
 
     private String addBackticks(String aliasName) {
@@ -34,7 +35,7 @@ public class FieldAliasReplaceWithBackticksVisitor extends SelectItemVisitorAdap
         if (aliasName.startsWith("`") && aliasName.endsWith("`")) {
             return "";
         }
-        return "`" + aliasName + "`";
+        return "`" + SqlSelectHelper.normalizeIdentifier(aliasName).replace("`", "``") + "`";
     }
 
     public Map<String, String> getFieldAliasReplacedMap() {

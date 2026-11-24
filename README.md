@@ -40,6 +40,8 @@ With these ideas in mind, we develop SuperSonic as a practical reference impleme
 
 When `QUERY_DECOMPOSE` is enabled with a configured model, questions can be split into separate dataset queries. Results are not aggregated across datasets; check that all parts of the question are covered. The interface warns when recall is insufficient or decomposition is incomplete. Dependent questions currently require a single upstream row. Request filters must be identifiable in each child dataset; incompatible branches fail rather than silently dropping filters.
 
+Dependencies must use `{{slot}}` and identify the same named or aliased semantic field in both datasets and questions. Unverifiable dependencies are rejected and fall back to ordinary parsing with a warning.
+
 ## Extensible Components
 
 The high-level architecture and main process flow is as follows:

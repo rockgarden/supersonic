@@ -4,9 +4,21 @@ import org.junit.Assert;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
+import java.util.HashMap;
 
 class SqlReplaceFieldsTest extends SqlReplaceHelperTest {
     Map<String, String> fieldToBizName = initParams();
+
+    @Test
+    void replacesDoubleQuotedColumnsAndNormalizesQuotedAliases() {
+        String sql = "SELECT \"品牌名称\" AS \"brand_name\", SUM(\"利润\") AS \"total_profit\" "
+                + "FROM \"企业数据集\" GROUP BY \"品牌名称\" ORDER BY \"total_profit\" DESC";
+        String replaced = SqlReplaceHelper.replaceFields(sql,
+                new HashMap<>(Map.of("品牌名称", "brand_name", "利润", "profit")), true);
+        replaced = SqlReplaceHelper.replaceAliasWithBackticks(replaced);
+        Assert.assertEquals("SELECT `brand_name` AS `brand_name`, SUM(profit) AS `total_profit` "
+                + "FROM \"企业数据集\" GROUP BY `brand_name` ORDER BY `total_profit` DESC", replaced);
+    }
 
     @Test
     void testReplaceFields1() {
