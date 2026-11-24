@@ -50,6 +50,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static com.tencent.supersonic.headless.chat.parser.ParserConfig.PARSER_EXEMPLAR_RECALL_NUMBER;
@@ -62,6 +64,8 @@ public class NL2SQLParser implements ChatQueryParser {
 
     public static final String APP_KEY_MULTI_TURN = "REWRITE_MULTI_TURN";
     public static final String APP_KEY_QUERY_DECOMPOSE = QueryNLReq.APP_KEY_QUERY_DECOMPOSE;
+    /** 拆解必要性前置判定场景：拆解计划前先判定问题是否真的需要多数据集 / 多步拆解 */
+    public static final String APP_KEY_DECOMPOSE_NECESSITY = "QUERY_DECOMPOSE_NECESSITY";
     private static final int MAX_DECOMPOSE_DATASETS = 8;
     private static final int MAX_DECOMPOSE_SUBQUESTIONS = 8;
     private static final int MAX_DECOMPOSE_QUESTION_LENGTH = 2000;
@@ -75,6 +79,19 @@ public class NL2SQLParser implements ChatQueryParser {
             + "dependencySlot 必须填写上游查询结果中真实存在的列名，例如 page、页面；"
             + "只能使用候选数据集，"
             + "保留用户的指标、过滤、时间、粒度和语言，不补造条件或字段。"
+            + "\n用户问题：{{question}}\n候选数据集：\n{{candidate_datasets}}\nJSON：";
+    private static final int MAX_DECOMPOSE_NECESSITY_PROMPT_LENGTH = 4000;
+    private static final long MAX_DECOMPOSE_NECESSITY_TIMEOUT_SECONDS = 15L;
+    private static final Pattern NECESSITY_JSON_PATTERN =
+            Pattern.compile("(?is)\"needs_decompose\"\\s*[:=]\\s*(true|false)");
+    private static final String DECOMPOSE_NECESSITY_INSTRUCTION = ""
+            + "#Task: 判断用户问题是否真的需要拆解成多个独立、可查询的子问题来回答。"
+            + "#Rules: "
+            + "1. 只有当问题跨越多个候选数据集且需分别查询后合并、"
+            + "或需先用前一查询结果的值（如页面/部门/用户名）再发起后续查询（多步推理）时才返回 true。"
+            + "2. 仅需查询一个数据集、或可用单条 SQL（含子查询/WITH/CTE）完成时返回 false。"
+            + "3. 不确定时返回 false，交由普通解析。"
+            + "4. 只返回 JSON：{\"needs_decompose\": true或false, \"reason\": \"一句话原因\"}，不要输出其它内容。"
             + "\n用户问题：{{question}}\n候选数据集：\n{{candidate_datasets}}\nJSON：";
     private static final String REWRITE_MULTI_TURN_INSTRUCTION = ""
             + "#Role: You are a data product manager experienced in data requirements."
@@ -98,6 +115,10 @@ public class NL2SQLParser implements ChatQueryParser {
                 ChatApp.builder().prompt(QUERY_DECOMPOSE_INSTRUCTION).name("多数据集问题拆解")
                         .appModule(AppModule.CHAT)
                         .description("将问题拆解为绑定数据集的独立语义子问题").enable(false).build());
+        ChatAppManager.register(APP_KEY_DECOMPOSE_NECESSITY,
+                ChatApp.builder().prompt(DECOMPOSE_NECESSITY_INSTRUCTION).name("拆解必要性判定")
+                        .appModule(AppModule.CHAT)
+                        .description("拆解计划前先用LLM判断问题是否真的需要多数据集/多步拆解").enable(false).build());
     }
 
     public boolean accept(ParseContext parseContext) {
@@ -471,6 +492,14 @@ public class NL2SQLParser implements ChatQueryParser {
                 return false;
             }
 
+            // 第一步：判断必要性。仅在确实跨数据集 / 多步推理时才放行进入拆解计划，避免简单问题白走一轮 LLM。
+            if (!checkDecomposeNecessity(parseContext, decomposeApp, modelConfig,
+                    queryNLReq.getQueryText(), candidates)) {
+                // 必要性判定明确“无需拆解”，属干净回退，清除“拆解未完成”提示以免误导用户
+                parseContext.setDecompositionWarning(null);
+                return false;
+            }
+            // 第二步：计划。生成拆解 Prompt 并让 LLM 产出子问题方案。
             String candidateSummary = buildCandidateSummary(candidates);
             Prompt prompt = buildDecomposePrompt(decomposeApp.getPrompt(),
                     queryNLReq.getQueryText(), candidateSummary);
@@ -531,6 +560,81 @@ public class NL2SQLParser implements ChatQueryParser {
             log.warn("QUERY_DECOMPOSE failed; falling back to the existing parser path", e);
             return false;
         }
+    }
+
+    /**
+     * 拆解必要性前置判定（第一步：判断必要性）。
+     * 在生成拆解计划前，先用 LLM 判断问题是否真的需要多数据集 / 多步推理，避免简单问题为了得到答案而白走一次完整拆解。
+     *
+     * @return true 表示需要拆解（或无法确定，为保险继续进入计划）；false 表示无需拆解，回退普通解析。
+     */
+    private boolean checkDecomposeNecessity(ParseContext parseContext, ChatApp decomposeApp,
+            ChatModelConfig modelConfig, String question, List<DataSetCandidateInfo> candidates) {
+        String necessityPrompt = null;
+        Map<String, ChatApp> appConfig = parseContext.getAgent().getChatAppConfig();
+        if (appConfig != null) {
+            ChatApp necessityApp = appConfig.get(APP_KEY_DECOMPOSE_NECESSITY);
+            if (necessityApp != null && necessityApp.isEnable()
+                    && StringUtils.isNotBlank(necessityApp.getPrompt())) {
+                necessityPrompt = necessityApp.getPrompt();
+            }
+        }
+        String instruction =
+                StringUtils.defaultIfBlank(necessityPrompt, DECOMPOSE_NECESSITY_INSTRUCTION);
+        Map<String, Object> variables = new HashMap<>();
+        variables.put("question", question);
+        variables.put("candidate_datasets", buildCandidateSummary(candidates));
+        Prompt prompt = PromptTemplate.from(instruction).apply(variables);
+        if (prompt.text().length() > MAX_DECOMPOSE_NECESSITY_PROMPT_LENGTH) {
+            log.warn("QUERY_DECOMPOSE necessity prompt too long ({}), proceed to plan",
+                    prompt.text().length());
+            return true;
+        }
+        ChatModelConfig boundedModelConfig = new ChatModelConfig();
+        BeanUtils.copyProperties(modelConfig, boundedModelConfig);
+        Long timeout = boundedModelConfig.getTimeOut();
+        if (timeout == null || timeout <= 0) {
+            log.warn("QUERY_DECOMPOSE necessity model timeout is missing, proceed to plan");
+            return true;
+        }
+        boundedModelConfig.setTimeOut(Math.min(timeout, MAX_DECOMPOSE_NECESSITY_TIMEOUT_SECONDS));
+        ChatLanguageModel model = ModelProvider.getChatModel(boundedModelConfig);
+        Response<AiMessage> response = model.generate(prompt.toUserMessage());
+        String output = response == null || response.content() == null
+                ? null : response.content().text();
+        KeyPipelineLogUtils.logModelCall(keyPipelineLog, "QUERY_DECOMPOSE_NECESSITY",
+                question, prompt.text(), output);
+        Boolean need = parseNecessityDecision(output);
+        if (Boolean.FALSE.equals(need)) {
+            log.info("QUERY_DECOMPOSE skipped by necessity decision: {}", output);
+            return false;
+        }
+        if (need == null) {
+            log.warn("QUERY_DECOMPOSE necessity output unparsable, proceed to plan: {}", output);
+        }
+        return true;
+    }
+
+    /**
+     * 解析必要性判定输出。仅明确的 false 跳过拆解；true 放行；无法解析返回 null（由调用方决定是否放行）。
+     * 优先解析 {"needs_decompose": true|false}，其次退化到输出中是否出现关键字。
+     */
+    Boolean parseNecessityDecision(String output) {
+        if (StringUtils.isBlank(output)) {
+            return null;
+        }
+        Matcher matcher = NECESSITY_JSON_PATTERN.matcher(output);
+        if (matcher.find()) {
+            return Boolean.parseBoolean(matcher.group(1));
+        }
+        String lower = output.toLowerCase(Locale.ROOT);
+        if (lower.contains("true")) {
+            return Boolean.TRUE;
+        }
+        if (lower.contains("false")) {
+            return Boolean.FALSE;
+        }
+        return null;
     }
 
     String decomposeSkipReason(ParseContext parseContext) {
