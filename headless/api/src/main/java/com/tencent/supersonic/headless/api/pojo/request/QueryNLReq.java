@@ -27,7 +27,7 @@ public class QueryNLReq extends SemanticQueryReq implements Serializable {
     private QueryFilters queryFilters;
     private boolean saveAnswer = true;
     private Text2SQLType text2SQLType = Text2SQLType.LLM_OR_RULE;
-    private MapModeEnum mapModeEnum = MapModeEnum.STRICT;
+    private MapModeEnum mapModeEnum = MapModeEnum.ALL;
     private QueryDataType queryDataType = QueryDataType.ALL;
     private Map<String, ChatApp> chatAppConfig;
     private List<Text2SQLExemplar> dynamicExemplars = Lists.newArrayList();

@@ -328,9 +328,16 @@ class NL2SQLParserTest {
         assertFalse(context.needFeedback());
     }
 
+    /**
+     * 验证跨数据集复合问题的拆解流程：
+     * 输入「过去30天访问次数最高的部门top3？周杰伦风格？」（agent 绑定数据集 10/20），
+     * mock LLM 返回 2 条拆解计划。
+     * 断言：各子问题在各自数据集（10/20）内解析，decompositionStatus=SUCCEEDED，
+     * 并覆盖不确定警告、候选不足回退、筛选字段失败（FAILED/PARTIAL）分支。
+     */
     @Test
     void decomposesIndependentQuestionsAndParsesEachInItsOwnDataset() {
-        String question = "分别查询过去30天访问次数最高的部门top3、周杰伦播放量";
+        String question = "过去30天访问次数最高的部门top3？周杰伦风格？";
         ChatParseReq request = ChatParseReq.builder().queryText(question).queryId(1L).build();
         ChatParseResp response = new ChatParseResp(1L);
         ParseContext context = new ParseContext(request, response);
@@ -376,20 +383,21 @@ class NL2SQLParserTest {
         when(exemplars.recallExemplars(anyString(), anyString(), anyInt()))
                 .thenReturn(Collections.emptyList());
         ChatLanguageModel model = mock(ChatLanguageModel.class);
-        when(model.generate(any(UserMessage.class))).thenReturn(
-                Response.from(AiMessage.from("[{\"needs_decompose\": true, \"reason\": \"跨数据集\"}]")),
-                Response.from(AiMessage.from(
+        when(model.generate(any(UserMessage.class)))
+                .thenReturn(Response.from(AiMessage.from("[{\"needs_decompose\": false, \"reason\": \"单数据集\"}]")))
+                .thenReturn(Response.from(AiMessage.from(
                         "[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"过去30天访问次数最高的部门top3\"},"
-                        + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"周杰伦播放量\"}]")),
-                Response.from(AiMessage.from("[{\"needs_decompose\": true, \"reason\": \"跨数据集\"}]")),
-                Response.from(AiMessage.from(
-                        "[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"过去30天访问次数最高的部门top3\"}]")),
-                Response.from(AiMessage.from("[{\"needs_decompose\": true, \"reason\": \"跨数据集\"}]")),
-                Response.from(AiMessage.from(
+                        + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"周杰伦风格\"}]")))
+                .thenReturn(Response.from(AiMessage.from("[{\"needs_decompose\": true, \"reason\": \"跨数据集\"}]")))
+                .thenReturn(Response.from(AiMessage.from(
+                        "[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"过去30天访问次数最高的部门top3\"}]")))
+                .thenReturn(Response.from(AiMessage.from("[{\"needs_decompose\": true, \"reason\": \"跨数据集\"}]")))
+                .thenReturn(Response.from(AiMessage.from("[{\"needs_decompose\": true, \"reason\": \"跨数据集\"}]")))
+                .thenReturn(Response.from(AiMessage.from(
                         "[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"访问次数\"},"
-                        + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"播放量\"}]")),
-                Response.from(AiMessage.from("[{\"needs_decompose\": true, \"reason\": \"跨数据集\"}]")),
-                Response.from(AiMessage.from(
+                        + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"播放量\"}]")))
+                .thenReturn(Response.from(AiMessage.from("[{\"needs_decompose\": true, \"reason\": \"跨数据集\"}]")))
+                .thenReturn(Response.from(AiMessage.from(
                         "[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"访问次数\"},"
                         + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"播放量\"}]")));
 
@@ -409,7 +417,7 @@ class NL2SQLParserTest {
             pipeline.verify(() -> KeyPipelineLogUtils.logModelCall(any(Logger.class),
                     eq("QUERY_DECOMPOSE"), eq(question), eq(prompt.getValue().singleText()),
                     eq("[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"过去30天访问次数最高的部门top3\"},"
-                            + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"周杰伦播放量\"}]")));
+                            + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"周杰伦风格\"}]")));
             ChatParseResp singleResponse = new ChatParseResp(2L);
             ParseContext singleContext = new ParseContext(request, singleResponse);
             singleContext.setAgent(agent);
@@ -541,6 +549,12 @@ class NL2SQLParserTest {
         }
     }
 
+    /**
+     * 验证 parseNecessityDecision 仅接受明确的 JSON 布尔值或裸布尔值。
+     * 输入：JSON 对象（needs_decompose 为 true/false）、裸 true/false、单元素 JSON 数组，
+     * 以及无法解析的输出（自然语言、字符串型布尔、多元素数组、空白、null）。
+     * 断言：明确判定返回 TRUE/FALSE，其余一律返回 null 交由调用方保守处理。
+     */
     @Test
     void parsesDecomposeNecessityDecision() {
         // JSON 对象中明确给出 true/false
@@ -551,10 +565,140 @@ class NL2SQLParserTest {
         // 裸布尔
         assertTrue(Boolean.TRUE.equals(parser.parseNecessityDecision("true")));
         assertTrue(Boolean.FALSE.equals(parser.parseNecessityDecision("false")));
+        assertTrue(Boolean.FALSE.equals(parser.parseNecessityDecision(
+                "[{\"needs_decompose\": false}]")));
+        assertNull(parser.parseNecessityDecision("The answer is false"));
+        assertNull(parser.parseNecessityDecision("{\"reason\":\"false\"}"));
+        assertNull(parser.parseNecessityDecision("{\"needs_decompose\":\"false\"}"));
+        assertNull(parser.parseNecessityDecision(
+                "[{\"needs_decompose\": false}, {\"needs_decompose\": true}]"));
         // 无法解析 / 空
         assertNull(parser.parseNecessityDecision("无法判断"));
         assertNull(parser.parseNecessityDecision("   "));
         assertNull(parser.parseNecessityDecision(null));
+    }
+
+    /**
+     * 验证候选数据集可能无法覆盖问题时的拆解警告：
+     * 输入 agent 绑定数据集 10/20，mock LLM 依次返回 needs_decompose=true/false/无法解析，
+     * 以及候选为空、仅回退候选两种 map 结果。
+     * 断言：tryDecompose 均返回 false；仅 needs_decompose=false 时无警告，其余场景均设置 decompositionWarning。
+     */
+    @Test
+    void warnsWhenInsufficientCandidatesMayNotCoverTheQuestion() {
+        ChatModelConfig config = ChatModelConfig.builder().provider("test")
+                .baseUrl("http://localhost").modelName("test").timeOut(10L).build();
+        Agent agent = new Agent();
+        agent.setId(1);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10,20]}]}");
+        agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+        DataSetSchema schema = new DataSetSchema();
+        schema.setDataSet(SchemaElement.builder().id(10L).dataSetId(10L).name("dataset").build());
+        candidates.get(0).setDataSetSchema(schema);
+        DataSetCandidateInfo fallbackCandidate = candidate(10L);
+        fallbackCandidate.setDataSetSchema(schema);
+        fallbackCandidate.setFallback(true);
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class)))
+                .thenReturn(new MapResp("question", new SchemaMapInfo(),
+                        Collections.singletonList(candidates.get(0))))
+                .thenReturn(new MapResp("question", new SchemaMapInfo(),
+                        Collections.singletonList(candidates.get(0))))
+                .thenReturn(new MapResp("question", new SchemaMapInfo(),
+                        Collections.singletonList(candidates.get(0))))
+                .thenReturn(new MapResp("question", new SchemaMapInfo(), Collections.emptyList()))
+                .thenReturn(new MapResp("question", new SchemaMapInfo(),
+                        Collections.singletonList(fallbackCandidate)));
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class)))
+                .thenReturn(Response.from(AiMessage.from("{\"needs_decompose\": true}")))
+                .thenReturn(Response.from(AiMessage.from("{\"needs_decompose\": false}")))
+                .thenReturn(Response.from(AiMessage.from("possibly false")));
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            for (int i = 0; i < 5; i++) {
+                ParseContext context = new ParseContext(ChatParseReq.builder().queryText("问题")
+                        .queryId((long) i).build(), new ChatParseResp((long) i));
+                context.setAgent(agent);
+                context.setAgentEnabled(true);
+                assertEquals(Boolean.FALSE,
+                        ReflectionTestUtils.invokeMethod(parser, "tryDecompose", context));
+                if (i == 1) {
+                    assertNull(context.getDecompositionWarning());
+                } else {
+                    assertNotNull(context.getDecompositionWarning());
+                }
+            }
+            verify(model, times(3)).generate(any(UserMessage.class));
+        }
+    }
+
+    /**
+     * 验证 checkDecomposeNecessity 在采纳"无需拆解"结论前会检查问题的所有片段。
+     * 输入：启用 QUERY_DECOMPOSE 的 agent、带 schema 的候选数据集，mock LLM 依次返回 7 次
+     * needs_decompose 判定（含 false/true/无法解析），分别传入 7 个不同问题。
+     * 断言：7 次调用按预期返回 TRUE/FALSE；LLM 共被调用 7 次，且第 3、5 次 prompt
+     * 分别包含"候选缺失"与"不得虚构数据集"提示。
+     */
+    @Test
+    void checksAllQuestionSegmentsBeforeAcceptingNegativeNecessityDecision() {
+        ChatModelConfig config = ChatModelConfig.builder().provider("test")
+                .baseUrl("http://localhost").modelName("test").timeOut(10L).build();
+        ChatApp app = ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build();
+        Agent agent = new Agent();
+        agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE, app));
+        ParseContext context = new ParseContext(ChatParseReq.builder().build(), new ChatParseResp(1L));
+        context.setAgent(agent);
+        for (DataSetCandidateInfo candidate : candidates) {
+            DataSetSchema schema = new DataSetSchema();
+            schema.setDataSet(SchemaElement.builder().id(candidate.getDataSetId())
+                    .dataSetId(candidate.getDataSetId()).name("dataset").build());
+            candidate.setDataSetSchema(schema);
+        }
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class)))
+                .thenReturn(Response.from(AiMessage.from("{\"needs_decompose\": false}")))
+                .thenReturn(Response.from(AiMessage.from("{\"needs_decompose\": false}")))
+                .thenReturn(Response.from(AiMessage.from("{\"needs_decompose\": true}")))
+                .thenReturn(Response.from(AiMessage.from("{\"needs_decompose\": false}")))
+                .thenReturn(Response.from(AiMessage.from("{\"needs_decompose\": true}")))
+                .thenReturn(Response.from(AiMessage.from("{\"reason\":\"false\"}")))
+                .thenReturn(Response.from(AiMessage.from("{\"needs_decompose\": false}")));
+        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(parser,
+                    "checkDecomposeNecessity", context, app, config,
+                    "过去30天访问次数最高的部门top3？周杰伦风格？", candidates));
+            assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(parser,
+                    "checkDecomposeNecessity", context, app, config,
+                    "过去30天访问次数最高的部门top3？？", candidates));
+            assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(parser,
+                    "checkDecomposeNecessity", context, app, config,
+                    "列出部门访问次数，另外列出歌曲播放量", candidates));
+            assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(parser,
+                    "checkDecomposeNecessity", context, app, config,
+                    "各部门访问次数和访客数", candidates));
+            assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(parser,
+                    "checkDecomposeNecessity", context, app, config,
+                    "关联两个数据集后计算指标", candidates));
+            assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(parser,
+                    "checkDecomposeNecessity", context, app, config,
+                    "各部门访问次数", candidates));
+            assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(parser,
+                    "checkDecomposeNecessity", context, app, config,
+                    "统计 https://example.com/page?id=1 的访问次数", candidates));
+            ArgumentCaptor<UserMessage> prompts = ArgumentCaptor.forClass(UserMessage.class);
+            verify(model, times(7)).generate(prompts.capture());
+            assertTrue(prompts.getAllValues().get(2).singleText().contains("候选缺失"));
+            assertTrue(prompts.getAllValues().get(4).singleText().contains("不得虚构数据集"));
+        }
     }
 
     private DataSetCandidateInfo candidate(long dataSetId) {

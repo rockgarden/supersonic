@@ -13,6 +13,33 @@ import java.util.*;
 class SqlReplaceHelperTest {
 
     @Test
+    void testReplaceFieldsPreservesCteOutputAlias() {
+        Map<String, String> fields = new HashMap<>();
+        fields.put("停留时长", "stay_hours");
+        fields.put("用户名", "user_name");
+        String sql = "WITH base_data AS (SELECT SUM(`停留时长`) AS `停留时长` "
+                + "FROM `数据集` WHERE `用户名` = 'alice') "
+                + "SELECT b.`停留时长` FROM base_data b WHERE b.`停留时长` > 0";
+
+        Assert.assertEquals("WITH base_data AS (SELECT SUM(stay_hours) AS `停留时长` "
+                        + "FROM `数据集` WHERE user_name = 'alice') "
+                        + "SELECT b.`停留时长` FROM base_data b WHERE b.`停留时长` > 0",
+                SqlReplaceHelper.replaceFieldsPreservingCteAliases(sql, fields));
+    }
+
+    @Test
+    void testReplaceFieldsDoesNotProtectAliasInBaseTableScope() {
+        Map<String, String> fields = new HashMap<>();
+        fields.put("停留时长", "stay_hours");
+        String sql = "WITH base_data AS (SELECT SUM(`停留时长`) AS `停留时长` FROM `数据集`) "
+                + "SELECT SUM(`停留时长`) AS `停留时长` FROM `数据集`";
+
+        Assert.assertEquals("WITH base_data AS (SELECT SUM(stay_hours) AS `停留时长` "
+                        + "FROM `数据集`) SELECT SUM(stay_hours) AS `停留时长` FROM `数据集`",
+                SqlReplaceHelper.replaceFieldsPreservingCteAliases(sql, fields));
+    }
+
+    @Test
     void testReplaceAggField() {
         String sql = "SELECT 维度1,sum(播放量) FROM 数据库 "
                 + "WHERE (歌手名 = '张三') AND 数据日期 = '2023-11-17' GROUP BY 维度1";

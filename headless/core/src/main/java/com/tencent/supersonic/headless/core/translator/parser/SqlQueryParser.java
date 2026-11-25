@@ -218,7 +218,7 @@ public class SqlQueryParser implements QueryParser {
         String sql = queryStatement.getSqlQuery().getSql();
         log.debug("dataSetId:{},convert name to bizName before:{}", queryStatement.getDataSetId(),
                 sql);
-        sql = SqlReplaceHelper.replaceFields(sql, fieldNameToBizNameMap, true);
+        sql = SqlReplaceHelper.replaceFieldsPreservingCteAliases(sql, fieldNameToBizNameMap);
         log.debug("dataSetId:{},convert name to bizName after:{}", queryStatement.getDataSetId(),
                 sql);
         sql = SqlReplaceHelper.replaceTable(sql,

@@ -12,8 +12,13 @@ import com.tencent.supersonic.headless.core.utils.SqlGenerateUtils;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.Collections;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -22,6 +27,49 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 
 class SqlQueryParserTest {
+
+    @Test
+    void preservesCteOutputAliasWhenTranslatingAndExecuting() throws Exception {
+        MetricSchemaResp metric = new MetricSchemaResp();
+        metric.setName("停留时长");
+        metric.setBizName("stay_hours");
+        DimSchemaResp dimension = new DimSchemaResp();
+        dimension.setName("用户名");
+        dimension.setBizName("user_name");
+        Ontology ontology = new Ontology();
+        ontology.getMetricMap().put("model", Collections.singletonList(metric));
+        ontology.getDimensionMap().put("model", Collections.singletonList(dimension));
+        SemanticSchemaResp schema = new SemanticSchemaResp();
+        schema.setDatabaseResp(DatabaseResp.builder().type("H2").build());
+        SqlQuery sql = new SqlQuery();
+        sql.setSql("WITH base_data AS (SELECT SUM(`停留时长`) AS `停留时长` "
+                + "FROM `数据集` WHERE `用户名` = 'alice') SELECT `停留时长` FROM base_data");
+        QueryStatement query = new QueryStatement();
+        query.setDataSetId(1L);
+        query.setSqlQuery(sql);
+        query.setOntology(ontology);
+        query.setSemanticSchema(schema);
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(SqlGenerateUtils.class))
+                    .thenReturn(mock(SqlGenerateUtils.class));
+            new SqlQueryParser().parse(query);
+        }
+
+        assertNull(query.getErrMsg());
+        assertTrue(sql.getSql().contains("SUM(stay_hours) AS `停留时长`"));
+        assertTrue(sql.getSql().contains("SELECT `停留时长` FROM base_data"));
+        try (Connection connection = DriverManager.getConnection("jdbc:duckdb:");
+                Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE t_1 (user_name VARCHAR, stay_hours INTEGER)");
+            statement.execute("INSERT INTO t_1 VALUES ('alice', 2), ('alice', 3), ('bob', 10)");
+            try (ResultSet result = statement.executeQuery(sql.getSql().replace('`', '"'))) {
+                assertTrue(result.next());
+                assertEquals(5, result.getInt(1));
+                assertFalse(result.next());
+            }
+        }
+    }
 
     @Test
     void parsesQuotedSemanticFieldsAndSameNameAliases() throws Exception {

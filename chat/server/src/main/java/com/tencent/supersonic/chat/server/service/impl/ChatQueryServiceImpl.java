@@ -25,6 +25,7 @@ import com.tencent.supersonic.chat.server.service.*;
 import com.tencent.supersonic.chat.server.util.ComponentFactory;
 import com.tencent.supersonic.chat.server.util.QueryReqConverter;
 import com.tencent.supersonic.common.jsqlparser.FieldExpression;
+import com.tencent.supersonic.common.jsqlparser.FieldAndValueAcquireVisitor;
 import com.tencent.supersonic.common.jsqlparser.SqlAddHelper;
 import com.tencent.supersonic.common.jsqlparser.SqlRemoveHelper;
 import com.tencent.supersonic.common.jsqlparser.SqlReplaceHelper;
@@ -58,6 +59,7 @@ import com.tencent.supersonic.headless.server.facade.service.SemanticLayerServic
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import net.sf.jsqlparser.expression.Expression;
+import net.sf.jsqlparser.expression.ExpressionVisitorAdapter;
 import net.sf.jsqlparser.expression.LongValue;
 import net.sf.jsqlparser.expression.StringValue;
 import net.sf.jsqlparser.expression.operators.relational.ComparisonOperator;
@@ -66,6 +68,8 @@ import net.sf.jsqlparser.expression.operators.relational.InExpression;
 import net.sf.jsqlparser.expression.operators.relational.MinorThanEquals;
 import net.sf.jsqlparser.expression.operators.relational.ParenthesedExpressionList;
 import net.sf.jsqlparser.schema.Column;
+import net.sf.jsqlparser.statement.select.PlainSelect;
+import net.sf.jsqlparser.statement.select.Select;
 import org.apache.commons.beanutils.BeanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
@@ -919,9 +923,13 @@ public class ChatQueryServiceImpl implements ChatQueryService {
                         parseInfo.getDimensionFilters(), addWhereConditions);
 
         Map<String, Map<String, String>> filedNameToValueMap = new HashMap<>();
+        List<Expression> dateConditions = new ArrayList<>();
         Set<String> removeDataFieldNames = updateDateInfo(queryData, parseInfo, dataSetSchema,
-                filedNameToValueMap, whereExpressionList, addWhereConditions);
-        removeWhereFieldNames.addAll(removeDataFieldNames);
+                filedNameToValueMap, whereExpressionList, dateConditions);
+
+        if (!removeDataFieldNames.isEmpty()) {
+            correctorSql = replaceDateConditions(correctorSql, removeDataFieldNames, dateConditions);
+        }
 
         correctorSql = SqlReplaceHelper.replaceValue(correctorSql, filedNameToValueMap);
         correctorSql = SqlRemoveHelper.removeWhereCondition(correctorSql, removeWhereFieldNames);
@@ -940,6 +948,60 @@ public class ChatQueryServiceImpl implements ChatQueryService {
         correctorSql = SqlAddHelper.addHaving(correctorSql, addHavingConditions);
         log.info("correctorSql after replacing:{}", correctorSql);
         return correctorSql;
+    }
+
+    private String replaceDateConditions(String sql, Set<String> fields, List<Expression> conditions) {
+        Select select = SqlSelectHelper.getSelect(sql);
+        if (select == null) {
+            throw new IllegalArgumentException("Cannot replace date filters in a non-select SQL");
+        }
+        for (PlainSelect plainSelect : SqlSelectHelper.getPlainSelect(select)) {
+            if (plainSelect == null || plainSelect.getWhere() == null) {
+                continue;
+            }
+            Set<FieldExpression> expressions = new HashSet<>();
+            plainSelect.getWhere().accept(new FieldAndValueAcquireVisitor(expressions));
+            if (expressions.stream().noneMatch(expression -> fields.contains(expression.getFieldName()))) {
+                continue;
+            }
+            Map<String, Column> dateColumns = new LinkedHashMap<>();
+            plainSelect.getWhere().accept(new ExpressionVisitorAdapter() {
+                @Override
+                public void visit(Column column) {
+                    if (fields.contains(column.getColumnName())) {
+                        dateColumns.putIfAbsent(column.getFullyQualifiedName(), column);
+                    }
+                }
+            });
+            if (dateColumns.isEmpty()) {
+                throw new IllegalArgumentException("Cannot locate date column in SQL filter");
+            }
+            List<Expression> qualifiedConditions = new ArrayList<>();
+            for (Column column : dateColumns.values()) {
+                for (Expression condition : conditions) {
+                    ComparisonOperator original = (ComparisonOperator) condition;
+                    ComparisonOperator replacement;
+                    if (condition instanceof GreaterThanEquals) {
+                        replacement = new GreaterThanEquals();
+                    } else if (condition instanceof MinorThanEquals) {
+                        replacement = new MinorThanEquals();
+                    } else {
+                        throw new IllegalArgumentException("Unsupported date filter: " + condition);
+                    }
+                    replacement.setLeftExpression(column);
+                    replacement.setRightExpression(original.getRightExpression());
+                    qualifiedConditions.add(replacement);
+                }
+            }
+            String updated = SqlRemoveHelper.removeWhereCondition(plainSelect.toString(), fields);
+            updated = SqlAddHelper.addWhere(updated, qualifiedConditions);
+            Select updatedSelect = SqlSelectHelper.getSelect(updated);
+            if (!(updatedSelect instanceof PlainSelect)) {
+                throw new IllegalArgumentException("Cannot replace date filters in SQL: " + updated);
+            }
+            plainSelect.setWhere(((PlainSelect) updatedSelect).getWhere());
+        }
+        return select.toString();
     }
 
     private String replaceMetrics(SemanticParseInfo parseInfo, SchemaElement metric) {

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tencent.supersonic.chat.api.pojo.request.ChatExecuteReq;
 import com.tencent.supersonic.chat.api.pojo.request.ChatParseReq;
 import com.tencent.supersonic.chat.api.pojo.request.ChatPaseAndExecuteReq;
+import com.tencent.supersonic.chat.api.pojo.request.ChatQueryDataReq;
 import com.tencent.supersonic.chat.api.pojo.response.ChatPaseAndExecuteResp;
 import com.tencent.supersonic.chat.api.pojo.response.ChatParseResp;
 import com.tencent.supersonic.chat.api.pojo.response.QueryResult;
@@ -16,6 +17,7 @@ import com.tencent.supersonic.chat.server.pojo.ParseContext;
 import com.tencent.supersonic.chat.server.processor.parse.QueryRecommendProcessor;
 import com.tencent.supersonic.chat.server.service.ChatManageService;
 import com.tencent.supersonic.common.pojo.User;
+import com.tencent.supersonic.common.pojo.DateConf;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementType;
@@ -29,6 +31,10 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -55,6 +61,99 @@ import static org.mockito.Mockito.when;
 class ChatQueryServiceImplTest {
 
     private final ChatQueryServiceImpl service = new ChatQueryServiceImpl();
+
+    @Test
+    void updatesDatesInTheCteWhereTheyAreUsed() throws Exception {
+        String sql = "WITH visits AS (SELECT 部门, SUM(访问次数) AS total FROM 数据集 "
+                + "WHERE 数据日期 >= '2026-10-01' AND 数据日期 <= '2026-10-31' "
+                + "GROUP BY 部门) SELECT 部门, total FROM visits";
+        SemanticParseInfo parseInfo = new SemanticParseInfo();
+        parseInfo.getSqlInfo().setCorrectedS2SQL(sql);
+        DataSetSchema schema = mock(DataSetSchema.class);
+        when(schema.getPartitionDimension()).thenReturn(SchemaElement.builder().name("数据日期").build());
+        ChatQueryDataReq request = new ChatQueryDataReq();
+        DateConf date = new DateConf();
+        date.setStartDate("2026-11-01");
+        date.setEndDate("2026-11-20");
+        request.setDateInfo(date);
+
+        String updated = ReflectionTestUtils.invokeMethod(service, "replaceFilters",
+                request, parseInfo, schema);
+
+        assertTrue(updated.contains("数据日期 >= '2026-11-01'"));
+        assertTrue(updated.contains("数据日期 <= '2026-11-20'"));
+        assertFalse(updated.contains("2026-10-01"));
+        assertFalse(updated.contains("2026-10-31"));
+        assertFalse(updated.substring(updated.indexOf("SELECT 部门, total FROM visits"))
+                .contains("WHERE"));
+        try (Connection connection = DriverManager.getConnection("jdbc:h2:mem:date_filter_test");
+                Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE 数据集 (部门 VARCHAR, 访问次数 INT, 数据日期 DATE)");
+            statement.execute("INSERT INTO 数据集 VALUES ('sales', 2, DATE '2026-10-10'), "
+                    + "('sales', 5, DATE '2026-11-10')");
+            try (ResultSet results = statement.executeQuery(updated)) {
+                assertTrue(results.next());
+                assertEquals(5, results.getInt("total"));
+                assertFalse(results.next());
+            }
+        }
+    }
+
+    @Test
+    void updatesTopLevelDatesAndPreservesOtherFilters() {
+        SemanticParseInfo parseInfo = new SemanticParseInfo();
+        parseInfo.getSqlInfo().setCorrectedS2SQL("SELECT 部门 FROM 数据集 WHERE "
+                + "数据日期 >= '2026-10-01' AND 数据日期 <= '2026-10-31' AND 部门 = 'sales'");
+        DataSetSchema schema = mock(DataSetSchema.class);
+        when(schema.getPartitionDimension()).thenReturn(SchemaElement.builder().name("数据日期").build());
+        ChatQueryDataReq request = new ChatQueryDataReq();
+        DateConf date = new DateConf();
+        date.setStartDate("2026-11-01");
+        date.setEndDate("2026-11-20");
+        request.setDateInfo(date);
+
+        String updated = ReflectionTestUtils.invokeMethod(service, "replaceFilters",
+                request, parseInfo, schema);
+
+        assertTrue(updated.contains("数据日期 >= '2026-11-01'"));
+        assertTrue(updated.contains("数据日期 <= '2026-11-20'"));
+        assertTrue(updated.contains("部门 = 'sales'"));
+        assertFalse(updated.contains("2026-10-01"));
+        assertFalse(updated.contains("2026-10-31"));
+    }
+
+    @Test
+    void preservesDateColumnQualifierInJoin() throws Exception {
+        SemanticParseInfo parseInfo = new SemanticParseInfo();
+        parseInfo.getSqlInfo().setCorrectedS2SQL(
+                "SELECT a.id FROM visits a JOIN metadata_rows b ON a.id = b.id "
+                        + "WHERE a.event_date >= '2026-10-01' AND a.event_date <= '2026-10-31'");
+        DataSetSchema schema = mock(DataSetSchema.class);
+        when(schema.getPartitionDimension())
+                .thenReturn(SchemaElement.builder().name("event_date").build());
+        ChatQueryDataReq request = new ChatQueryDataReq();
+        DateConf date = new DateConf();
+        date.setStartDate("2026-11-01");
+        date.setEndDate("2026-11-20");
+        request.setDateInfo(date);
+
+        String updated = ReflectionTestUtils.invokeMethod(service, "replaceFilters",
+                request, parseInfo, schema);
+        assertTrue(updated.contains("a.event_date >= '2026-11-01'"));
+        assertTrue(updated.contains("a.event_date <= '2026-11-20'"));
+        try (Connection connection = DriverManager.getConnection("jdbc:h2:mem:date_join_test");
+                Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE visits (id INT, event_date DATE)");
+            statement.execute("CREATE TABLE metadata_rows (id INT, event_date DATE)");
+            statement.execute("INSERT INTO visits VALUES (1, DATE '2026-11-10')");
+            statement.execute("INSERT INTO metadata_rows VALUES (1, DATE '2026-11-10')");
+            try (ResultSet results = statement.executeQuery(updated)) {
+                assertTrue(results.next());
+                assertEquals(1, results.getInt(1));
+                assertFalse(results.next());
+            }
+        }
+    }
 
     @Test
     void extractsTheNamedDependencySlotCaseInsensitively() {

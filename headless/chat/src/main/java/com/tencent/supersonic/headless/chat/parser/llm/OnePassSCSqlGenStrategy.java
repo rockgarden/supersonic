@@ -107,12 +107,19 @@ public class OnePassSCSqlGenStrategy extends SqlGenStrategy {
         Map<String, Prompt> output2Prompt = new ConcurrentHashMap<>();
         prompt2Exemplar.keySet().parallelStream().forEach(prompt -> {
             SemanticSql s2Sql = extractor.generateSemanticSql(prompt.toUserMessage().singleText());
-            output2Prompt.put(s2Sql.getSql(), prompt);
             KeyPipelineLogUtils.logModelCall(keyPipelineLog, "OnePassSCSqlGenStrategy",
                     llmReq.getQueryText(), prompt.text(), s2Sql);
+            if (s2Sql == null || StringUtils.isBlank(s2Sql.getSql())) {
+                log.warn("SQL generation returned an empty SQL response");
+                return;
+            }
+            output2Prompt.put(s2Sql.getSql(), prompt);
         });
 
         // 4.format response.
+        if (output2Prompt.isEmpty()) {
+            throw new IllegalStateException("SQL generation returned no valid SQL");
+        }
         Pair<String, Map<String, Double>> sqlMapPair =
                 ResponseHelper.selfConsistencyVote(Lists.newArrayList(output2Prompt.keySet()));
         llmResp.setSqlOutput(sqlMapPair.getLeft());

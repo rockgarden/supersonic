@@ -14,6 +14,7 @@ import com.tencent.supersonic.headless.chat.ChatQueryContext;
 import com.tencent.supersonic.headless.chat.query.rule.metric.MetricTopNQuery;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.slf4j.Logger;
 
@@ -25,6 +26,8 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -33,6 +36,44 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 class AgentDataSetMapperTest {
+
+    @Test
+    void acceptsSingleObjectResponseWithoutSelectingFallbackDataset() {
+        DataSetSchema first = new DataSetSchema();
+        first.setDataSet(SchemaElement.builder().id(1L).dataSetId(1L).name("访问数据")
+                .type(SchemaElementType.DATASET).build());
+        DataSetSchema second = new DataSetSchema();
+        second.setDataSet(SchemaElement.builder().id(2L).dataSetId(2L).name("企业数据")
+                .type(SchemaElementType.DATASET).build());
+        ChatModelConfig config = ChatModelConfig.builder().provider("test")
+                .baseUrl("http://localhost").modelName("model").timeOut(10L).build();
+        QueryNLReq request = new QueryNLReq();
+        request.setPreserveDataSetCandidates(true);
+        request.setQueryText("利润最高的品牌和访问次数");
+        request.setChatAppConfig(Collections.singletonMap(QueryNLReq.APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+        ChatQueryContext context = new ChatQueryContext(request);
+        context.setSemanticSchema(new SemanticSchema(Arrays.asList(first, second)));
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(anyString())).thenReturn(
+                "{\"dataSetId\":2,\"dataSetName\":\"企业数据\",\"score\":85,\"reason\":\"利润\"}",
+                "{\"dataSetId\":999,\"dataSetName\":\"未知\",\"score\":99}");
+        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            new AgentDataSetMapper().doMap(context);
+            assertEquals(Collections.singleton(2L), context.getAgentSelectedDataSetIds());
+            assertEquals(2L, context.getDataSetCandidates().get(0).getDataSetId());
+            assertFalse(context.getDataSetCandidates().get(0).isFallback());
+
+            ChatQueryContext invalid = new ChatQueryContext(request);
+            invalid.setSemanticSchema(new SemanticSchema(Arrays.asList(first, second)));
+            new AgentDataSetMapper().doMap(invalid);
+            assertEquals(Collections.singleton(1L), invalid.getAgentSelectedDataSetIds());
+            assertTrue(invalid.getDataSetCandidates().get(0).isFallback());
+        }
+    }
 
     @Test
     void explicitVisitCountIsNotRemovedByAnUnmentionedLongerMetric() {
@@ -105,6 +146,41 @@ class AgentDataSetMapperTest {
         assertEquals(1, context.getMapInfo().getMatchedElements(1L).size());
     }
 
+    /**
+     * 验证 AgentDataSetMapper#doMap(ChatQueryContext) 的 prompt 渲染与单候选采纳：
+     * 输入 1 个数据集（id=1「访问数据」，含指标「访问次数」）和查询「访问次数是多少？」，
+     * mock LLM 返回单候选 JSON（dataSetId=1, score=90）。
+     * 断言：prompt 包含「可用数据集」「用户查询」区块及模板 JSON 示例；
+     * 单候选无需精排，getAgentSelectedDataSetIds() 为 {1L}。
+     */
+    @Test
+    void datasetMappingRendersPromptAndAcceptsSingleCandidate() {
+        DataSetSchema schema = new DataSetSchema();
+        schema.setDataSet(element(1, "访问数据", "visits", SchemaElementType.DATASET));
+        schema.setMetrics(Collections.singleton(element(2, "访问次数", "pv", SchemaElementType.METRIC)));
+        QueryNLReq request = new QueryNLReq();
+        request.setQueryText("访问次数是多少？");
+        ChatQueryContext context = new ChatQueryContext(request);
+        context.setSemanticSchema(new SemanticSchema(Collections.singletonList(schema)));
+
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(anyString()))
+                .thenReturn("[{\"dataSetId\":1,\"dataSetName\":\"访问数据\",\"score\":90,\"reason\":\"指标匹配\"}]");
+        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            provider.when(ModelProvider::getChatModel).thenReturn(model);
+            new AgentDataSetMapper().doMap(context);
+
+            ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+            org.mockito.Mockito.verify(model).generate(prompt.capture());
+            assertTrue(prompt.getValue().contains("# 可用数据集\n\nDataSet #1"));
+            assertTrue(prompt.getValue().contains("# 用户查询\n访问次数是多少？"));
+            assertTrue(prompt.getValue().contains(
+                    "[{\"dataSetId\":21,\"dataSetName\":\"数据集A\",\"score\":90," + "\"reason\":\"核心指标直接匹配\"}]"));
+            assertEquals(Collections.singleton(1L), context.getAgentSelectedDataSetIds());
+        }
+    }
+
     @Test
     void decompositionMappingUsesTheConfiguredModelAndBoundsItsTimeout() {
         ChatModelConfig config = ChatModelConfig.builder().provider("test")
@@ -133,6 +209,31 @@ class AgentDataSetMapperTest {
             provider.verifyNoMoreInteractions();
         }
         assertEquals(90L, config.getTimeOut());
+    }
+
+    @Test
+    void marksFallbackCandidateWhenDatasetMatchingFails() {
+        DataSetSchema schema = new DataSetSchema();
+        schema.setDataSet(element(1, "访问数据", "visits", SchemaElementType.DATASET));
+        ChatModelConfig config = ChatModelConfig.builder().provider("test")
+                .baseUrl("http://localhost").modelName("model").timeOut(10L).build();
+        QueryNLReq request = new QueryNLReq();
+        request.setPreserveDataSetCandidates(true);
+        request.setQueryText("query");
+        request.setChatAppConfig(Collections.singletonMap(QueryNLReq.APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+        ChatQueryContext context = new ChatQueryContext(request);
+        context.setSemanticSchema(new SemanticSchema(Collections.singletonList(schema)));
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(anyString())).thenReturn("invalid output");
+        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            new AgentDataSetMapper().doMap(context);
+            assertEquals(1, context.getDataSetCandidates().size());
+            assertTrue(context.getDataSetCandidates().get(0).isFallback());
+        }
     }
 
     @Test

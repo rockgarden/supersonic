@@ -43,100 +43,40 @@ public class AgentDataSetMapper extends BaseMapper {
 
     private static final Logger keyPipelineLog = LoggerFactory.getLogger("keyPipeline");
 
-   /* private static final String DATASET_MATCH_PROMPT = ""
-            + "#Role: You are a professional data analyst."
-            + "\n#Task: Given a user query and a list of available datasets, "
-            + "select the most relevant datasets that the user is asking about."
-            + "\n#Rules:"
-            + "1. Analyze the user query carefully and understand what data they need."
-            + "2. Select datasets whose description, name or content matches the user query."
-            + "3. If multiple datasets could match, select the top 4 most relevant ones."
-            + "4. Output as a JSON array of objects with fields: dataSetId, dataSetName, score (0~100), reason."
-            + "   IMPORTANT: 'dataSetId' MUST be the numeric ID (integer number, e.g. 1) from the available datasets list, DO NOT use bizName or text."
-            + "5. Score should reflect how well the dataset matches the query (100 = perfect match)."
-            + "6. Return ONLY the raw JSON array without markdown formatting (do not wrap with ```json)."
-            + "7. If no dataset perfectly matches the query, you MUST select the closest or most general dataset and give it an appropriate score (e.g. 50). Never return an empty array []."
-            + "\n#Available Datasets:\n{{datasets}}"
-            + "\n#User Query: {{query}}"
-            + "\n#Output:";*/
-
-
-   /* private static final String DATASET_MATCH_PROMPT = ""
-            + "#Role: You are a professional data routing analyst."
-            + "\n#Task: Given a user query and a list of available datasets, "
-            + "select the most relevant datasets that could potentially answer or relate to the query."
-            + "\n#Rules:"
-            + "\n1. Analyze the core intent of the query, focusing on the target metrics (e.g. counts, amounts), entities, and business domains."
-            + "\n2. Metric & Semantic Generalization:"
-            + "\n   - Match datasets if their metrics match (e.g. '车辆数量' matches '公交车辆数', '营运车辆数')."
-            + "\n   - Consider category hierarchy: specific categories (e.g. '公交', '大巴') belong to broader parent categories (e.g. '公路车辆', '交通运输')."
-            + "\n   - Even if some filter dimensions (e.g. specific company name, department) are not explicitly mentioned in the schema, you MUST still recall datasets that have the matching core metric and domain."
-            + "\n3. Select up to 4 most relevant datasets."
-            + "\n4. Scoring criteria:"
-            + "\n   - 80~100: Highly relevant (metrics and major dimensions match)."
-            + "\n   - 50~79: Partially relevant or parent category match (e.g. core metric matches, but some filter dimensions are broad/missing)."
-            + "\n   - 30~49: Weak match (same domain or general overview)."
-            + "\n5. Output format: A raw JSON array of objects with fields: dataSetId, dataSetName, score (integer), reason."
-            + "\n   IMPORTANT: 'dataSetId' MUST be the exact numeric ID (e.g. 21) from the available datasets list."
-            + "\n6. STRICT CONSTRAINT: You MUST NEVER return an empty array `[]` or text explanation. Always pick the top closest/most relevant dataset(s)."
-            + "\n7. Return ONLY the raw JSON array without markdown formatting (do not wrap with ```json)."
-            + "\n#Available Datasets:\n{{datasets}}"
-            + "\n#User Query: {{query}}"
-            + "\n#Output:";*/
-
-   /* private static final String DATASET_MATCH_PROMPT = ""
-            + "#Role: You are a professional data routing analyst for a traffic bureau."
-            + "\n#Task: Given a user query and a list of available datasets, select the most relevant datasets."
-            + "\n#Rules:"
-            + "\n1. Extract from the query: (a) target metric, (b) key entities/domains, (c) time/scope filters."
-            + "\n2. Metric Matching Strategy (in priority order):"
-            + "\n   Priority A - Direct match: query metric equals a dataset metric name or its synonym."
-            + "\n     Example: '车辆数量' → matches '公交车辆数', '营运车辆数'."
-            + "\n   Priority B - Domain fallback: if NO dataset has the exact metric, pick datasets in the SAME BUSINESS DOMAIN as the query."
-            + "\n     Example: query='公路数量' → no dataset named '公路数量' exists → pick datasets whose domain is 公路/road, such as 公路路段明细, 桥梁设施, 隧道明细."
-            + "\n     Example: query='航道统计' → no metric called '航道统计' → pick 航道态势数据集."
-            + "\n   Priority C - Parent category fallback: specific → broader category."
-            + "\n     Example: '公交' → domain 公路车辆 → 交通运输."
-            + "\n3. Even if filter dimensions (company, department) are missing from schema, STILL include datasets that match the core metric/domain."
-            + "\n4. Select up to 4 most relevant datasets. Score them:"
-            + "\n   - 80~100: Direct metric match + domain match."
-            + "\n   - 50~79: Domain match but metric name differs (Priority B match)."
-            + "\n   - 30~49: Parent category / weak domain match."
-            + "\n5. Output: raw JSON array only, fields {dataSetId (numeric), dataSetName, score (int), reason}."
-            + "\n   dataSetId MUST be the exact numeric ID from the datasets list below."
-            + "\n6. NEVER return empty array [] — ALWAYS pick at least 1 closest dataset by domain fallback."
-            + "\n7. No markdown (no ```json wrapper), no explanation text outside the JSON."
-            + "\n--- Available Datasets ---\n{{datasets}}"
-            + "\n--- User Query ---\n{{query}}"
-            + "\n--- Output ---";*/
-   private static final String DATASET_MATCH_PROMPT = ""
-           + "#Role: You are a professional data routing analyst for a traffic bureau."
-           + "\n#Task: Given a user query and a list of available datasets, select ALL relevant datasets."
-           + "\n#Rules:"
-           + "\n1. Extract from the query: (a) target metric, (b) key entities/domains, (c) time/scope filters."
-           + "\n2. Match datasets in THREE dimensions simultaneously, collect ALL candidates:"
-           + "\n   (a) Direct metric match: query metric equals a dataset metric name or synonym."
-           + "\n     Example: '车辆数量' → add BOTH '公交车辆数' AND '营运车辆数'."
-           + "\n   (b) Same business domain: even if exact metric not found, add ALL datasets in the SAME DOMAIN."
-           + "\n     Example: query='公路数量' → no dataset named '公路数量' → add 公路路段明细, 桥梁设施, 隧道明细 (all 公路 domain)."
-           + "\n     Example: query='航道统计' → add 航道态势数据集 AND 航道船舶数据集 AND 航道航标数据集."
-           + "\n   (c) Parent category: also add datasets from the broader parent category."
-           + "\n     Example: '公交' → add domain 公路车辆 datasets + 交通运输 overview datasets."
-           + "\n3. Even if filter dimensions (company, department) are missing from schema, STILL include datasets that match the core metric/domain."
-           + "\n4. CRITICAL: You MUST return 2~4 datasets. Do NOT return only 1 unless there is truly only one in the entire system."
-           + "\n   Return ALL datasets that are even remotely related — recall is more important than precision here."
-           + "\n5. Score them:"
-           + "\n   - 80~100: Direct metric match + domain match."
-           + "\n   - 50~79: Domain match but metric name differs."
-           + "\n   - 30~49: Parent category / weak domain match."
-           + "\n6. Output: raw JSON array only, fields {dataSetId (numeric), dataSetName, score (int), reason}."
-           + "\n   dataSetId MUST be the exact numeric ID from the datasets list below."
-           + "\n7. NEVER return empty array []."
-           + "\n8. No markdown (no ```json wrapper), no explanation text outside the JSON."
-           + "\n--- Available Datasets ---\n{{datasets}}"
-           + "\n--- User Query ---\n{{query}}"
-           + "\n--- Output ---";
-
+    private static final String DATASET_MATCH_PROMPT = ""
+            + "# 角色\n你是一名数据集路由分析师。根据用户查询和可用数据集列表，选择最可能支持回答查询的候选数据集。"
+            + "\n\n# 匹配规则"
+            + "\n1. 识别查询中的目标指标、实体、业务领域、时间范围和过滤条件。如果查询包含多个子问题，分别考虑各子问题的数据需求。"
+            + "\n2. 综合数据集名称、描述、指标和维度判断相关性。指标或同义词匹配是重要依据，但也要考虑实体、业务领域和过滤条件是否匹配。"
+            + "\n3. 对多子问题查询，在候选名额允许时兼顾不同子问题，避免候选全部集中于同一个子问题。"
+            + "\n4. 优先选择有明确相关依据的数据集。同领域或上位类别的数据集只有在与查询存在实际语义关联时才作为候选，不要仅为凑数添加。"
+            + "\n5. 数据集缺少查询中的某个过滤维度时，不必立即排除，但应降低匹配程度并在 reason 中说明不确定性；"
+            + "不要声称它一定能支持该过滤条件。缺失的 schema 信息不能视为支持或不支持的证据。"
+            + "\n6. 最多返回 4 个候选，按 score 从高到低排序。同分时，优先保留对查询关键指标、实体和过滤条件支持更明确的数据集；"
+            + "仍无法区分时，按数据集列表中的原始顺序排列。"
+            + "\n7. 仅返回列表中真实存在的数据集，每个 dataSetId 最多出现一次。dataSetId 和 dataSetName 必须与列表一致，不得编造。"
+            + "\n8. 可用列表非空时，至少返回 1 个候选。如果没有明确相关的数据集，选择相对最接近的一个，给出低分，"
+            + "并在 reason 中说明缺乏明确匹配依据。可用列表为空时返回 []。"
+            + "\n\n# 评分规则"
+            + "\nscore 为 0～100 的整数，表示相对于当前查询的匹配程度，而非概率："
+            + "\n- 80～100：核心指标或同义词、实体及业务领域高度匹配，主要条件有明确支持。"
+            + "\n- 50～79：核心需求部分匹配，但指标、实体或主要条件存在差异或不确定性。"
+            + "\n- 20～49：存在可说明的业务关联，但对核心需求的支持较弱。"
+            + "\n- 0～19：没有明确相关依据，仅作为非空兜底。"
+            + "\n分数应反映实际差异；不要为了制造分差而虚构依据。"
+            + "\n\n# 输出格式"
+            + "\n只输出 JSON 数组，不要输出 Markdown 或数组以外的解释。每个对象包含："
+            + "\n- dataSetId：列表中的数字 ID"
+            + "\n- dataSetName：列表中的数据集名称"
+            + "\n- score：0～100 的整数"
+            + "\n- reason：简短中文说明，指出匹配依据及重要的不确定性"
+            + "\n\n下面仅为格式示例，示例中的 ID 和名称不代表实际可用数据集；实际输出只能使用下方可用列表中的数据："
+            + "\n示例列表：DataSet #21，Name: 数据集A，Metrics: 示例指标"
+            + "\n示例查询：示例指标是多少？"
+            + "\n示例输出：[{\"dataSetId\":21,\"dataSetName\":\"数据集A\",\"score\":90,\"reason\":\"核心指标直接匹配\"}]"
+            + "\n\n# 可用数据集\n{{datasets}}"
+            + "\n\n# 用户查询\n{{query}}"
+            + "\n\n# 输出";
 
     private static final String METRIC_DIMENSION_MATCH_PROMPT = ""
             + "#Role: You are a professional data analyst."
@@ -235,6 +175,7 @@ public class AgentDataSetMapper extends BaseMapper {
                         snapshot.setDataSetId(candidate.getDataSetId());
                         snapshot.setDataSetName(candidate.getDataSetName());
                         snapshot.setScore(candidate.getScore());
+                        snapshot.setFallback(candidate.isFallback());
                         snapshot.setDataSetSchema(dataSetSchema);
                         List<SchemaElementMatch> matches = chatQueryContext.getMapInfo()
                                 .getMatchedElements(candidate.getDataSetId());
@@ -418,6 +359,13 @@ public class AgentDataSetMapper extends BaseMapper {
                                 break;
                             }
                         }
+                        if (jsonArray == null && (obj.containsKey("dataSetId")
+                                || obj.containsKey("datasetId") || obj.containsKey("id")
+                                || obj.containsKey("dataSetName") || obj.containsKey("name"))) {
+                            log.warn("Dataset matching returned an object instead of an array");
+                            jsonArray = new JSONArray();
+                            jsonArray.add(obj);
+                        }
                     } catch (Exception parseObjEx) {
                         log.warn("Failed to parse LLM response as JSON array or object: {}", response);
                     }
@@ -435,12 +383,17 @@ public class AgentDataSetMapper extends BaseMapper {
                                 log.warn("Could not resolve dataSetId from LLM candidate: {}", obj);
                                 continue;
                             }
+                            SchemaElement matchedDs = semanticSchema.getDataSet(dataSetId);
+                            if (matchedDs == null) {
+                                log.warn("Ignoring dataset candidate outside available datasets: {}",
+                                        dataSetId);
+                                continue;
+                            }
                             DataSetCandidate candidate = new DataSetCandidate();
                             candidate.setDataSetId(dataSetId);
                             String dataSetName = obj.getString("dataSetName");
                             if (StringUtils.isBlank(dataSetName)) {
-                                SchemaElement matchedDs = semanticSchema.getDataSet(dataSetId);
-                                dataSetName = matchedDs != null ? matchedDs.getName() : "";
+                                dataSetName = matchedDs.getName();
                             }
                             candidate.setDataSetName(dataSetName);
                             candidate.setScore(obj.getDoubleValue("score"));
@@ -461,6 +414,7 @@ public class AgentDataSetMapper extends BaseMapper {
                 fallback.setDataSetId(fallbackDs.getDataSetId());
                 fallback.setDataSetName(fallbackDs.getName());
                 fallback.setScore(50.0);
+                fallback.setFallback(true);
                 fallback.setReason("Code-level fallback to default available dataset");
                 candidates.add(fallback);
             }
@@ -477,6 +431,7 @@ public class AgentDataSetMapper extends BaseMapper {
                 fallback.setDataSetId(fallbackDs.getDataSetId());
                 fallback.setDataSetName(fallbackDs.getName());
                 fallback.setScore(50.0);
+                fallback.setFallback(true);
                 fallback.setReason("Exception fallback to default available dataset");
                 return Collections.singletonList(fallback);
             }
@@ -911,6 +866,7 @@ public class AgentDataSetMapper extends BaseMapper {
         private Long dataSetId;
         private String dataSetName;
         private double score;
+        private boolean fallback;
         private String reason;
 
         public Long getDataSetId() { return dataSetId; }
@@ -919,6 +875,8 @@ public class AgentDataSetMapper extends BaseMapper {
         public void setDataSetName(String dataSetName) { this.dataSetName = dataSetName; }
         public double getScore() { return score; }
         public void setScore(double score) { this.score = score; }
+        public boolean isFallback() { return fallback; }
+        public void setFallback(boolean fallback) { this.fallback = fallback; }
         public String getReason() { return reason; }
         public void setReason(String reason) { this.reason = reason; }
 

@@ -172,7 +172,19 @@ public class SqlReplaceHelper {
 
     public static String replaceFields(String sql, Map<String, String> fieldNameMap,
             boolean exactReplace) {
+        return replaceFields(sql, fieldNameMap, exactReplace, false);
+    }
+
+    public static String replaceFieldsPreservingCteAliases(String sql,
+            Map<String, String> fieldNameMap) {
+        return replaceFields(sql, fieldNameMap, true, true);
+    }
+
+    private static String replaceFields(String sql, Map<String, String> fieldNameMap,
+            boolean exactReplace, boolean preserveCteAliases) {
         Select selectStatement = SqlSelectHelper.getSelect(sql);
+        preserveCteAliases = preserveCteAliases
+                && !CollectionUtils.isEmpty(selectStatement.getWithItemsList());
         // alias field should not be replaced
         Set<String> aliases = SqlSelectHelper.getAliasFields(sql);
         Map<String, String> selectFieldNameMap = new HashMap<>(fieldNameMap);
@@ -182,15 +194,71 @@ public class SqlReplaceHelper {
         });
         aliases.forEach(alias -> fieldNameMap.put(alias, alias));
 
+        Map<String, Map<String, String>> cteAliases = new HashMap<>();
+        if (preserveCteAliases) {
+            for (WithItem item : selectStatement.getWithItemsList()) {
+                if (item.getAlias() == null) {
+                    continue;
+                }
+                Map<String, String> outputs = new HashMap<>();
+                if (!CollectionUtils.isEmpty(item.getWithItemList())) {
+                    for (SelectItem<?> column : item.getWithItemList()) {
+                        String name = column.getExpression().toString();
+                        outputs.put(SqlSelectHelper.normalizeIdentifier(name), name);
+                        outputs.put(name, name);
+                    }
+                } else {
+                    Select body = item.getSelect();
+                    while (body instanceof ParenthesedSelect) {
+                        body = ((ParenthesedSelect) body).getSelect();
+                    }
+                    if (body instanceof PlainSelect) {
+                        for (SelectItem<?> selectItem : ((PlainSelect) body).getSelectItems()) {
+                            if (selectItem.getAlias() != null) {
+                                String alias = selectItem.getAlias().getName();
+                                outputs.put(SqlSelectHelper.normalizeIdentifier(alias), alias);
+                                outputs.put(alias, alias);
+                            }
+                        }
+                    }
+                }
+                cteAliases.put(SqlSelectHelper.normalizeIdentifier(item.getAlias().getName()),
+                        outputs);
+            }
+        }
         Set<Select> plainSelectList = SqlSelectHelper.getAllSelect(selectStatement);
         for (Select plainSelect : plainSelectList) {
             if (plainSelect instanceof PlainSelect) {
-                replaceFieldsInPlainOneSelect(fieldNameMap, selectFieldNameMap, exactReplace,
-                        (PlainSelect) plainSelect);
+                PlainSelect current = (PlainSelect) plainSelect;
+                Map<String, String> scopedFields = fieldNameMap;
+                Map<String, String> scopedSelectFields = selectFieldNameMap;
+                if (current.getFromItem() instanceof Table
+                        && CollectionUtils.isEmpty(current.getJoins())) {
+                    Table source = (Table) current.getFromItem();
+                    Map<String, String> outputs = cteAliases.get(
+                            SqlSelectHelper.normalizeIdentifier(source.getName()));
+                    if (outputs != null) {
+                        scopedFields = new HashMap<>(fieldNameMap);
+                        scopedFields.putAll(outputs);
+                        scopedSelectFields = new HashMap<>(selectFieldNameMap);
+                        scopedSelectFields.putAll(outputs);
+                    }
+                }
+                replaceFieldsInPlainOneSelect(scopedFields, scopedSelectFields, exactReplace,
+                        current, !preserveCteAliases);
             }
             if (plainSelect instanceof SetOperationList) {
-                replaceFieldsInSetOperationList(fieldNameMap, selectFieldNameMap, exactReplace,
-                        (SetOperationList) plainSelect);
+                if (preserveCteAliases) {
+                    List<OrderByElement> orderBy = ((SetOperationList) plainSelect).getOrderByElements();
+                    if (!CollectionUtils.isEmpty(orderBy)) {
+                        for (OrderByElement element : orderBy) {
+                            element.accept(new OrderByReplaceVisitor(fieldNameMap, exactReplace));
+                        }
+                    }
+                } else {
+                    replaceFieldsInSetOperationList(fieldNameMap, selectFieldNameMap, exactReplace,
+                            (SetOperationList) plainSelect);
+                }
             }
         }
         return selectStatement.toString();
@@ -198,6 +266,13 @@ public class SqlReplaceHelper {
 
     private static void replaceFieldsInPlainOneSelect(Map<String, String> fieldNameMap,
             Map<String, String> selectFieldNameMap, boolean exactReplace, PlainSelect plainSelect) {
+        replaceFieldsInPlainOneSelect(fieldNameMap, selectFieldNameMap, exactReplace, plainSelect,
+                true);
+    }
+
+    private static void replaceFieldsInPlainOneSelect(Map<String, String> fieldNameMap,
+            Map<String, String> selectFieldNameMap, boolean exactReplace, PlainSelect plainSelect,
+            boolean visitSubSelect) {
         // 1. replace where fields
         Expression where = plainSelect.getWhere();
         FieldReplaceVisitor visitor = new FieldReplaceVisitor(fieldNameMap, exactReplace);
@@ -211,7 +286,7 @@ public class SqlReplaceHelper {
             selectItem.accept(selectVisitor);
         }
 
-        if (plainSelect.getFromItem() instanceof ParenthesedSelect) {
+        if (visitSubSelect && plainSelect.getFromItem() instanceof ParenthesedSelect) {
             ParenthesedSelect parenthesedSelect = (ParenthesedSelect) plainSelect.getFromItem();
             Select select = parenthesedSelect.getSelect();
             if (select instanceof PlainSelect) {

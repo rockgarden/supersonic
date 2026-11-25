@@ -1,6 +1,9 @@
 package com.tencent.supersonic.chat.server.parser;
 
 import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson.JSONArray;
+import com.alibaba.fastjson.JSONException;
+import com.alibaba.fastjson.JSONObject;
 import com.google.common.collect.Lists;
 import com.tencent.supersonic.chat.api.pojo.response.ChatParseResp;
 import com.tencent.supersonic.chat.api.pojo.response.QueryResp;
@@ -50,7 +53,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
- import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -78,21 +80,24 @@ public class NL2SQLParser implements ChatQueryParser {
             + "rewrittenQuestion 中依赖占位符必须且只能使用 {{slot}}，禁止使用 {{1}}、{{2}} 等编号占位符；"
             + "dependencySlot 必须填写上游查询结果中真实存在的列名，例如 page、页面；"
             + "仅当后续问题确实需要上游结果且对应相同业务字段时才设置依赖；互不相关的问题必须独立查询。"
+            + "完整覆盖用户提出的每一个独立问题，不得只拆解其中一部分。"
             + "只能使用候选数据集，"
             + "保留用户的指标、过滤、时间、粒度和语言，不补造条件或字段。"
             + "\n用户问题：{{question}}\n候选数据集：\n{{candidate_datasets}}\nJSON：";
     private static final int MAX_DECOMPOSE_NECESSITY_PROMPT_LENGTH = 4000;
     private static final long MAX_DECOMPOSE_NECESSITY_TIMEOUT_SECONDS = 15L;
-    private static final Pattern NECESSITY_JSON_PATTERN =
-            Pattern.compile("(?is)\"needs_decompose\"\\s*[:=]\\s*(true|false)");
+    private static final Pattern URL_PATTERN =
+            Pattern.compile("(?i)\\bhttps?://[a-z0-9._~:/?#\\[\\]@!$&'()*+,;=%-]+");
     private static final String DECOMPOSE_NECESSITY_INSTRUCTION = ""
-            + "#Task: 判断用户问题是否真的需要拆解成多个独立、可查询的子问题来回答。"
-            + "#Rules: "
-            + "1. 只有当问题跨越多个候选数据集且需分别查询后合并、"
-            + "或需先用前一查询结果的值（如页面/部门/用户名）再发起后续查询（多步推理）时才返回 true。"
-            + "2. 仅需查询一个数据集、或可用单条 SQL（含子查询/WITH/CTE）完成时返回 false。"
-            + "3. 不确定时返回 false，交由普通解析。"
-            + "4. 只返回 JSON：{\"needs_decompose\": true或false, \"reason\": \"一句话原因\"}，不要输出其它内容。"
+            + "#任务：判断完整用户请求是否需要拆成多个查询步骤。逐项检查用户要求，不得忽略任何部分。"
+            + "\n#规则："
+            + "\n1. 多个需要分别查询的独立问题，即使不合并结果，或后续查询依赖前一查询结果，返回 true。"
+            + "\n2. 仅当可以确认现有普通解析能用一个数据集的一次查询覆盖全部要求时，返回 false。"
+            + "同一数据集的多个指标、筛选条件或时间范围若可在一次查询中完成，不应仅因项目数量而拆解。"
+            + "\n3. 无法确认完整覆盖、候选缺失或字段是否支持时返回 true。"
+            + "候选分数仅表示相关性，不代表低分数据集无关或候选已完整。"
+            + "\n4. 不得虚构数据集、字段或跨数据集 JOIN；判断需要拆解不代表系统能够合并或完成该请求。"
+            + "\n5. 只返回 JSON：{\"needs_decompose\": true或false, \"reason\": \"简述覆盖的要求和判断依据\"}。"
             + "\n用户问题：{{question}}\n候选数据集：\n{{candidate_datasets}}\nJSON：";
     private static final String REWRITE_MULTI_TURN_INSTRUCTION = ""
             + "#Role: You are a data product manager experienced in data requirements."
@@ -125,7 +130,6 @@ public class NL2SQLParser implements ChatQueryParser {
     public boolean accept(ParseContext parseContext) {
         return parseContext.enableNL2SQL();
     }
-
 
     public void parseOriginal(ParseContext parseContext) {
         if (tryDecompose(parseContext)) {
@@ -268,7 +272,6 @@ public class NL2SQLParser implements ChatQueryParser {
       }
     }
 
-
     public void parseAgent(ParseContext parseContext) {
         if (tryDecompose(parseContext)) {
             return;
@@ -282,7 +285,6 @@ public class NL2SQLParser implements ChatQueryParser {
             }
             Set<Long> requestedDatasets = queryNLReq.getDataSetIds();
             List<SemanticParseInfo> candidateParses = Lists.newArrayList();
-            StringBuilder errMsg = new StringBuilder();
             queryNLReq.setDataSetIds(requestedDatasets);
             ChatParseResp parseResp = new ChatParseResp(parseContext.getRequest().getQueryId());
 
@@ -303,7 +305,7 @@ public class NL2SQLParser implements ChatQueryParser {
             allParses.addAll(candidateParses);
             if (parseContext.getResponse().getSelectedParses().isEmpty()) {
                 parseContext.getResponse().setState(ParseResp.ParseState.FAILED);
-                parseContext.getResponse().setErrorMsg(errMsg.toString());
+                parseContext.getResponse().setErrorMsg(parseResp.getErrorMsg());
             }
         }
 
@@ -325,7 +327,7 @@ public class NL2SQLParser implements ChatQueryParser {
         }
 
         // next go with llm-based parsers unless LLM is disabled or use feedback is needed.
-        if (parseContext.needLLMParse() && !parseContext.needFeedback()) {
+        if (parseContext.enableLLM() && !parseContext.needFeedback()) {
             // either the user or the system selects one parse from the candidate parses.
             /*if (Objects.isNull(parseContext.getRequest().getSelectedParse())
                     && parseContext.getResponse().getSelectedParses().isEmpty()) {
@@ -460,6 +462,7 @@ public class NL2SQLParser implements ChatQueryParser {
         QueryNLReq queryNLReq = QueryReqConverter.buildDecomposeQueryNLReq(parseContext);
         Set<Long> allowedDataSetIds = queryNLReq.getDataSetIds();
         if (!CollectionUtils.isEmpty(allowedDataSetIds) && allowedDataSetIds.size() < 2) {
+            parseContext.setDecompositionWarning(null);
             log.info("QUERY_DECOMPOSE skipped: agent has fewer than two allowed datasets");
             return false;
         }
@@ -487,7 +490,17 @@ public class NL2SQLParser implements ChatQueryParser {
                     candidates.stream().map(DataSetCandidateInfo::getDataSetId)
                             .collect(Collectors.toList()),
                     allowedDataSetIds);
-            if (candidates.size() < 2 || candidates.size() > MAX_DECOMPOSE_DATASETS) {
+            if (candidates.size() < 2) {
+                log.info("QUERY_DECOMPOSE skipped: candidate count {} is outside supported range",
+                        candidates.size());
+                if (!candidates.isEmpty() && !candidates.get(0).isFallback()
+                        && !checkDecomposeNecessity(parseContext, decomposeApp,
+                        modelConfig, queryNLReq.getQueryText(), candidates)) {
+                    parseContext.setDecompositionWarning(null);
+                }
+                return false;
+            }
+            if (candidates.size() > MAX_DECOMPOSE_DATASETS) {
                 log.info("QUERY_DECOMPOSE skipped: candidate count {} is outside supported range",
                         candidates.size());
                 return false;
@@ -607,6 +620,10 @@ public class NL2SQLParser implements ChatQueryParser {
                 question, prompt.text(), output);
         Boolean need = parseNecessityDecision(output);
         if (Boolean.FALSE.equals(need)) {
+            if (hasMultipleQuestions(question)) {
+                log.info("QUERY_DECOMPOSE necessity decision ignored: multiple question segments");
+                return true;
+            }
             log.info("QUERY_DECOMPOSE skipped by necessity decision: {}", output);
             return false;
         }
@@ -616,24 +633,44 @@ public class NL2SQLParser implements ChatQueryParser {
         return true;
     }
 
+    private boolean hasMultipleQuestions(String question) {
+        int segments = 0;
+        String withoutUrls = URL_PATTERN.matcher(question).replaceAll(" ");
+        for (String segment : withoutUrls.split("[?？]+")) {
+            if (segment.codePoints().anyMatch(Character::isLetterOrDigit) && ++segments > 1) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * 解析必要性判定输出。仅明确的 false 跳过拆解；true 放行；无法解析返回 null（由调用方决定是否放行）。
-     * 优先解析 {"needs_decompose": true|false}，其次退化到输出中是否出现关键字。
+     * 只接受明确的 JSON 布尔值或裸布尔值，其他输出交由调用方保守处理。
      */
     Boolean parseNecessityDecision(String output) {
         if (StringUtils.isBlank(output)) {
             return null;
         }
-        Matcher matcher = NECESSITY_JSON_PATTERN.matcher(output);
-        if (matcher.find()) {
-            return Boolean.parseBoolean(matcher.group(1));
-        }
-        String lower = output.toLowerCase(Locale.ROOT);
-        if (lower.contains("true")) {
+        String text = output.trim();
+        if ("true".equalsIgnoreCase(text)) {
             return Boolean.TRUE;
         }
-        if (lower.contains("false")) {
+        if ("false".equalsIgnoreCase(text)) {
             return Boolean.FALSE;
+        }
+        try {
+            Object value = JSON.parse(text);
+            if (value instanceof JSONArray) {
+                JSONArray array = (JSONArray) value;
+                value = array.size() == 1 ? array.get(0) : null;
+            }
+            if (value instanceof JSONObject) {
+                Object decision = ((JSONObject) value).get("needs_decompose");
+                return decision instanceof Boolean ? (Boolean) decision : null;
+            }
+        } catch (JSONException e) {
+            log.warn("QUERY_DECOMPOSE necessity output is not valid JSON: {}", e.getMessage());
         }
         return null;
     }
