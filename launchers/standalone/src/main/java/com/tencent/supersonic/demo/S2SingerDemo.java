@@ -1,8 +1,17 @@
 package com.tencent.supersonic.demo;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.springframework.core.annotation.Order;
+import org.springframework.stereotype.Component;
+
 import com.alibaba.fastjson.JSONObject;
 import com.google.common.collect.Lists;
-import com.google.common.collect.Maps;
 import com.tencent.supersonic.chat.server.agent.Agent;
 import com.tencent.supersonic.chat.server.agent.AgentToolType;
 import com.tencent.supersonic.chat.server.agent.DatasetTool;
@@ -30,15 +39,8 @@ import com.tencent.supersonic.headless.api.pojo.response.DataSetResp;
 import com.tencent.supersonic.headless.api.pojo.response.DatabaseResp;
 import com.tencent.supersonic.headless.api.pojo.response.DomainResp;
 import com.tencent.supersonic.headless.api.pojo.response.ModelResp;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.annotation.Order;
-import org.springframework.stereotype.Component;
 
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
+import lombok.extern.slf4j.Slf4j;
 
 @Component
 @Slf4j
@@ -46,6 +48,10 @@ import java.util.Map;
 public class S2SingerDemo extends S2BaseDemo {
 
     public static final String AGENT_NAME = "艺人分析助手";
+
+    public S2SingerDemo(DemoSupport demoSupport) {
+        super(demoSupport);
+    }
 
     public void doRun() {
         try {
@@ -155,7 +161,7 @@ public class S2SingerDemo extends S2BaseDemo {
         agent.setDescription("帮忙您对不同流派、区域的艺人做分析查询");
         agent.setStatus(1);
         agent.setEnableSearch(1);
-        agent.setExamples(Lists.newArrayList("国风流派歌手", "港台歌手", "周杰伦流派"));
+        agent.setExamples(Lists.newArrayList("国风流派歌手", "港台歌手", "周杰伦流派", "周杰伦播放量"));
 
         // configure tools
         ToolConfig toolConfig = new ToolConfig();
@@ -167,8 +173,7 @@ public class S2SingerDemo extends S2BaseDemo {
         agent.setToolConfig(JSONObject.toJSONString(toolConfig));
 
         // configure chat apps
-        Map<String, ChatApp> chatAppConfig =
-                Maps.newHashMap(ChatAppManager.getAllApps(AppModule.CHAT));
+        Map<String, ChatApp> chatAppConfig = new HashMap<>(ChatAppManager.getAllApps(AppModule.CHAT));
         chatAppConfig.values().forEach(app -> app.setChatModelId(demoChatModel.getId()));
         agent.setChatAppConfig(chatAppConfig);
         agent.setAdmins(Lists.newArrayList("alice"));

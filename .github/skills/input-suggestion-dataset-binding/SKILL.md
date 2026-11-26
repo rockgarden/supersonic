@@ -34,13 +34,16 @@ description: 实现 SuperSonic "启用输入联想后不影响多数据集拆解
 以下为已核实路径（改动前先核对行号，因后续合并可能漂移）：
 
 ### 1. 推荐项数据结构
+
 - 后端检索返回 `SearchResult`（`headless/api/.../pojo/response/SearchResult.java`）：`recommend`、`subRecommend`、`dataSetId`(Long 单值)、`dataSetName`、`schemaElementType`、`isComplete`。
 - 前端 `SearchRecommendItem`（`webapp/packages/chat-sdk/src/common/type.ts`）只声明 `modelId/modelName/recommend/subRecommend/schemaElementType`，未声明 `dataSetId/dataSetName`；`ChatFooter` 却读取 `option.dataSetId/dataSetIds/dataSetName` —— 类型与真实响应不一致，需补齐。
 - **现状缺陷**：`SearchResult` 不包含 `dataSetIds`，因此直接读取标准响应的 `option.dataSetIds` 得到 `undefined`；现有推荐接口并未提供多值绑定。一次绑定多个数据集必须由前端根据用户主动选择的多个单值 `dataSetId` 累积去重，不能把类型声明补齐误认为已实现多选。
 
 ### 2. 前端绑定与回传
+
 - `searchRecommend(queryText, chatId, modelId, agentId)` POST `/chat/query/search`（`service/index.ts`）；后端 `ChatQueryController.search → ChatQueryServiceImpl.search`，要求 `agent.enableSearch()` 为真。
 - `ChatFooter.sendMsg`（`webapp/packages/chat-sdk/src/Chat/ChatFooter/index.tsx`）：
+
   ```ts
   if (option && isSelect) {
     onSendMsg(option.recommend, option.dataSetIds);   // 选中推荐项
@@ -48,12 +51,15 @@ description: 实现 SuperSonic "启用输入联想后不影响多数据集拆解
     onSendMsg(value.trim(), option?.dataSetId);        // 直接输入但存在匹配项
   }
   ```
+
 - `ChatFooter.onSendMsg` 第二参数在 `Chat/index.tsx.onSendMsg` 作为 `modelId` 写入消息项（`modelId: modelId === -1 ? undefined : modelId`）。当前仅支持一个 `modelId`，多值需扩展。
 
 ### 3. 数据集 ID 进入 parse 请求
+
 - `chatParse({ ...modelId })`（`service/index.ts`）发 `dataSetId: modelId`。
 - 后端 `ChatParseReq.dataSetId`（`chat/api/.../pojo/request/ChatParseReq.java`）为单个 `Long`。
 - `QueryReqConverter.getDataSetIds(ParseContext)`（`chat/server/.../util/QueryReqConverter.java`）当前把单值 `requestDataSetId` 收敛为集合：
+
   ```java
   Long requestDataSetId = chatParseReq.getDataSetId();
   if (Objects.nonNull(requestDataSetId)) {
@@ -64,15 +70,19 @@ description: 实现 SuperSonic "启用输入联想后不影响多数据集拆解
   }
   return dataSetIds != null ? new HashSet<>(dataSetIds) : Collections.emptySet();
   ```
+
 - `QueryNLReq.dataSetIds`（`headless/api/.../pojo/request/QueryNLReq.java`）本就是 `Set<Long>` —— 天然支持多值。
 
 ### 4. 后端跳过多数据集拆解
+
 - `NL2SQLParser.decomposeSkipReason(ParseContext)`（`chat/server/.../parser/NL2SQLParser.java` 约 640-655 行）：
+
   ```java
   if (parseContext.getRequest().getDataSetId() != null) {
       return "request specifies a dataset";   // 单值 → 跳过
   }
   ```
+
 - `tryDecompose`（约 440 行起）：`skipReason != null → return false`。其后由 `buildDecomposeQueryNLReq` 得到 `allowedDataSetIds`；约 461 行先检查**非空且 `size() < 2`**，满足时直接跳过拆解并回退原解析。然后映射并按该集合过滤候选，候选数不足 2 或超过上限时同样跳过。故请求多值经 agent 限定求交后只剩 1 个时，会在映射和拆解模型调用前回退，原解析仍须限定在该交集。
 - **空集不能代表拒绝访问**：上述数量关卡不拦空集，候选过滤也把空集视为不限制；`MapFilter.filterByDataSetId` 对空集同样不做过滤。请求有绑定且与 agent 限定集合的交集为空时，必须在进入拆解或普通解析之前显式拒绝，不能返回空集后回退，否则可能扩大范围。agent 配置的空集合原有含义仍须保持；agent 限定不替代既有用户权限校验。
 - 子问题解析按 `childRequest.setDataSetId(subQuestion.getDataSetId())` + `setDataSetIds(Collections.singleton(...))`（约 867-868 行）—— 子问题仍是单数据集，不影响。
@@ -87,6 +97,7 @@ description: 实现 SuperSonic "启用输入联想后不影响多数据集拆解
    - 请求有绑定且 agent 集合非空时，取请求集合与 agent 集合的交集；若交集非空，返回独立副本，既有用户权限校验仍须生效。
    - 请求有绑定、agent 集合非空且交集为空时，在任何拆解、映射或普通解析前以项目已有错误处理机制明确拒绝请求并告知用户；不得把空集合交给下游当作不限制，也不得静默回退到 agent 全量。单值和多值均遵循此规则。
 3. `NL2SQLParser.decomposeSkipReason` 保留单值判断，不对多值增加跳过分支：
+
    ```java
    if (parseContext.getRequest().getDataSetId() != null) {
        return "request specifies a dataset";          // 单数据集显式绑定：跳过（保持现状）
@@ -94,6 +105,7 @@ description: 实现 SuperSonic "启用输入联想后不影响多数据集拆解
    // 多数据集绑定：作为候选范围，允许进入拆解
    // （无需 return，继续走 QUERY_DECOMPOSE app 是否启用等其余关卡）
    ```
+
    非空有效集合仅剩一个时由 `tryDecompose` 的数量关卡回退，而不是返回上述单值跳过原因；多值仅表示允许继续尝试，不保证拆解成功，还须满足配置、候选数量、必要性判定等既有条件。直接调用 API 只传 `dataSetIds=[x]` 时也走数量关卡；前端单选则按 B.3 同时发送 `dataSetId`，走既有单值跳过路径。
 
 ### B. 前端：输入联想支持多选并下发 dataSetIds
@@ -106,10 +118,12 @@ description: 实现 SuperSonic "启用输入联想后不影响多数据集拆解
    - 用户点击发送或按 Enter 时，非空问题与当前集合一起传给 `onSendMsg(msg, { dataSetIds })`（或类型安全的等价参数）；无选择则不带绑定字段。发送成功提交消息后清空待绑定集合；空白问题不发送。不能从文本匹配项自动推断绑定，也不能因某一推荐项被点击而使用其 `dataSetIds`。
    - 示例：输入“比较今年收入”，分别勾选 A、B 两组中的数据集 10、20，发送 `queryText="比较今年收入"`、`dataSetIds=[10,20]`；若之后先把问题改为“比较去年收入”，原绑定立即清空，须重新选择。
 3. `service/index.ts` 的 `chatParse` 增加可选 `dataSetIds?: number[]`，请求体同时携带 `dataSetId`（单值，当集合长度为 1 时）与 `dataSetIds`（集合长度 ≥1 时）：
+
    ```ts
    dataSetId: dataSetIds?.length === 1 ? dataSetIds[0] : undefined,
    dataSetIds: dataSetIds && dataSetIds.length > 0 ? dataSetIds : undefined,
    ```
+
 4. 单一明确选择：`dataSetIds = [x]` → 后端走单值路径，跳过拆解（兼容旧行为）。
 5. 未勾选任何数据集 → 不发送 `dataSetId`/`dataSetIds`。启用联想且文本恰好匹配推荐项时，这有意替代原先可能隐式传入 `option.dataSetId` 的行为；未启用联想的路径不变。
 
@@ -122,6 +136,7 @@ description: 实现 SuperSonic "启用输入联想后不影响多数据集拆解
 ## 验证与交付
 
 按最小相关测试起手，再运行受改模块编译：
+
 - 后端：`mvn test -pl chat/server -am`；编译 `mvn package -pl chat/server -am -DskipTests -Dspotless.skip=true`。
 - 前端：`cd webapp && pnpm test`（或对应包测试）；无改动模块不触碰。
 
