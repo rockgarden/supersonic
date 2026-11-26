@@ -19,7 +19,7 @@ import java.util.Map;
 import java.util.Set;
 
 @Data
-@EqualsAndHashCode(callSuper = false)
+@EqualsAndHashCode(callSuper = true)
 public class QueryNLReq extends SemanticQueryReq implements Serializable {
     public static final String APP_KEY_QUERY_DECOMPOSE = "QUERY_DECOMPOSE";
     private Long queryId;
@@ -44,8 +44,8 @@ public class QueryNLReq extends SemanticQueryReq implements Serializable {
     @Override
     public String toCustomizedString() {
         StringBuilder stringBuilder = new StringBuilder("{");
-        stringBuilder.append("\"queryText\":").append(dataSetId);
-        stringBuilder.append("\"dataSetId\":").append(dataSetId);
+        stringBuilder.append("\"queryText\":").append(queryText);
+        stringBuilder.append("\"dataSetId\":").append(dataSetIds);
         stringBuilder.append("\"modelIds\":").append(modelIds);
         stringBuilder.append(",\"params\":").append(params);
         stringBuilder.append(",\"cacheInfo\":").append(cacheInfo);
