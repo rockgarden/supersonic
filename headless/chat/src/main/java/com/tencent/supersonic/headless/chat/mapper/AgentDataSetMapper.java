@@ -854,9 +854,9 @@ public class AgentDataSetMapper extends BaseMapper {
         } else {
             chatLanguageModel = ModelProvider.getChatModel();
         }
-        String response = chatLanguageModel.generate(prompt.toUserMessage().singleText());
-        KeyPipelineLogUtils.logModelCall(keyPipelineLog, "AgentDataSetMapper",
-                request.getQueryText(), prompt.text(), response);
+        String response = KeyPipelineLogUtils.timedCall(keyPipelineLog, "AgentDataSetMapper",
+                request.getQueryText(), prompt.text(),
+                () -> chatLanguageModel.generate(prompt.toUserMessage().singleText()));
         return response;
     }
 

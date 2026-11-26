@@ -432,8 +432,8 @@ public class NL2SQLParser implements ChatQueryParser {
         ChatLanguageModel chatLanguageModel = ModelProvider.getChatModel(modelConfig);
         Response<AiMessage> response = chatLanguageModel.generate(prompt.toUserMessage());
         String rewrittenQuery = response.content().text();
-        KeyPipelineLogUtils.logModelCall(keyPipelineLog, "QueryRewrite",
-                currentMapResult.getQueryText(), prompt.text(), response);
+        KeyPipelineLogUtils.logTimedCall(keyPipelineLog, "QueryRewrite",
+                currentMapResult.getQueryText(), prompt.text(), response, System.currentTimeMillis());
         queryNLReq.setQueryText(rewrittenQuery);
         log.info("Last Query: {} Current Query: {}, Rewritten Query: {}", lastQuery.getQueryText(),
                 currentMapResult.getQueryText(), rewrittenQuery);
@@ -533,8 +533,8 @@ public class NL2SQLParser implements ChatQueryParser {
             Response<AiMessage> response = model.generate(prompt.toUserMessage());
             String output = response == null || response.content() == null
                     ? null : response.content().text();
-            KeyPipelineLogUtils.logModelCall(keyPipelineLog, "QUERY_DECOMPOSE",
-                    queryNLReq.getQueryText(), prompt.text(), output);
+            KeyPipelineLogUtils.logTimedCall(keyPipelineLog, "QUERY_DECOMPOSE",
+                    queryNLReq.getQueryText(), prompt.text(), output, System.currentTimeMillis());
             if (output == null || output.length() > MAX_DECOMPOSE_PROMPT_LENGTH) {
                 log.warn("QUERY_DECOMPOSE rejected model output because it is empty or oversized");
                 return false;
@@ -616,8 +616,8 @@ public class NL2SQLParser implements ChatQueryParser {
         Response<AiMessage> response = model.generate(prompt.toUserMessage());
         String output = response == null || response.content() == null
                 ? null : response.content().text();
-        KeyPipelineLogUtils.logModelCall(keyPipelineLog, "QUERY_DECOMPOSE_NECESSITY",
-                question, prompt.text(), output);
+        KeyPipelineLogUtils.logTimedCall(keyPipelineLog, "QUERY_DECOMPOSE_NECESSITY",
+                question, prompt.text(), output, System.currentTimeMillis());
         Boolean need = parseNecessityDecision(output);
         if (Boolean.FALSE.equals(need)) {
             if (hasMultipleQuestions(question)) {

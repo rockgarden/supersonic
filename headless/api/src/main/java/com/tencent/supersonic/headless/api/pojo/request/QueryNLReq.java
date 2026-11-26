@@ -11,6 +11,7 @@ import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
 import com.tencent.supersonic.headless.api.pojo.SubQuestion;
 import com.tencent.supersonic.headless.api.pojo.enums.MapModeEnum;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 
 import java.io.Serializable;
 import java.util.List;
@@ -18,6 +19,7 @@ import java.util.Map;
 import java.util.Set;
 
 @Data
+@EqualsAndHashCode(callSuper = false)
 public class QueryNLReq extends SemanticQueryReq implements Serializable {
     public static final String APP_KEY_QUERY_DECOMPOSE = "QUERY_DECOMPOSE";
     private Long queryId;
@@ -27,7 +29,7 @@ public class QueryNLReq extends SemanticQueryReq implements Serializable {
     private QueryFilters queryFilters;
     private boolean saveAnswer = true;
     private Text2SQLType text2SQLType = Text2SQLType.LLM_OR_RULE;
-    private MapModeEnum mapModeEnum = MapModeEnum.ALL;
+    private MapModeEnum mapModeEnum = MapModeEnum.STRICT;
     private QueryDataType queryDataType = QueryDataType.ALL;
     private Map<String, ChatApp> chatAppConfig;
     private List<Text2SQLExemplar> dynamicExemplars = Lists.newArrayList();
