@@ -26,18 +26,23 @@ import com.tencent.supersonic.headless.api.pojo.DataSetDetail;
 import com.tencent.supersonic.headless.api.pojo.DataSetModelConfig;
 import com.tencent.supersonic.headless.api.pojo.DetailTypeDefaultConfig;
 import com.tencent.supersonic.headless.api.pojo.Dimension;
+import com.tencent.supersonic.headless.api.pojo.FieldParam;
 import com.tencent.supersonic.headless.api.pojo.Identify;
 import com.tencent.supersonic.headless.api.pojo.Measure;
+import com.tencent.supersonic.headless.api.pojo.MetricDefineByFieldParams;
 import com.tencent.supersonic.headless.api.pojo.ModelDetail;
 import com.tencent.supersonic.headless.api.pojo.QueryConfig;
 import com.tencent.supersonic.headless.api.pojo.enums.DimensionType;
 import com.tencent.supersonic.headless.api.pojo.enums.IdentifyType;
+import com.tencent.supersonic.headless.api.pojo.enums.MetricDefineType;
 import com.tencent.supersonic.headless.api.pojo.request.DataSetReq;
 import com.tencent.supersonic.headless.api.pojo.request.DomainReq;
+import com.tencent.supersonic.headless.api.pojo.request.MetricReq;
 import com.tencent.supersonic.headless.api.pojo.request.ModelReq;
 import com.tencent.supersonic.headless.api.pojo.response.DataSetResp;
 import com.tencent.supersonic.headless.api.pojo.response.DatabaseResp;
 import com.tencent.supersonic.headless.api.pojo.response.DomainResp;
+import com.tencent.supersonic.headless.api.pojo.response.MetricResp;
 import com.tencent.supersonic.headless.api.pojo.response.ModelResp;
 
 import lombok.extern.slf4j.Slf4j;
@@ -57,6 +62,7 @@ public class S2SingerDemo extends S2BaseDemo {
         try {
             DomainResp singerDomain = addDomain();
             ModelResp singerModel = addModel(singerDomain, demoDatabase);
+            addMetric_singer_count(singerModel);
             long dataSetId = addDataSet(singerDomain, singerModel);
             addAgent(dataSetId);
             // load dict word so that dimension values are available to the value mapper
@@ -133,6 +139,31 @@ public class S2SingerDemo extends S2BaseDemo {
         return modelResp;
     }
 
+    /**
+     * 添加"歌手数"的指标，计算逻辑 count(distinct 歌手名)。
+     */
+    private MetricResp addMetric_singer_count(ModelResp singerModel) throws Exception {
+        MetricReq metricReq = new MetricReq();
+        metricReq.setModelId(singerModel.getId());
+        metricReq.setName("歌手数");
+        metricReq.setBizName("singer_count");
+        metricReq.setDescription("歌手的数量");
+        metricReq.setAlias("歌手数量,歌手总数");
+        MetricDefineByFieldParams metricTypeParams = new MetricDefineByFieldParams();
+        metricTypeParams.setExpr("count(distinct singer_name)");
+        List<FieldParam> fieldParams = new ArrayList<>();
+        fieldParams.add(new FieldParam("singer_name"));
+        metricTypeParams.setFields(fieldParams);
+        metricReq.setMetricDefineByFieldParams(metricTypeParams);
+        metricReq.setMetricDefineType(MetricDefineType.FIELD);
+        metricReq.setRelateDimension(getRelateDimension(
+                Lists.newArrayList(getDimension("act_area", singerModel).getId(),
+                        getDimension("genre", singerModel).getId(),
+                        getDimension("song_name", singerModel).getId(),
+                        getDimension("singer_name", singerModel).getId())));
+        return metricService.createMetric(metricReq, defaultUser);
+    }
+
     public long addDataSet(DomainResp singerDomain, ModelResp singerModel) {
         DataSetReq dataSetReq = new DataSetReq();
         dataSetReq.setName("歌手数据集");
@@ -161,7 +192,7 @@ public class S2SingerDemo extends S2BaseDemo {
         agent.setDescription("帮忙您对不同流派、区域的艺人做分析查询");
         agent.setStatus(1);
         agent.setEnableSearch(1);
-        agent.setExamples(Lists.newArrayList("国风流派歌手", "港台歌手", "周杰伦流派", "周杰伦播放量"));
+        agent.setExamples(Lists.newArrayList("国风流派歌手", "港台歌手", "周杰伦流派", "周杰伦播放量", "有多少歌手？"));
 
         // configure tools
         ToolConfig toolConfig = new ToolConfig();
