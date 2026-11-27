@@ -29,8 +29,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
@@ -59,7 +61,8 @@ class AgentDataSetMapperTest {
                 "{\"dataSetId\":2,\"dataSetName\":\"企业数据\",\"score\":85,\"reason\":\"利润\"}",
                 "{\"dataSetId\":999,\"dataSetName\":\"未知\",\"score\":99}");
         try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
-                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+                MockedStatic<KeyPipelineLogUtils> pipeline =
+                        mockStatic(KeyPipelineLogUtils.class, CALLS_REAL_METHODS)) {
             provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
                     .thenReturn(model);
             new AgentDataSetMapper().doMap(context);
@@ -166,8 +169,7 @@ class AgentDataSetMapperTest {
         ChatLanguageModel model = mock(ChatLanguageModel.class);
         when(model.generate(anyString()))
                 .thenReturn("[{\"dataSetId\":1,\"dataSetName\":\"访问数据\",\"score\":90,\"reason\":\"指标匹配\"}]");
-        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
-                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
             provider.when(ModelProvider::getChatModel).thenReturn(model);
             new AgentDataSetMapper().doMap(context);
 
@@ -177,7 +179,47 @@ class AgentDataSetMapperTest {
             assertTrue(prompt.getValue().contains("# 用户查询\n访问次数是多少？"));
             assertTrue(prompt.getValue().contains(
                     "[{\"dataSetId\":21,\"dataSetName\":\"数据集A\",\"score\":90," + "\"reason\":\"核心指标直接匹配\"}]"));
+            assertFalse(prompt.getValue().contains("供后续拆解判断使用"));
             assertEquals(Collections.singleton(1L), context.getAgentSelectedDataSetIds());
+        }
+    }
+
+    @Test
+    void decompositionMappingUsesCoveragePromptAndPreservesCandidates() {
+        DataSetSchema visits = new DataSetSchema();
+        visits.setDataSet(SchemaElement.builder().id(1L).dataSetId(1L).name("访问数据")
+                .type(SchemaElementType.DATASET).build());
+        DataSetSchema sales = new DataSetSchema();
+        sales.setDataSet(SchemaElement.builder().id(2L).dataSetId(2L).name("销售数据")
+                .type(SchemaElementType.DATASET).build());
+        ChatModelConfig config = ChatModelConfig.builder().provider("test")
+                .baseUrl("http://localhost").modelName("model").timeOut(10L).build();
+        QueryNLReq request = new QueryNLReq();
+        request.setPreserveDataSetCandidates(true);
+        request.setQueryText("访问次数是多少？销售额是多少？");
+        request.setChatAppConfig(Collections.singletonMap(QueryNLReq.APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+        ChatQueryContext context = new ChatQueryContext(request);
+        context.setSemanticSchema(new SemanticSchema(Arrays.asList(visits, sales)));
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(anyString())).thenReturn(
+                "[{\"dataSetId\":1,\"dataSetName\":\"访问数据\",\"score\":90,\"reason\":\"访问次数\"},"
+                + "{\"dataSetId\":2,\"dataSetName\":\"销售数据\",\"score\":80,\"reason\":\"销售额\"}]");
+        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            new AgentDataSetMapper().doMap(context);
+
+            ArgumentCaptor<String> prompt = ArgumentCaptor.forClass(String.class);
+            org.mockito.Mockito.verify(model).generate(prompt.capture());
+            assertTrue(prompt.getValue().contains("供后续拆解判断使用"));
+            assertTrue(prompt.getValue().contains("优先覆盖不同需求"));
+            assertTrue(prompt.getValue().contains("# 用户查询\n访问次数是多少？销售额是多少？"));
+            assertTrue(prompt.getValue().contains("DataSet #1"));
+            assertTrue(prompt.getValue().contains("DataSet #2"));
+            assertEquals(Arrays.asList(1L, 2L), context.getDataSetCandidates().stream()
+                    .map(candidate -> candidate.getDataSetId()).collect(Collectors.toList()));
+            assertEquals(new HashSet<>(Arrays.asList(1L, 2L)), context.getAgentSelectedDataSetIds());
         }
     }
 
@@ -193,7 +235,8 @@ class AgentDataSetMapperTest {
         ChatLanguageModel model = mock(ChatLanguageModel.class);
         when(model.generate(anyString())).thenReturn("response");
         try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
-                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+                MockedStatic<KeyPipelineLogUtils> pipeline =
+                        mockStatic(KeyPipelineLogUtils.class, CALLS_REAL_METHODS)) {
             provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
                     .thenAnswer(invocation -> {
                         ChatModelConfig selected = invocation.getArgument(0);
@@ -203,8 +246,9 @@ class AgentDataSetMapperTest {
                     });
             assertEquals("response", new AgentDataSetMapper().callLLM("{{question}}",
                     Collections.singletonMap("question", "query"), new ChatQueryContext(request)));
-            pipeline.verify(() -> KeyPipelineLogUtils.logModelCall(any(Logger.class),
-                    eq("AgentDataSetMapper"), eq("query"), eq("query"), eq("response")));
+            pipeline.verify(() -> KeyPipelineLogUtils.logTimedCall(any(Logger.class),
+                    eq("AgentDataSetMapper"), eq("query"), eq("query"), eq("response"),
+                    anyLong()));
             provider.verify(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)));
             provider.verifyNoMoreInteractions();
         }
@@ -227,7 +271,8 @@ class AgentDataSetMapperTest {
         ChatLanguageModel model = mock(ChatLanguageModel.class);
         when(model.generate(anyString())).thenReturn("invalid output");
         try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
-                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+                MockedStatic<KeyPipelineLogUtils> pipeline =
+                        mockStatic(KeyPipelineLogUtils.class, CALLS_REAL_METHODS)) {
             provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
                     .thenReturn(model);
             new AgentDataSetMapper().doMap(context);
@@ -237,18 +282,21 @@ class AgentDataSetMapperTest {
     }
 
     @Test
-    void failedMappingModelCallDoesNotProduceResponseLog() {
+    void failedMappingModelCallLogsExceptionAndPropagates() {
         QueryNLReq request = new QueryNLReq();
         request.setQueryText("query");
         ChatLanguageModel model = mock(ChatLanguageModel.class);
         when(model.generate(anyString())).thenThrow(new IllegalStateException("model failed"));
         try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
-                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+                MockedStatic<KeyPipelineLogUtils> pipeline =
+                        mockStatic(KeyPipelineLogUtils.class, CALLS_REAL_METHODS)) {
             provider.when(ModelProvider::getChatModel).thenReturn(model);
             assertThrows(IllegalStateException.class, () -> new AgentDataSetMapper()
                     .callLLM("{{question}}", Collections.singletonMap("question", "query"),
                             new ChatQueryContext(request)));
-            pipeline.verifyNoInteractions();
+            pipeline.verify(() -> KeyPipelineLogUtils.logTimedCall(any(Logger.class),
+                    eq("AgentDataSetMapper"), eq("query"), eq("query"),
+                    eq("EXCEPTION: IllegalStateException: model failed"), anyLong()));
         }
     }
 
