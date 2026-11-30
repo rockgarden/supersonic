@@ -1,0 +1,60 @@
+{
+  "100": {
+    "id": 100,
+    "name": "部门访问数据",
+    "description": "记录各部门每日访问情况",
+    "metrics": [
+      {"name": "访问次数", "biz_name": "visit_count", "alias": ["访问量"], "description": "部门总访问次数"},
+      {"name": "访客数", "biz_name": "visitor_count", "alias": [], "description": "去重访客数"}
+    ],
+    "dimensions": [
+      {"name": "部门", "biz_name": "department", "alias": ["dept"], "description": "部门名称"},
+      {"name": "访问日期", "biz_name": "visit_date", "alias": ["日期"], "description": "访问发生日期"}
+    ]
+  },
+  "200": {
+    "id": 200,
+    "name": "歌曲播放数据",
+    "description": "记录歌曲播放情况",
+    "metrics": [
+      {"name": "播放量", "biz_name": "play_count", "alias": ["播放次数"], "description": "歌曲播放总次数"}
+    ],
+    "dimensions": [
+      {"name": "歌曲", "biz_name": "song", "alias": ["歌名"], "description": "歌曲名称"},
+      {"name": "歌手", "biz_name": "singer", "alias": [], "description": "歌手名称"},
+      {"name": "播放日期", "biz_name": "play_date", "alias": ["日期"], "description": "播放发生日期"}
+    ]
+  },
+  "300": {
+    "id": 300,
+    "name": "销售汇总数据",
+    "description": "按日期汇总的销售数据",
+    "metrics": [
+      {"name": "销售额", "biz_name": "sales_amount", "alias": ["销售金额"], "description": "订单销售总额"}
+    ],
+    "dimensions": [
+      {"name": "日期", "biz_name": "date", "alias": ["销售日期"], "description": "销售发生日期"}
+    ]
+  },
+  "400": {
+    "id": 400,
+    "name": "订单明细数据",
+    "description": "订单级别的明细数据，可与销售汇总数据按相同口径回答销售额问题",
+    "metrics": [
+      {"name": "销售额", "biz_name": "order_amount", "alias": ["销售金额"], "description": "订单金额"}
+    ],
+    "dimensions": [
+      {"name": "订单日期", "biz_name": "order_date", "alias": ["日期"], "description": "下单日期"}
+    ]
+  },
+  "500": {
+    "id": 500,
+    "name": "部门负责人数据",
+    "description": "部门与其负责人对应关系",
+    "metrics": [],
+    "dimensions": [
+      {"name": "部门", "biz_name": "department", "alias": ["dept"], "description": "部门名称"},
+      {"name": "负责人", "biz_name": "owner", "alias": ["负责人姓名"], "description": "部门负责人姓名"}
+    ]
+  }
+}

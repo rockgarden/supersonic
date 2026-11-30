@@ -1,0 +1,12 @@
+{
+  "provider": "OPEN_AI",
+  "baseUrl": "https://your-endpoint.example.com/v1",
+  "apiKey": "REPLACE_WITH_YOUR_KEY",
+  "modelName": "your-model-name",
+  "temperature": 0.0,
+  "timeOut": 60,
+  "maxRetries": 3,
+  "requestHeaders": {
+    "X-Custom-Header": "optional"
+  }
+}

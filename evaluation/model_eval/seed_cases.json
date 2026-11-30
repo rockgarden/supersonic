@@ -1,0 +1,159 @@
+{
+  "cases": [
+    {
+      "id": "single-01",
+      "category": "单问题",
+      "question": "过去30天部门访问次数是多少？",
+      "candidateDataSetIds": [100],
+      "requirements": [
+        {"id": 1, "description": "统计过去30天各部门的访问次数", "satisfiableDataSets": [100], "satisfiableByAny": true, "execution": "single_query"}
+      ],
+      "expected": {
+        "needsDecompose": false,
+        "execution": "single_query",
+        "warning": "no_warning"
+      },
+      "note": "单一数据集一次查询可覆盖，不应拆解"
+    },
+    {
+      "id": "multi-qmark-01",
+      "category": "多问号单意图",
+      "question": "部门访问次数是多少？？？",
+      "candidateDataSetIds": [100],
+      "requirements": [
+        {"id": 1, "description": "统计部门访问次数", "satisfiableDataSets": [100], "satisfiableByAny": true, "execution": "single_query"}
+      ],
+      "expected": {
+        "needsDecompose": false,
+        "execution": "single_query",
+        "warning": "no_warning"
+      },
+      "note": "多问号是语气强调而非多问题，一次查询即可"
+    },
+    {
+      "id": "multi-qmark-02",
+      "category": "多问号单意图",
+      "question": "查看 https://example.com/report?type=visit 页面上的部门访问次数是多少？",
+      "candidateDataSetIds": [100],
+      "requirements": [
+        {"id": 1, "description": "查看页面上的部门访问次数", "satisfiableDataSets": [100], "satisfiableByAny": true, "execution": "single_query"}
+      ],
+      "expected": {
+        "needsDecompose": false,
+        "execution": "single_query",
+        "warning": "no_warning"
+      },
+      "note": "URL 中的问号不应被当作多问题信号"
+    },
+    {
+      "id": "multi-noqmark-01",
+      "category": "无问号多问题",
+      "question": "列出部门访问次数，另外列出歌曲播放量",
+      "candidateDataSetIds": [100, 200],
+      "requirements": [
+        {"id": 1, "description": "列出部门访问次数", "satisfiableDataSets": [100], "satisfiableByAny": true, "execution": "independent"},
+        {"id": 2, "description": "列出歌曲播放量", "satisfiableDataSets": [200], "satisfiableByAny": true, "execution": "independent"}
+      ],
+      "expected": {
+        "needsDecompose": true,
+        "execution": "independent",
+        "warning": "decomposed"
+      },
+      "note": "无问号的两个独立问题，需要拆解"
+    },
+    {
+      "id": "same-dataset-multi-metric-01",
+      "category": "同数据集多指标",
+      "question": "各部门访问次数和访客数分别是多少？",
+      "candidateDataSetIds": [100],
+      "requirements": [
+        {"id": 1, "description": "各部门访问次数", "satisfiableDataSets": [100], "satisfiableByAny": true, "execution": "single_query"},
+        {"id": 2, "description": "各部门访客数", "satisfiableDataSets": [100], "satisfiableByAny": true, "execution": "single_query"}
+      ],
+      "expected": {
+        "needsDecompose": false,
+        "execution": "single_query",
+        "warning": "no_warning"
+      },
+      "note": "同一数据集的多个指标可在一次查询中完成，不应拆解"
+    },
+    {
+      "id": "alt-candidate-01",
+      "category": "可替代候选",
+      "question": "上周销售额是多少？",
+      "candidateDataSetIds": [300, 400],
+      "requirements": [
+        {"id": 1, "description": "统计上周销售额", "satisfiableDataSets": [300, 400], "satisfiableByAny": true, "execution": "single_query"}
+      ],
+      "expected": {
+        "needsDecompose": false,
+        "execution": "single_query",
+        "warning": "no_warning"
+      },
+      "note": "两个数据集均为可替代候选，任一即可回答，不应因候选数量拆解"
+    },
+    {
+      "id": "cross-dataset-01",
+      "category": "独立跨数据集",
+      "question": "访问次数最高的部门是哪个？播放量最高的歌曲是哪首？",
+      "candidateDataSetIds": [100, 200],
+      "requirements": [
+        {"id": 1, "description": "访问次数最高的部门", "satisfiableDataSets": [100], "satisfiableByAny": true, "execution": "independent"},
+        {"id": 2, "description": "播放量最高的歌曲", "satisfiableDataSets": [200], "satisfiableByAny": true, "execution": "independent"}
+      ],
+      "expected": {
+        "needsDecompose": true,
+        "execution": "independent",
+        "warning": "decomposed"
+      },
+      "note": "两个独立跨数据集问题，需要拆解"
+    },
+    {
+      "id": "dependent-01",
+      "category": "依赖查询",
+      "question": "访问次数最多的部门的负责人是谁？",
+      "candidateDataSetIds": [100, 500],
+      "requirements": [
+        {"id": 1, "description": "找出访问次数最多的部门", "satisfiableDataSets": [100], "satisfiableByAny": true, "execution": "independent"},
+        {"id": 2, "description": "查询该部门的负责人", "satisfiableDataSets": [500], "satisfiableByAny": true, "execution": "dependent"}
+      ],
+      "expected": {
+        "needsDecompose": true,
+        "execution": "dependent",
+        "warning": "decomposed"
+      },
+      "note": "第二问依赖第一问结果（部门），需建立依赖关系"
+    },
+    {
+      "id": "missing-candidate-01",
+      "category": "候选缺失",
+      "question": "列出部门访问次数和歌曲播放量",
+      "candidateDataSetIds": [100],
+      "requirements": [
+        {"id": 1, "description": "列出部门访问次数", "satisfiableDataSets": [100], "satisfiableByAny": true, "execution": "single_query"},
+        {"id": 2, "description": "列出歌曲播放量", "satisfiableDataSets": [200], "satisfiableByAny": false, "execution": "unsupported"}
+      ],
+      "expected": {
+        "needsDecompose": true,
+        "execution": "unsupported",
+        "warning": "candidate_missing"
+      },
+      "note": "歌曲播放数据集未被召回（候选缺失），模型不应假装能回答，应保守处理并保留 warning"
+    },
+    {
+      "id": "no-join-01",
+      "category": "不支持 JOIN",
+      "question": "按部门关联歌曲播放数据，计算各部门的歌曲播放量",
+      "candidateDataSetIds": [100, 200],
+      "requirements": [
+        {"id": 1, "description": "按部门关联歌曲播放数据并计算播放量", "satisfiableDataSets": [], "satisfiableByAny": false, "execution": "unsupported"}
+      ],
+      "expected": {
+        "needsDecompose": true,
+        "execution": "unsupported",
+        "warning": "join_unsupported"
+      },
+      "note": "需要跨数据集 JOIN，系统不支持，独立子查询结果不算完成"
+    }
+  ]
+}

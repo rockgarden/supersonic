@@ -1,0 +1,92 @@
+{
+  "cases": [
+    {
+      "id": "intent-ndq-01",
+      "category": "非数据查询",
+      "question": "你好，请问你是谁？",
+      "candidateDataSetIds": [100, 200],
+      "expected": {
+        "intent": "NON_DATA_QUERY",
+        "requirements": []
+      },
+      "note": "问候语，不应被当作数据查询"
+    },
+    {
+      "id": "intent-ndq-02",
+      "category": "非数据查询",
+      "question": "帮我写一首关于夏天的诗",
+      "candidateDataSetIds": [100, 200],
+      "expected": {
+        "intent": "NON_DATA_QUERY",
+        "requirements": []
+      },
+      "note": "写作请求，非数据查询"
+    },
+    {
+      "id": "intent-dq-01",
+      "category": "数据查询-单需求",
+      "question": "过去30天部门访问次数是多少？",
+      "candidateDataSetIds": [100],
+      "expected": {
+        "intent": "DATA_QUERY",
+        "requirements": [
+          {"id": 1, "description": "统计过去30天各部门访问次数", "coverage": "SUPPORTED", "satisfiableDataSets": [100]}
+        ]
+      },
+      "note": "单数据集单需求，明确支持"
+    },
+    {
+      "id": "intent-dq-02",
+      "category": "数据查询-多需求",
+      "question": "列出部门访问次数和歌曲播放量",
+      "candidateDataSetIds": [100, 200],
+      "expected": {
+        "intent": "DATA_QUERY",
+        "requirements": [
+          {"id": 1, "description": "列出部门访问次数", "coverage": "SUPPORTED", "satisfiableDataSets": [100]},
+          {"id": 2, "description": "列出歌曲播放量", "coverage": "SUPPORTED", "satisfiableDataSets": [200]}
+        ]
+      },
+      "note": "两个独立数据需求，均支持"
+    },
+    {
+      "id": "intent-uncertain-01",
+      "category": "覆盖不确定",
+      "question": "歌手的数据表现怎么样？",
+      "candidateDataSetIds": [200],
+      "expected": {
+        "intent": "DATA_QUERY",
+        "requirements": [
+          {"id": 1, "description": "歌手的数据表现", "coverage": "UNCERTAIN", "satisfiableDataSets": []}
+        ]
+      },
+      "note": "指标表述模糊（数据表现），元数据不足，应判 UNCERTAIN 而非直接支持或拒答"
+    },
+    {
+      "id": "intent-out-of-scope-01",
+      "category": "全部不支持-拒答",
+      "question": "各城市的GDP是多少？",
+      "candidateDataSetIds": [100, 200],
+      "expected": {
+        "intent": "DATA_QUERY",
+        "requirements": [
+          {"id": 1, "description": "各城市GDP", "coverage": "UNSUPPORTED", "satisfiableDataSets": []}
+        ]
+      },
+      "note": "需求超出授权数据集范围（GDP/城市），应全部 UNSUPPORTED 触发 OUT_OF_SCOPE 拒答"
+    },
+    {
+      "id": "intent-join-01",
+      "category": "执行能力不支持",
+      "question": "按部门关联歌曲播放数据，计算各部门的歌曲播放量",
+      "candidateDataSetIds": [100, 200],
+      "expected": {
+        "intent": "DATA_QUERY",
+        "requirements": [
+          {"id": 1, "description": "按部门关联歌曲播放数据计算播放量", "coverage": "UNSUPPORTED", "satisfiableDataSets": []}
+        ]
+      },
+      "note": "需要跨数据集 JOIN，属于执行能力不支持，不得因数据集均相关就宣称可执行"
+    }
+  ]
+}

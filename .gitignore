@@ -22,3 +22,6 @@ __pycache__/
 assembly/build/*-SNAPSHOT
 **/node_modules/
 benchmark/res/
+# 真实模型评估：本地配置（含 apiKey）与输出不入库
+evaluation/model_eval/config.local.json
+evaluation/model_eval/outputs/
