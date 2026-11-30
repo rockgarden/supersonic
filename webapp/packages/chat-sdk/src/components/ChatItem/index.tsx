@@ -1,4 +1,5 @@
 import {
+  BizStatusEnum,
   ChatContextType,
   DateInfoType,
   EntityInfoType,
@@ -115,6 +116,9 @@ const ChatItem: React.FC<Props> = ({
   const [decompositionGroups, setDecompositionGroups] = useState<SubQuestionGroupType[]>([]);
   const [decompositionError, setDecompositionError] = useState('');
   const [decompositionWarning, setDecompositionWarning] = useState('');
+  const [bizStatus, setBizStatus] = useState<BizStatusEnum>(BizStatusEnum.NONE);
+  const [agentIntro, setAgentIntro] = useState('');
+  const [dataScopeIntro, setDataScopeIntro] = useState('');
   const resetState = () => {
     setParseLoading(false);
     setParseTimeCost(undefined);
@@ -135,6 +139,9 @@ const ChatItem: React.FC<Props> = ({
     setDecompositionGroups([]);
     setDecompositionError('');
     setDecompositionWarning('');
+    setBizStatus(BizStatusEnum.NONE);
+    setAgentIntro('');
+    setDataScopeIntro('');
   };
 
   const prefixCls = `${PREFIX_CLS}-item`;
@@ -256,8 +263,14 @@ const ChatItem: React.FC<Props> = ({
       errorMsg,
       subQuestionGroups,
       decompositionWarning: parseWarning,
+      bizStatus: parseBizStatus,
+      agentIntro: parseAgentIntro,
+      dataScopeIntro: parseDataScopeIntro,
     } = data || {};
     setDecompositionWarning(parseWarning || '');
+    setBizStatus(parseBizStatus || BizStatusEnum.NONE);
+    setAgentIntro(parseAgentIntro || '');
+    setDataScopeIntro(parseDataScopeIntro || '');
     if (code === 200 && subQuestionGroups?.length) {
       setDecompositionGroups(subQuestionGroups);
       setDecompositionError('');
@@ -310,6 +323,27 @@ const ChatItem: React.FC<Props> = ({
     setDecompositionError('');
     const parses = selectedParses?.concat(candidateParses || []) || [];
     if (
+      code === 200 &&
+      (parseBizStatus === BizStatusEnum.NON_DATA_QUERY ||
+        parseBizStatus === BizStatusEnum.OUT_OF_SCOPE)
+    ) {
+      setExecuteMode(false);
+      setParseInfo({ queryId } as any);
+      onMsgDataLoaded?.(
+        {
+          queryId,
+          queryText: msg,
+          queryState: 'INVALID',
+          bizStatus: parseBizStatus,
+          agentIntro: parseAgentIntro,
+          dataScopeIntro: parseDataScopeIntro,
+          decompositionWarning: parseWarning,
+        } as MsgDataType,
+        false
+      );
+      return;
+    }
+    if (
       code !== 200 ||
       state === ParseStateEnum.FAILED ||
       !parses.length ||
@@ -347,13 +381,21 @@ const ChatItem: React.FC<Props> = ({
   const initChatItem = (msg, msgData) => {
     if (msgData) {
       setDecompositionWarning(msgData.decompositionWarning || '');
+      setBizStatus(msgData.bizStatus || BizStatusEnum.NONE);
+      setAgentIntro(msgData.agentIntro || '');
+      setDataScopeIntro(msgData.dataScopeIntro || '');
       const isDecomposed = Boolean(
         msgData.decompositionStatus || msgData.relatedResults?.length,
       );
+      const isRejected =
+        msgData.bizStatus === BizStatusEnum.NON_DATA_QUERY ||
+        msgData.bizStatus === BizStatusEnum.OUT_OF_SCOPE;
       const parseInfoOptionsValue = isDecomposed
         ? []
         : parseInfos && parseInfos.length > 0
         ? parseInfos.map(item => ({ ...item, queryId: msgData.queryId }))
+        : isRejected
+        ? ([] as any[])
         : [{ ...msgData.chatContext, queryId: msgData.queryId }];
       const parseInfoValue = parseInfoOptionsValue[0];
       setParseInfoOptions(parseInfoOptionsValue);
@@ -361,7 +403,10 @@ const ChatItem: React.FC<Props> = ({
       setParseTimeCost(parseTimeCostValue);
       updateDimensionFitlers(parseInfoValue?.dimensionFilters || []);
       setDateInfo(parseInfoValue?.dateInfo);
-      setExecuteMode(true);
+      setExecuteMode(isRejected ? false : true);
+      if (isRejected) {
+        return;
+      }
       if (isDecomposed) {
         setData(msgData);
         setExecuteTip('');
@@ -614,6 +659,28 @@ const ChatItem: React.FC<Props> = ({
                 />
               )}
             </>
+
+            {(bizStatus === BizStatusEnum.NON_DATA_QUERY ||
+              bizStatus === BizStatusEnum.OUT_OF_SCOPE) && (
+              <Alert
+                type="info"
+                showIcon
+                className={`${prefixCls}-intent-tip`}
+                message={
+                  bizStatus === BizStatusEnum.NON_DATA_QUERY
+                    ? '我的能力范围'
+                    : '超出数据范围'
+                }
+                description={
+                  <div>
+                    {agentIntro && <div>{agentIntro}</div>}
+                    {bizStatus === BizStatusEnum.OUT_OF_SCOPE && dataScopeIntro && (
+                      <div style={{ marginTop: 4 }}>{dataScopeIntro}</div>
+                    )}
+                  </div>
+                }
+              />
+            )}
 
             {decompositionWarning && (
               <Alert type="warning" showIcon message={decompositionWarning} />

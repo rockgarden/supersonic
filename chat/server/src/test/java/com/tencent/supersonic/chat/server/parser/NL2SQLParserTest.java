@@ -1,6 +1,7 @@
 package com.tencent.supersonic.chat.server.parser;
 
 import com.alibaba.fastjson.JSON;
+import com.tencent.supersonic.chat.api.pojo.IntentDecision;
 import com.tencent.supersonic.chat.api.pojo.request.ChatParseReq;
 import com.tencent.supersonic.chat.api.pojo.response.ChatParseResp;
 import com.tencent.supersonic.chat.server.agent.Agent;
@@ -31,6 +32,7 @@ import com.tencent.supersonic.headless.server.facade.service.ChatLayerService;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.ChatLanguageModel;
+import dev.langchain4j.model.input.Prompt;
 import dev.langchain4j.model.output.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -720,5 +722,361 @@ class NL2SQLParserTest {
         subQuestion.setDataSetId(dataSetId);
         subQuestion.setRewrittenQuestion(question);
         return subQuestion;
+    }
+
+    // ---------- INTENT_ANALYSIS ----------
+
+    private ChatModelConfig modelConfig(long timeOut) {
+        return ChatModelConfig.builder().provider("test")
+                .baseUrl("http://localhost").modelName("test").timeOut(timeOut).build();
+    }
+
+    private Agent intentAgent(ChatApp app) {
+        Agent agent = new Agent();
+        agent.setId(1);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10,20]}]}");
+        agent.setName("数据查询助手");
+        agent.setDescription("基于现有数据集回答指标、维度和筛选问题");
+        if (app != null) {
+            agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_INTENT_ANALYSIS, app));
+        }
+        return agent;
+    }
+
+    private ParseContext intentContext(Agent agent) {
+        ParseContext context = new ParseContext(
+                ChatParseReq.builder().queryText("问题").queryId(1L).build(),
+                new ChatParseResp(1L));
+        context.setAgent(agent);
+        context.setAgentEnabled(true);
+        return context;
+    }
+
+    private ChatApp intentApp() {
+        return ChatApp.builder().enable(true).chatModelId(1)
+                .chatModelConfig(modelConfig(10L)).build();
+    }
+
+    @Test
+    void reportsWhyIntentAnalysisIsSkipped() {
+        ParseContext context = intentContext(new Agent());
+        assertNotNull(parser.intentSkipReason(context));
+
+        Agent agent = intentAgent(intentApp());
+        context = intentContext(agent);
+        assertNull(parser.intentSkipReason(context));
+
+        context.getRequest().setDataSetId(1L);
+        assertEquals("request specifies a dataset", parser.intentSkipReason(context));
+        context.getRequest().setDataSetId(null);
+        context.getRequest().setDecompositionChild(true);
+        assertEquals("request is a decomposition child", parser.intentSkipReason(context));
+        context.getRequest().setDecompositionChild(false);
+        context.getRequest().setDisableLLM(true);
+        assertEquals("LLM is disabled for this request", parser.intentSkipReason(context));
+    }
+
+    @Test
+    void parsesIntentOutputIntoRequirements() {
+        String question = "查询各部门销售额，另外计算歌曲播放量";
+        String output = "{\"intent\":\"DATA_QUERY\","
+                + "\"requirements\":[{\"id\":1,\"source\":\"查询各部门销售额\",\"description\":\"各部门销售额\"},"
+                + "{\"id\":2,\"source\":\"歌曲播放量\",\"description\":\"歌曲播放量\"}],"
+                + "\"reason\":\"两个独立需求\"}";
+        IntentDecision.IntentAnalysisResult result =
+                parser.parseIntentOutput(question, output);
+        assertEquals(IntentDecision.IntentType.DATA_QUERY, result.getIntent());
+        assertEquals(2, result.getRequirements().size());
+        assertEquals(Integer.valueOf(1), result.getRequirements().get(0).getId());
+        assertFalse(result.isUncertain());
+
+        // 非数据查询允许空需求
+        IntentDecision.IntentAnalysisResult nonData =
+                parser.parseIntentOutput("你好", "{\"intent\":\"NON_DATA_QUERY\"}");
+        assertEquals(IntentDecision.IntentType.NON_DATA_QUERY, nonData.getIntent());
+        assertFalse(nonData.isUncertain());
+
+        // source 不在原文中 → uncertain
+        IntentDecision.IntentAnalysisResult fabricated =
+                parser.parseIntentOutput("查询各部门销售额",
+                        "{\"intent\":\"DATA_QUERY\",\"requirements\":[{\"id\":1,"
+                                + "\"source\":\"虚构字段\",\"description\":\"虚构\"}]}");
+        assertTrue(fabricated.isUncertain());
+
+        // source 在原文中出现两次 → uncertain
+        IntentDecision.IntentAnalysisResult repeated =
+                parser.parseIntentOutput("查询销售额查询销售额",
+                        "{\"intent\":\"DATA_QUERY\",\"requirements\":[{\"id\":1,"
+                                + "\"source\":\"查询销售额\",\"description\":\"销售额\"}]}");
+        assertTrue(repeated.isUncertain());
+
+        // DATA_QUERY 无需求 → uncertain
+        IntentDecision.IntentAnalysisResult noRequirements =
+                parser.parseIntentOutput("销售额", "{\"intent\":\"DATA_QUERY\"}");
+        assertTrue(noRequirements.isUncertain());
+
+        // 非法输出
+        IntentDecision.IntentAnalysisResult invalid =
+                parser.parseIntentOutput("销售额", "不是 JSON");
+        assertEquals(IntentDecision.IntentType.UNCERTAIN, invalid.getIntent());
+        assertTrue(invalid.isUncertain());
+
+        // 空输出
+        IntentDecision.IntentAnalysisResult blank =
+                parser.parseIntentOutput("销售额", null);
+        assertEquals(IntentDecision.IntentType.UNCERTAIN, blank.getIntent());
+        assertTrue(blank.isUncertain());
+    }
+
+    @Test
+    void judgesCoverageWithThreeStates() {
+        DataSetSchema schema = new DataSetSchema();
+        schema.setDataSet(SchemaElement.builder().id(10L).dataSetId(10L).name("ds").build());
+        candidates.get(0).setDataSetSchema(schema);
+        candidates.get(0).setScore(90.0);
+        candidates.get(1).setDataSetSchema(schema);
+        candidates.get(1).setScore(85.0);
+        List<IntentDecision.Requirement> requirements = Arrays.asList(
+                requirement(1, "销售额"),
+                requirement(2, "对比两个数据集的比例"));
+
+        // 1) 候选为空 → 均 UNCERTAIN
+        List<IntentDecision.RequirementCoverage> none =
+                parser.judgeCoverage(requirements, Collections.emptyList(),
+                        Collections.emptySet());
+        assertEquals(2, none.size());
+        assertTrue(none.stream().allMatch(coverage ->
+                coverage.getState() == IntentDecision.CoverageState.UNCERTAIN));
+
+        // 2) 普通高分候选 → SUPPORTED；跨数据集"比例"需求 → UNSUPPORTED
+        List<IntentDecision.RequirementCoverage> supported = parser.judgeCoverage(
+                requirements, candidates, Collections.emptySet());
+        assertEquals(IntentDecision.CoverageState.SUPPORTED,
+                supported.get(0).getState());
+        assertEquals(IntentDecision.CoverageState.UNSUPPORTED,
+                supported.get(1).getState());
+        assertEquals(Arrays.asList(10L, 20L), supported.get(0).getSupportedDataSetIds());
+
+        // 3) fallback 候选 → UNCERTAIN
+        DataSetCandidateInfo fallback = candidate(10L);
+        fallback.setDataSetSchema(schema);
+        fallback.setFallback(true);
+        List<IntentDecision.RequirementCoverage> fallbackCoverage =
+                parser.judgeCoverage(Collections.singletonList(
+                        requirement(1, "销售额")),
+                        Collections.singletonList(fallback), Collections.emptySet());
+        assertEquals(IntentDecision.CoverageState.UNCERTAIN,
+                fallbackCoverage.get(0).getState());
+        assertTrue(fallbackCoverage.get(0).isFallback());
+
+        // 4) 低分候选（<60）→ UNCERTAIN
+        DataSetCandidateInfo low = candidate(10L);
+        low.setDataSetSchema(schema);
+        low.setScore(30.0);
+        List<IntentDecision.RequirementCoverage> lowCoverage =
+                parser.judgeCoverage(Collections.singletonList(
+                        requirement(1, "销售额")),
+                        Collections.singletonList(low), Collections.emptySet());
+        assertEquals(IntentDecision.CoverageState.UNCERTAIN,
+                lowCoverage.get(0).getState());
+    }
+
+    @Test
+    void filtersCoverageCandidatesByAuthorization() {
+        DataSetSchema schema = new DataSetSchema();
+        schema.setDataSet(SchemaElement.builder().id(10L).dataSetId(10L).name("ds").build());
+        DataSetCandidateInfo inside = candidate(10L);
+        inside.setDataSetSchema(schema);
+        inside.setScore(90.0);
+        DataSetCandidateInfo outside = candidate(30L);
+        outside.setDataSetSchema(schema);
+        outside.setScore(95.0);
+
+        IntentDecision.IntentAnalysisResult result = new IntentDecision.IntentAnalysisResult();
+        List<DataSetCandidateInfo> filtered = parser.filterCoverageCandidates(
+                Arrays.asList(inside, outside), Collections.singleton(10L), result);
+        assertEquals(Collections.singletonList(inside), filtered);
+        assertFalse(result.isUncertain());
+
+        // 授权范围内无候选 → uncertain，且越权候选被过滤不泄漏
+        IntentDecision.IntentAnalysisResult emptyResult = new IntentDecision.IntentAnalysisResult();
+        List<DataSetCandidateInfo> none = parser.filterCoverageCandidates(
+                Collections.singletonList(outside), Collections.singleton(10L), emptyResult);
+        assertTrue(none.isEmpty());
+        assertTrue(emptyResult.isUncertain());
+
+        // 全部候选为空 → uncertain
+        IntentDecision.IntentAnalysisResult noCandidates = new IntentDecision.IntentAnalysisResult();
+        assertTrue(parser.filterCoverageCandidates(Collections.emptyList(),
+                Collections.emptySet(), noCandidates).isEmpty());
+        assertTrue(noCandidates.isUncertain());
+    }
+
+    @Test
+    void derivesBizStatusFromIntentAnalysisResult() {
+        // NON_DATA_QUERY → 拒答
+        IntentDecision.IntentAnalysisResult nonData = new IntentDecision.IntentAnalysisResult();
+        nonData.setIntent(IntentDecision.IntentType.NON_DATA_QUERY);
+        assertEquals(IntentDecision.BizStatus.NON_DATA_QUERY,
+                parser.toBizStatus(nonData));
+        assertTrue(nonData.isBlocked());
+
+        // UNCERTAIN → NEED_CLARIFICATION
+        IntentDecision.IntentAnalysisResult uncertain = new IntentDecision.IntentAnalysisResult();
+        uncertain.setIntent(IntentDecision.IntentType.UNCERTAIN);
+        assertEquals(IntentDecision.BizStatus.NEED_CLARIFICATION,
+                parser.toBizStatus(uncertain));
+
+        // 全部 SUPPORTED → NONE
+        IntentDecision.IntentAnalysisResult allSupported = new IntentDecision.IntentAnalysisResult();
+        allSupported.setIntent(IntentDecision.IntentType.DATA_QUERY);
+        allSupported.setCoverages(Arrays.asList(
+                coverage(1, IntentDecision.CoverageState.SUPPORTED),
+                coverage(2, IntentDecision.CoverageState.SUPPORTED)));
+        assertEquals(IntentDecision.BizStatus.NONE, parser.toBizStatus(allSupported));
+
+        // 全部 UNSUPPORTED → OUT_OF_SCOPE 拒答
+        IntentDecision.IntentAnalysisResult allUnsupported = new IntentDecision.IntentAnalysisResult();
+        allUnsupported.setIntent(IntentDecision.IntentType.DATA_QUERY);
+        allUnsupported.setCoverages(Arrays.asList(
+                coverage(1, IntentDecision.CoverageState.UNSUPPORTED)));
+        assertEquals(IntentDecision.BizStatus.OUT_OF_SCOPE,
+                parser.toBizStatus(allUnsupported));
+        assertTrue(allUnsupported.isBlocked());
+
+        // 混合 → PARTIAL / NEED_CLARIFICATION
+        IntentDecision.IntentAnalysisResult partial = new IntentDecision.IntentAnalysisResult();
+        partial.setIntent(IntentDecision.IntentType.DATA_QUERY);
+        partial.setCoverages(Arrays.asList(
+                coverage(1, IntentDecision.CoverageState.SUPPORTED),
+                coverage(2, IntentDecision.CoverageState.UNSUPPORTED)));
+        assertEquals(IntentDecision.BizStatus.PARTIAL, parser.toBizStatus(partial));
+
+        IntentDecision.IntentAnalysisResult needsClarification =
+                new IntentDecision.IntentAnalysisResult();
+        needsClarification.setIntent(IntentDecision.IntentType.DATA_QUERY);
+        needsClarification.setCoverages(Arrays.asList(
+                coverage(1, IntentDecision.CoverageState.SUPPORTED),
+                coverage(2, IntentDecision.CoverageState.UNCERTAIN)));
+        assertEquals(IntentDecision.BizStatus.NEED_CLARIFICATION,
+                parser.toBizStatus(needsClarification));
+    }
+
+    private IntentDecision.Requirement requirement(int id, String description) {
+        IntentDecision.Requirement requirement = new IntentDecision.Requirement();
+        requirement.setId(id);
+        requirement.setDescription(description);
+        return requirement;
+    }
+
+    private IntentDecision.RequirementCoverage coverage(int id,
+            IntentDecision.CoverageState state) {
+        IntentDecision.RequirementCoverage coverage =
+                new IntentDecision.RequirementCoverage();
+        coverage.setRequirementId(id);
+        coverage.setState(state);
+        return coverage;
+    }
+
+    /**
+     * 验证 tryIntentAnalysis 默认旁路：模型判定非数据查询时设置 bizStatus 但返回 false，
+     * 后续原有解析流程照常执行。
+     */
+    @Test
+    void runsIntentAnalysisInBypassModeWithoutIntercepting() {
+        ChatParseReq request = ChatParseReq.builder().queryText("你叫什么名字").queryId(1L).build();
+        ChatParseResp response = new ChatParseResp(1L);
+        ParseContext context = new ParseContext(request, response);
+        context.setAgent(intentAgent(intentApp()));
+        context.setAgentEnabled(true);
+
+        String output = "{\"intent\":\"NON_DATA_QUERY\",\"reason\":\"闲聊\"}";
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class))).thenReturn(
+                Response.from(AiMessage.from(output)));
+        ChatLayerService service = mock(ChatLayerService.class);
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            assertEquals(Boolean.FALSE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryIntentAnalysis", context));
+            assertEquals(IntentDecision.BizStatus.NON_DATA_QUERY,
+                    response.getBizStatus());
+            assertNotNull(response.getAgentIntro());
+            assertEquals(0, response.getRequirementCoverages().size());
+            pipeline.verify(() -> KeyPipelineLogUtils.logModelCall(any(Logger.class),
+                    eq("INTENT_ANALYSIS"), eq("你叫什么名字"), anyString(), eq(output)));
+        }
+    }
+
+    /**
+     * 验证拦截模式：INTENT_ANALYSIS_INTERCEPT=true 且模型判定非数据查询时，
+     * tryIntentAnalysis 返回 true 短路后续解析。
+     */
+    @Test
+    void interceptsNonDataQueryWhenEnabled() {
+        ChatParseReq request = ChatParseReq.builder().queryText("你好").queryId(1L).build();
+        ChatParseResp response = new ChatParseResp(1L);
+        ParseContext context = new ParseContext(request, response);
+        context.setAgent(intentAgent(intentApp()));
+        context.setAgentEnabled(true);
+
+        String output = "{\"intent\":\"NON_DATA_QUERY\",\"reason\":\"问候\"}";
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class))).thenReturn(
+                Response.from(AiMessage.from(output)));
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(any()))
+                .thenReturn("true");
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            assertEquals(Boolean.TRUE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryIntentAnalysis", context));
+            assertEquals(IntentDecision.BizStatus.NON_DATA_QUERY,
+                    response.getBizStatus());
+        }
+    }
+
+    /**
+     * 验证模型配置不完整时不调用模型：意图 App 启用但缺少 provider/baseUrl/modelName。
+     */
+    @Test
+    void skipsIntentAnalysisWhenModelConfigIsIncomplete() {
+        ChatModelConfig incomplete = ChatModelConfig.builder().provider("test")
+                .baseUrl("http://localhost").timeOut(10L).build();
+        Agent agent = intentAgent(ChatApp.builder().enable(true).chatModelId(1)
+                .chatModelConfig(incomplete).build());
+        ParseContext context = intentContext(agent);
+
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            assertEquals(Boolean.FALSE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryIntentAnalysis", context));
+            verify(model, times(0)).generate(any(UserMessage.class));
+        }
+    }
+
+    @Test
+    void appendsCoverageSummaryToDecomposePrompt() {
+        String instruction = "拆解 {{question}} 使用候选 {{candidate_datasets}}";
+        Prompt withSummary = parser.buildDecomposePrompt(instruction, "问题", "候选",
+                "- 1: 销售额\n- 2: 播放量");
+        assertTrue(withSummary.text().contains("已确认可覆盖的需求清单"));
+        assertTrue(withSummary.text().contains("销售额"));
+
+        // 空覆盖清单退化为原 3 参行为
+        Prompt degraded = parser.buildDecomposePrompt(instruction, "问题", "候选", null);
+        assertFalse(degraded.text().contains("已确认可覆盖的需求清单"));
+        assertEquals(parser.buildDecomposePrompt(instruction, "问题", "候选").text(),
+                degraded.text());
     }
 }

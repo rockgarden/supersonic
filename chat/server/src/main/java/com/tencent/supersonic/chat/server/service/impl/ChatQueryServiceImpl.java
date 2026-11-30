@@ -3,6 +3,7 @@ package com.tencent.supersonic.chat.server.service.impl;
 import com.alibaba.fastjson2.JSON;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.Lists;
+import com.tencent.supersonic.chat.api.pojo.IntentDecision;
 import com.tencent.supersonic.chat.api.pojo.request.ChatExecuteReq;
 import com.tencent.supersonic.chat.api.pojo.request.ChatParseReq;
 import com.tencent.supersonic.chat.api.pojo.request.ChatPaseAndExecuteReq;
@@ -410,6 +411,26 @@ public class ChatQueryServiceImpl implements ChatQueryService {
 
     private QueryResult parseAndExecute(ChatParseReq chatParseReq, int dependencyDepth) {
         ChatParseResp parseResp = parse(chatParseReq);
+        // INTENT_ANALYSIS 业务拒答：非数据查询或完全超出数据范围时直接返回简介，不走解析/执行
+        IntentDecision.BizStatus bizStatus = parseResp.getBizStatus();
+        if (bizStatus == IntentDecision.BizStatus.NON_DATA_QUERY
+                || bizStatus == IntentDecision.BizStatus.OUT_OF_SCOPE) {
+            QueryResult blocked = new QueryResult();
+            blocked.setQueryId(parseResp.getQueryId());
+            blocked.setQueryState(QueryState.INVALID);
+            blocked.setBizStatus(bizStatus);
+            blocked.setAgentIntro(parseResp.getAgentIntro());
+            blocked.setDataScopeIntro(parseResp.getDataScopeIntro());
+            blocked.setDecompositionWarning(parseResp.getDecompositionWarning());
+            if (bizStatus == IntentDecision.BizStatus.OUT_OF_SCOPE
+                    && StringUtils.isNotBlank(parseResp.getErrorMsg())) {
+                blocked.setErrorMsg(parseResp.getErrorMsg());
+            }
+            log.info("chatId:{}, agentId:{}, queryText:{}, intent analysis blocked with {}",
+                    chatParseReq.getChatId(), chatParseReq.getAgentId(),
+                    chatParseReq.getQueryText(), bizStatus);
+            return blocked;
+        }
         if (CollectionUtils.isEmpty(parseResp.getSelectedParses())) {
             if ("FAILED".equals(parseResp.getDecompositionStatus())
                     && StringUtils.isNotBlank(parseResp.getErrorMsg())) {

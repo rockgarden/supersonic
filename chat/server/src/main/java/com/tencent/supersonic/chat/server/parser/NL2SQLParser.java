@@ -5,8 +5,12 @@ import com.alibaba.fastjson.JSONArray;
 import com.alibaba.fastjson.JSONException;
 import com.alibaba.fastjson.JSONObject;
 import com.google.common.collect.Lists;
+import com.tencent.supersonic.chat.api.pojo.IntentDecision;
 import com.tencent.supersonic.chat.api.pojo.response.ChatParseResp;
 import com.tencent.supersonic.chat.api.pojo.response.QueryResp;
+import com.tencent.supersonic.chat.server.agent.Agent;
+import com.tencent.supersonic.chat.server.agent.AgentToolType;
+import com.tencent.supersonic.chat.server.agent.DatasetTool;
 import com.tencent.supersonic.chat.server.pojo.ParseContext;
 import com.tencent.supersonic.chat.server.service.ChatManageService;
 import com.tencent.supersonic.chat.server.util.QueryReqConverter;
@@ -68,11 +72,17 @@ public class NL2SQLParser implements ChatQueryParser {
     public static final String APP_KEY_QUERY_DECOMPOSE = QueryNLReq.APP_KEY_QUERY_DECOMPOSE;
     /** 拆解必要性前置判定场景：拆解计划前先判定问题是否真的需要多数据集 / 多步拆解 */
     public static final String APP_KEY_DECOMPOSE_NECESSITY = "QUERY_DECOMPOSE_NECESSITY";
+    /** 意图识别与需求分析前置场景：区分非数据查询、提取原子需求、按需求做数据集覆盖三态判定 */
+    public static final String APP_KEY_INTENT_ANALYSIS = "INTENT_ANALYSIS";
     private static final int MAX_DECOMPOSE_DATASETS = 8;
     private static final int MAX_DECOMPOSE_SUBQUESTIONS = 8;
     private static final int MAX_DECOMPOSE_QUESTION_LENGTH = 2000;
     private static final int MAX_DECOMPOSE_PROMPT_LENGTH = 12000;
     private static final long MAX_DECOMPOSE_TIMEOUT_SECONDS = 30L;
+    private static final int MAX_INTENT_ANALYSIS_PROMPT_LENGTH = 4000;
+    private static final long MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS = 15L;
+    /** 低于该分数（且非 fallback）的候选不作为 SUPPORTED 依据，归入 UNCERTAIN */
+    private static final double INTENT_LOW_SCORE_THRESHOLD = 60.0;
     private static final String QUERY_DECOMPOSE_INSTRUCTION = ""
             + "将用户问题拆解成可独立查询的子问题。只返回 JSON 数组，每项包含从 1 开始连续编号的 id、dataSetId、"
             + "rewrittenQuestion；依赖项可包含 dependsOn（前序子问题 id）和 dependencySlot，"
@@ -99,6 +109,15 @@ public class NL2SQLParser implements ChatQueryParser {
             + "\n4. 不得虚构数据集、字段或跨数据集 JOIN；判断需要拆解不代表系统能够合并或完成该请求。"
             + "\n5. 只返回 JSON：{\"needs_decompose\": true或false, \"reason\": \"简述覆盖的要求和判断依据\"}。"
             + "\n用户问题：{{question}}\n候选数据集：\n{{candidate_datasets}}\nJSON：";
+    private static final String INTENT_ANALYSIS_INSTRUCTION = ""
+            + "#任务：判断用户输入是否为数据查询类问题，若是则将其拆解为可独立满足的原子需求清单。"
+            + "\n#规则："
+            + "\n1. 数据查询指需要基于现有数据集指标、维度、字段计算或筛选得到答案的问题；普通闲聊、问候、无关内容归为 NON_DATA_QUERY。"
+            + "\n2. 无法确认是否为数据查询（如措辞含糊、缺少主体）时返回 intent=UNCERTAIN，不要猜测。"
+            + "\n3. 数据查询必须拆成原子需求，每项需求包含：id（从 1 开始连续编号）、source（原文中非重复连续子串，禁止拼凑或编造）、description（该需求的完整描述）。"
+            + "\n4. 只返回 JSON：{\"intent\": \"DATA_QUERY\"或\"NON_DATA_QUERY\"或\"UNCERTAIN\","
+            + " \"requirements\": [{\"id\": 1, \"source\": \"原文子串\", \"description\": \"需求描述\"}], \"reason\": \"简述判断依据\"}。"
+            + "\n用户输入：{{question}}\nJSON：";
     private static final String REWRITE_MULTI_TURN_INSTRUCTION = ""
             + "#Role: You are a data product manager experienced in data requirements."
             + "#Task: Your will be provided with current and history questions asked by a user,"
@@ -125,6 +144,11 @@ public class NL2SQLParser implements ChatQueryParser {
                 ChatApp.builder().prompt(DECOMPOSE_NECESSITY_INSTRUCTION).name("拆解必要性判定")
                         .appModule(AppModule.CHAT)
                         .description("拆解计划前先用LLM判断问题是否真的需要多数据集/多步拆解").enable(false).build());
+        ChatAppManager.register(APP_KEY_INTENT_ANALYSIS,
+                ChatApp.builder().prompt(INTENT_ANALYSIS_INSTRUCTION).name("意图与需求分析")
+                        .appModule(AppModule.CHAT)
+                        .description("前置识别非数据查询、提取原子需求并按需求判定数据集覆盖")
+                        .enable(false).build());
     }
 
     public boolean accept(ParseContext parseContext) {
@@ -252,6 +276,10 @@ public class NL2SQLParser implements ChatQueryParser {
 
     @Override
     public void parse(ParseContext parseContext) {
+      if (tryIntentAnalysis(parseContext)) {
+          // INTENT_ANALYSIS 拦截至此：非数据查询或完全超出数据范围，不再进入解析流程
+          return;
+      }
       if(parseContext.isAgentEnabled()) {
          parseAgent(parseContext);
       }else{
@@ -342,7 +370,9 @@ public class NL2SQLParser implements ChatQueryParser {
                             ? parseContext.getResponse().getSelectedParses().get(0) : null));
             parseContext.setResponse(new ChatParseResp(parseContext.getResponse().getQueryId()));
 
-            rewriteMultiTurn(parseContext, queryNLReq);
+            if (!parseContext.isSkipRewriteMultiTurn()) {
+                rewriteMultiTurn(parseContext, queryNLReq);
+            }
             addDynamicExemplars(parseContext, queryNLReq);
             doParse(queryNLReq, parseContext.getResponse());
 
@@ -468,7 +498,9 @@ public class NL2SQLParser implements ChatQueryParser {
         }
 
         try {
-            rewriteMultiTurn(parseContext, queryNLReq);
+            if (!parseContext.isSkipRewriteMultiTurn()) {
+                rewriteMultiTurn(parseContext, queryNLReq);
+            }
             if (StringUtils.isBlank(queryNLReq.getQueryText())
                     || queryNLReq.getQueryText().length() > MAX_DECOMPOSE_QUESTION_LENGTH) {
                 log.warn("QUERY_DECOMPOSE skipped: question is empty or exceeds the input limit");
@@ -515,8 +547,11 @@ public class NL2SQLParser implements ChatQueryParser {
             }
             // 第二步：计划。生成拆解 Prompt 并让 LLM 产出子问题方案。
             String candidateSummary = buildCandidateSummary(candidates);
+            String requirementCoverageSummary = buildRequirementCoverageSummary(
+                    parseContext.getIntentResult());
             Prompt prompt = buildDecomposePrompt(decomposeApp.getPrompt(),
-                    queryNLReq.getQueryText(), candidateSummary);
+                    queryNLReq.getQueryText(), candidateSummary,
+                    requirementCoverageSummary);
             if (prompt.text().length() > MAX_DECOMPOSE_PROMPT_LENGTH) {
                 log.warn("QUERY_DECOMPOSE skipped: prompt exceeds the input limit");
                 return false;
@@ -574,6 +609,538 @@ public class NL2SQLParser implements ChatQueryParser {
             log.warn("QUERY_DECOMPOSE failed; falling back to the existing parser path", e);
             return false;
         }
+    }
+
+    /**
+     * 意图与需求分析前置节点：判断用户输入是否为数据查询，若是则提取原子需求并按需求做数据集覆盖三态判定。
+     *
+     * <p>仅在满足以下条件时运行：agent 模式、LLM 启用、非拆解子请求、未显式指定数据集或选中 parse、
+     * 且该 agent 的 chatAppConfig 中启用了 INTENT_ANALYSIS。默认旁路（只记录日志并写入 bizStatus，
+     * 不拦截）；当 INTENT_ANALYSIS_INTERCEPT 参数为 true 且模型判定为拒答意图时返回 true 短路后续解析。
+     *
+     * @return true 表示已拦截（响应已写入拒答状态），调用方应立即返回
+     */
+    boolean tryIntentAnalysis(ParseContext parseContext) {
+        String skipReason = intentSkipReason(parseContext);
+        if (skipReason != null) {
+            log.info("INTENT_ANALYSIS skipped: {}", skipReason);
+            return false;
+        }
+        ChatApp intentApp = parseContext.getAgent().getChatAppConfig()
+                .get(APP_KEY_INTENT_ANALYSIS);
+        ChatModelConfig modelConfig = intentApp.getChatModelConfig();
+        if (intentApp.getChatModelId() == null || modelConfig == null
+                || StringUtils.isBlank(modelConfig.getProvider())
+                || StringUtils.isBlank(modelConfig.getBaseUrl())
+                || StringUtils.isBlank(modelConfig.getModelName())) {
+            log.warn("INTENT_ANALYSIS skipped: enabled app has incomplete model configuration");
+            return false;
+        }
+        QueryNLReq queryNLReq = QueryReqConverter.buildDecomposeQueryNLReq(parseContext);
+        Set<Long> allowedDataSetIds = queryNLReq.getDataSetIds();
+        String question = StringUtils.defaultIfBlank(
+                parseContext.getRequest().getQueryText(), "");
+
+        try {
+            if (!parseContext.isSkipRewriteMultiTurn()) {
+                String rewritten =
+                        rewriteMultiTurnIfNeeded(parseContext, queryNLReq);
+                if (StringUtils.isNotBlank(rewritten)
+                        && !StringUtils.equals(rewritten, question)) {
+                    parseContext.getRequest().setQueryText(rewritten);
+                    parseContext.setSkipRewriteMultiTurn(true);
+                    question = rewritten;
+                }
+            }
+            if (StringUtils.isBlank(question)
+                    || question.length() > MAX_INTENT_ANALYSIS_PROMPT_LENGTH) {
+                log.warn("INTENT_ANALYSIS skipped: question is empty or exceeds the input limit");
+                return false;
+            }
+
+            ChatApp intentAppForPrompt = parseContext.getAgent().getChatAppConfig()
+                    .get(APP_KEY_INTENT_ANALYSIS);
+            String instruction = StringUtils.defaultIfBlank(intentAppForPrompt.getPrompt(),
+                    INTENT_ANALYSIS_INSTRUCTION);
+            Map<String, Object> variables = new HashMap<>();
+            variables.put("question", question);
+            Prompt prompt = PromptTemplate.from(instruction).apply(variables);
+            if (prompt.text().length() > MAX_INTENT_ANALYSIS_PROMPT_LENGTH) {
+                log.warn("INTENT_ANALYSIS skipped: prompt exceeds the input limit");
+                return false;
+            }
+            ChatModelConfig boundedModelConfig = new ChatModelConfig();
+            BeanUtils.copyProperties(modelConfig, boundedModelConfig);
+            Long timeout = boundedModelConfig.getTimeOut();
+            if (timeout == null || timeout <= 0) {
+                log.warn("INTENT_ANALYSIS skipped: model timeout is missing or invalid");
+                return false;
+            }
+            boundedModelConfig.setTimeOut(
+                    Math.min(timeout, MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS));
+            ChatLanguageModel model = ModelProvider.getChatModel(boundedModelConfig);
+            Response<AiMessage> response = model.generate(prompt.toUserMessage());
+            String output = response == null || response.content() == null
+                    ? null : response.content().text();
+            KeyPipelineLogUtils.logModelCall(keyPipelineLog, "INTENT_ANALYSIS",
+                    question, prompt.text(), output);
+            IntentDecision.IntentAnalysisResult result = parseIntentOutput(
+                    parseContext.getRequest().getQueryText(), output);
+            if (result.getIntent() != IntentDecision.IntentType.NON_DATA_QUERY) {
+                ChatLayerService chatLayerService = ContextUtils.getBean(ChatLayerService.class);
+                MapResp mapResp = chatLayerService.map(queryNLReq);
+                List<DataSetCandidateInfo> candidates =
+                        filterCoverageCandidates(mapResp.getDataSetCandidates(),
+                                allowedDataSetIds, result);
+                result.setCoverages(judgeCoverage(result.getRequirements(),
+                        candidates, allowedDataSetIds));
+                result.setUncertain(result.isUncertain()
+                        || result.getCoverages().stream()
+                                .anyMatch(coverage -> coverage.getState()
+                                        != IntentDecision.CoverageState.SUPPORTED));
+            }
+            parseContext.setIntentResult(result);
+            IntentDecision.BizStatus bizStatus = toBizStatus(result);
+            parseContext.getResponse().setBizStatus(bizStatus);
+            parseContext.getResponse().setAgentIntro(buildAgentIntro(parseContext.getAgent()));
+            if (bizStatus == IntentDecision.BizStatus.OUT_OF_SCOPE) {
+                parseContext.getResponse()
+                        .setDataScopeIntro(buildDataScopeIntro(parseContext.getAgent()));
+            }
+            parseContext.getResponse()
+                    .setRequirementCoverages(result.getCoverages());
+            if (result.isUncertain()
+                    || bizStatus == IntentDecision.BizStatus.PARTIAL
+                    || bizStatus == IntentDecision.BizStatus.NEED_CLARIFICATION) {
+                parseContext.setDecompositionWarning(
+                        "意图与需求分析提示：部分需求可能未被现有数据集覆盖，请核对结果是否完整。");
+            }
+            log.info("INTENT_ANALYSIS result: intent={}, bizStatus={}, uncertain={}, "
+                    + "requirements={}, coverages={}, blocked={}",
+                    result.getIntent(), bizStatus, result.isUncertain(),
+                    result.getRequirements().size(), result.getCoverages().size(),
+                    result.isBlocked());
+            boolean intercept = isIntentIntercept();
+            if (!result.isBlocked()) {
+                return false;
+            }
+            if (!intercept) {
+                log.warn("INTENT_ANALYSIS would block (bizStatus={}) but interception is "
+                        + "disabled (s2.parser.intent-analysis.intercept=false); continuing "
+                        + "with the existing parser path", bizStatus);
+                return false;
+            }
+            return true;
+        } catch (Exception e) {
+            log.warn("INTENT_ANALYSIS failed; leaving the existing parser path unchanged", e);
+            return false;
+        }
+    }
+
+    /** 意图节点执行多轮改写。仅在重写结果与原文本确实不同时返回新文本，否则返回 null。 */
+    private String rewriteMultiTurnIfNeeded(ParseContext parseContext, QueryNLReq queryNLReq) {
+        String original = parseContext.getRequest().getQueryText();
+        ChatApp chatApp = parseContext.getAgent().getChatAppConfig()
+                .get(APP_KEY_MULTI_TURN);
+        if (chatApp == null || !chatApp.isEnable()) {
+            return null;
+        }
+        List<QueryResp> historyQueries =
+                getHistoryQueries(parseContext.getRequest().getChatId(), 1);
+        if (historyQueries.isEmpty()) {
+            return null;
+        }
+        QueryResp lastQuery = historyQueries.get(0);
+        if (lastQuery.getParseInfos() == null || lastQuery.getParseInfos().isEmpty()) {
+            return null;
+        }
+        SemanticParseInfo lastParseInfo = lastQuery.getParseInfos().get(0);
+        if (lastParseInfo == null || lastParseInfo.getSqlInfo() == null
+                || StringUtils.isBlank(lastParseInfo.getSqlInfo().getCorrectedS2SQL())) {
+            return null;
+        }
+        ChatModelConfig modelConfig = chatApp.getChatModelId() == null ? null
+                : ModelConfigHelper.getChatModelConfig(chatApp);
+        if (chatApp.getChatModelId() == null || modelConfig == null
+                || StringUtils.isBlank(modelConfig.getProvider())
+                || StringUtils.isBlank(modelConfig.getBaseUrl())
+                || StringUtils.isBlank(modelConfig.getModelName())
+                || StringUtils.isBlank(chatApp.getPrompt())) {
+            log.warn("REWRITE_MULTI_TURN skipped: enabled app has incomplete model configuration");
+            return null;
+        }
+        try {
+            ChatLayerService chatLayerService = ContextUtils.getBean(ChatLayerService.class);
+            MapResp currentMapResult = chatLayerService.map(queryNLReq);
+            Long dataId = lastParseInfo.getDataSetId();
+            String currMapStr = generateSchemaPrompt(
+                    currentMapResult.getMapInfo().getMatchedElements(dataId));
+            String histMapStr = generateSchemaPrompt(lastParseInfo.getElementMatches());
+            Map<String, Object> variables = new HashMap<>();
+            variables.put("current_question", currentMapResult.getQueryText());
+            variables.put("current_schema", currMapStr);
+            variables.put("history_question", lastQuery.getQueryText());
+            variables.put("history_schema", histMapStr);
+            variables.put("history_sql",
+                    lastParseInfo.getSqlInfo().getCorrectedS2SQL());
+            Prompt prompt = PromptTemplate.from(chatApp.getPrompt()).apply(variables);
+            ChatLanguageModel chatLanguageModel = ModelProvider.getChatModel(modelConfig);
+            Response<AiMessage> response =
+                    chatLanguageModel.generate(prompt.toUserMessage());
+            String rewrittenQuery = response.content().text();
+            KeyPipelineLogUtils.logTimedCall(keyPipelineLog, "QueryRewrite",
+                    currentMapResult.getQueryText(), prompt.text(), response,
+                    System.currentTimeMillis());
+            if (StringUtils.isNotBlank(rewrittenQuery)
+                    && !StringUtils.equals(rewrittenQuery, original)) {
+                log.info("Last Query: {} Current Query: {}, Rewritten Query: {}",
+                        lastQuery.getQueryText(), currentMapResult.getQueryText(),
+                        rewrittenQuery);
+                return rewrittenQuery;
+            }
+            return null;
+        } catch (Exception e) {
+            log.warn("REWRITE_MULTI_TURN failed during INTENT_ANALYSIS; "
+                    + "continuing with the original question", e);
+            return null;
+        }
+    }
+
+    /** 与 decomposeSkipReason 对齐的跳过判断：条件不满足时不调用模型。 */
+    String intentSkipReason(ParseContext parseContext) {
+        if (!parseContext.isAgentEnabled()) {
+            return "agent mode is disabled";
+        }
+        if (!parseContext.enableLLM()) {
+            return "LLM is disabled for this request";
+        }
+        if (parseContext.getRequest().isDecompositionChild()) {
+            return "request is a decomposition child";
+        }
+        if (parseContext.getRequest().getDataSetId() != null) {
+            return "request specifies a dataset";
+        }
+        if (parseContext.getRequest().getSelectedParse() != null) {
+            return "request specifies a selected parse";
+        }
+        Map<String, ChatApp> config = parseContext.getAgent().getChatAppConfig();
+        ChatApp app = config == null ? null : config.get(APP_KEY_INTENT_ANALYSIS);
+        return app == null || !app.isEnable() ? "app is not enabled for this agent" : null;
+    }
+
+    /**
+     * 解析意图模型输出为结构化结果。模型失败、输出非法、source 非原文连续子串或重复等不可靠
+     * 情况一律置 uncertain=true（放行原路径并带警告），不静默拒答。
+     */
+    IntentDecision.IntentAnalysisResult parseIntentOutput(String question, String output) {
+        IntentDecision.IntentAnalysisResult result =
+                new IntentDecision.IntentAnalysisResult();
+        if (StringUtils.isBlank(output)) {
+            result.setIntent(IntentDecision.IntentType.UNCERTAIN);
+            result.setReason("model returned no output");
+            result.setUncertain(true);
+            return result;
+        }
+        String text;
+        try {
+            text = output.trim();
+            if (text.startsWith("```")) {
+                int firstNewline = text.indexOf('\n');
+                if (firstNewline > 0 && text.contains("```")) {
+                    text = text.substring(firstNewline + 1,
+                            text.lastIndexOf("```"));
+                } else {
+                    text = text.replace("```json", "").replace("```", "");
+                }
+            }
+            JSONObject json = JSON.parseObject(text);
+            if (json == null) {
+                throw new JSONException("not a JSON object");
+            }
+            String intentValue = json.getString("intent");
+            if (StringUtils.isBlank(intentValue)) {
+                result.setIntent(IntentDecision.IntentType.UNCERTAIN);
+                result.setReason("intent field is missing");
+                result.setUncertain(true);
+                return result;
+            }
+            IntentDecision.IntentType intent =
+                    parseIntentType(intentValue);
+            result.setIntent(intent);
+            result.setReason(json.getString("reason"));
+            JSONArray array = json.getJSONArray("requirements");
+            if (array != null) {
+                for (int i = 0; i < array.size(); i++) {
+                    Object item = array.get(i);
+                    if (item == null) {
+                        continue;
+                    }
+                    IntentDecision.Requirement requirement = JSON.parseObject(
+                            item.toString(), IntentDecision.Requirement.class);
+                    if (requirement == null || requirement.getId() == null
+                            || StringUtils.isBlank(requirement.getDescription())) {
+                        result.setUncertain(true);
+                        continue;
+                    }
+                    String source = StringUtils.defaultIfBlank(requirement.getSource(), "");
+                    if (StringUtils.isBlank(source)
+                            || !question.contains(source)
+                            || StringUtils.countMatches(question, source) != 1) {
+                        // source 必须是原文中唯一出现的一次连续子串，防止模型拼凑或重复锚点
+                        result.setUncertain(true);
+                    }
+                    result.getRequirements().add(requirement);
+                }
+            }
+            result.getRequirements()
+                    .sort(Comparator.comparing(IntentDecision.Requirement::getId,
+                            Comparator.nullsLast(Comparator.naturalOrder())));
+            if (intent == IntentDecision.IntentType.NON_DATA_QUERY) {
+                // 非数据查询允许空需求清单；有需求也不影响拒答
+                return result;
+            }
+            if (CollectionUtils.isEmpty(result.getRequirements())) {
+                result.setUncertain(true);
+                result.setReason("DATA_QUERY but model returned no requirements");
+            }
+            return result;
+        } catch (Exception e) {
+            log.warn("INTENT_ANALYSIS output is not valid JSON: {}", e.getMessage());
+            result.setIntent(IntentDecision.IntentType.UNCERTAIN);
+            result.setReason("invalid model output: " + e.getMessage());
+            result.setUncertain(true);
+            return result;
+        }
+    }
+
+    private IntentDecision.IntentType parseIntentType(String value) {
+        try {
+            return IntentDecision.IntentType.valueOf(
+                    StringUtils.trim(value).toUpperCase(Locale.ROOT));
+        } catch (Exception e) {
+            return IntentDecision.IntentType.UNCERTAIN;
+        }
+    }
+
+    /**
+     * 按授权范围过滤召回候选，保留含 fallback/分数信息的完整快照用于三态判定。
+     * 被 LLM 召回但不在 allowedDataSetIds 内的候选直接过滤且不产生 UNCERTAIN（避免越权泄漏）；
+     * 仅当授权范围内也拿不到候选时才置 uncertain。
+     */
+    List<DataSetCandidateInfo> filterCoverageCandidates(
+            List<DataSetCandidateInfo> candidates, Set<Long> allowedDataSetIds,
+            IntentDecision.IntentAnalysisResult result) {
+        if (CollectionUtils.isEmpty(candidates)) {
+            result.setUncertain(true);
+            return Collections.emptyList();
+        }
+        List<DataSetCandidateInfo> filtered = candidates.stream()
+                .filter(candidate -> candidate != null && candidate.getDataSetId() != null
+                        && (CollectionUtils.isEmpty(allowedDataSetIds)
+                                || allowedDataSetIds.contains(candidate.getDataSetId()))
+                        && candidate.getDataSetSchema() != null
+                        && candidate.getDataSetSchema().getDataSet() != null)
+                .sorted(Comparator.comparingDouble(DataSetCandidateInfo::getScore).reversed()
+                        .thenComparing(DataSetCandidateInfo::getDataSetId))
+                .collect(Collectors.toList());
+        if (filtered.isEmpty()) {
+            result.setUncertain(true);
+        }
+        return filtered;
+    }
+
+    /**
+     * 逐需求做三态覆盖判定。规则：
+     * <ul>
+     * <li>无任何候选 → 每项需求 UNCERTAIN（召回失败 ≠ 数据不存在）</li>
+     * <li>有候选但全部为 fallback 兜底或低分 → UNCERTAIN，附兜底证据</li>
+     * <li>多个候选且需求描述命中跨数据集关联计算正则（对比/比例/JOIN/之比等）→ UNSUPPORTED，
+     * 因为执行层不支持跨数据集聚合</li>
+     * <li>其余 → SUPPORTED，附命中候选 ID 与分数</li>
+     * </ul>
+     */
+    List<IntentDecision.RequirementCoverage> judgeCoverage(
+            List<IntentDecision.Requirement> requirements,
+            List<DataSetCandidateInfo> candidates, Set<Long> allowedDataSetIds) {
+        List<IntentDecision.RequirementCoverage> coverages = new ArrayList<>();
+        if (CollectionUtils.isEmpty(requirements)) {
+            return coverages;
+        }
+        if (CollectionUtils.isEmpty(candidates)) {
+            for (IntentDecision.Requirement requirement : requirements) {
+                IntentDecision.RequirementCoverage coverage =
+                        new IntentDecision.RequirementCoverage();
+                coverage.setRequirementId(requirement.getId());
+                coverage.setState(IntentDecision.CoverageState.UNCERTAIN);
+                coverage.setEvidence("数据集召回无候选（可能召回失败），无法确认覆盖");
+                coverages.add(coverage);
+            }
+            return coverages;
+        }
+        boolean anyFallback = candidates.stream()
+                .anyMatch(DataSetCandidateInfo::isFallback);
+        List<DataSetCandidateInfo> normalCandidates = candidates.stream()
+                .filter(candidate -> !candidate.isFallback())
+                .collect(Collectors.toList());
+        for (IntentDecision.Requirement requirement : requirements) {
+            IntentDecision.RequirementCoverage coverage =
+                    new IntentDecision.RequirementCoverage();
+            coverage.setRequirementId(requirement.getId());
+            boolean crossDataSet = candidates.size() > 1
+                    && hasCrossDataSetRequirement(requirement.getDescription());
+            if (crossDataSet) {
+                coverage.setState(IntentDecision.CoverageState.UNSUPPORTED);
+                coverage.setEvidence("需求需要跨数据集关联计算，当前执行器不支持，无法在一次请求内完成");
+                coverages.add(coverage);
+                continue;
+            }
+            List<DataSetCandidateInfo> strongCandidates = normalCandidates.stream()
+                    .filter(candidate -> candidate.getScore()
+                            >= INTENT_LOW_SCORE_THRESHOLD)
+                    .collect(Collectors.toList());
+            if (!strongCandidates.isEmpty()) {
+                coverage.setState(IntentDecision.CoverageState.SUPPORTED);
+                coverage.setSupportedDataSetIds(strongCandidates.stream()
+                        .map(DataSetCandidateInfo::getDataSetId)
+                        .collect(Collectors.toList()));
+                coverage.setEvidence("候选数据集满足需求（score="
+                        + strongCandidates.get(0).getScore() + "）");
+            } else if (anyFallback) {
+                coverage.setState(IntentDecision.CoverageState.UNCERTAIN);
+                coverage.setFallback(true);
+                coverage.setEvidence(CollectionUtils.isEmpty(normalCandidates)
+                        ? "仅命中代码层兜底候选（fallback），无法确认真实覆盖"
+                        : "包含代码层兜底候选（fallback）或低分候选，无法确认真实覆盖");
+            } else {
+                coverage.setState(IntentDecision.CoverageState.UNCERTAIN);
+                coverage.setEvidence("候选分数低于阈值，无法确认覆盖");
+            }
+            coverages.add(coverage);
+        }
+        return coverages;
+    }
+
+    /** 命中跨数据集关联计算模式（对比/比例/交叉/关联/JOIN 等）时，视为执行能力不支持。 */
+    private boolean hasCrossDataSetRequirement(String description) {
+        if (StringUtils.isBlank(description)) {
+            return false;
+        }
+        String text = description.trim().toLowerCase(Locale.ROOT);
+        if (text.contains("对比") || text.contains("比例") || text.contains("交叉")
+                || text.contains("关联计算") || text.contains("join")
+                || text.contains("之比") || text.contains("对比分析")) {
+            return true;
+        }
+        return Pattern.compile("(每一个|每个).{0,8}(和|与).{0,8}之比").matcher(text).find()
+                || Pattern.compile("(和|与).{0,8}之比").matcher(text).find();
+    }
+
+    /** INTENT_ANALYSIS_INTERCEPT 参数（默认 false=旁路）读取失败时保守关闭拦截。 */
+    boolean isIntentIntercept() {
+        try {
+            ParserConfig parserConfig = ContextUtils.getBean(ParserConfig.class);
+            String value = parserConfig.getParameterValue(
+                    ParserConfig.INTENT_ANALYSIS_INTERCEPT);
+            return value != null && value.equalsIgnoreCase("true");
+        } catch (Exception e) {
+            log.warn("INTENT_ANALYSIS_INTERCEPT parameter read failed; "
+                    + "falling back to bypass mode", e);
+            return false;
+        }
+    }
+
+    /** Agent 自我简介：名称 + 描述（无数据集细节，避免在拒答时暴露内部信息）。 */
+    String buildAgentIntro(Agent agent) {
+        StringBuilder intro = new StringBuilder();
+        if (agent != null) {
+            if (StringUtils.isNotBlank(agent.getName())) {
+                intro.append(agent.getName());
+            }
+            if (StringUtils.isNotBlank(agent.getDescription())) {
+                if (intro.length() > 0) {
+                    intro.append("：");
+                }
+                intro.append(agent.getDescription());
+            }
+        }
+        if (intro.length() > 0) {
+            return intro.toString();
+        }
+        return "我是数据查询助手，专注于基于现有数据集的指标、维度与筛选条件回答数据问题。";
+    }
+
+    /**
+     * 数据范围简介：基于当前用户可见（agent 绑定的 DATASET 工具）的数据集元数据生成；
+     * agent 绑定"全部模型"（-1L）时只给通用说明，不枚举任何数据集。
+     */
+    String buildDataScopeIntro(Agent agent) {
+        if (agent == null) {
+            return "";
+        }
+        List<DatasetTool> tools = agent.getParserTools(AgentToolType.DATASET);
+        Set<Long> ids = agent.getDataSetIds();
+        if (Agent.containsAllModel(agent.getDataSetIds(AgentToolType.DATASET))) {
+            return "本助手支持模型内全部数据集的数据查询，可基于指标、维度与时间范围进行筛选统计。";
+        }
+        if (CollectionUtils.isEmpty(ids)) {
+            return "当前数据范围内暂无可用数据集。";
+        }
+        List<String> names = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
+        for (DatasetTool tool : tools) {
+            if (tool == null || CollectionUtils.isEmpty(tool.getDataSetIds())) {
+                continue;
+            }
+            for (Long dataSetId : tool.getDataSetIds()) {
+                if (dataSetId != null && seen.add(dataSetId)) {
+                    names.add("数据集 " + dataSetId);
+                }
+            }
+        }
+        if (names.isEmpty()) {
+            names = ids.stream().map(id -> "数据集 " + id)
+                    .collect(Collectors.toList());
+        }
+        return "本助手支持的数据集：" + String.join("、", names)
+                + "。可基于这些数据集的指标与维度进行查询。";
+    }
+
+    /** 由意图分析结果推导业务拒答状态。 */
+    IntentDecision.BizStatus toBizStatus(
+            IntentDecision.IntentAnalysisResult result) {
+        if (result.getIntent() == IntentDecision.IntentType.NON_DATA_QUERY) {
+            result.setBlocked(true);
+            return IntentDecision.BizStatus.NON_DATA_QUERY;
+        }
+        if (result.getIntent() == IntentDecision.IntentType.UNCERTAIN) {
+            result.setBlocked(false);
+            return IntentDecision.BizStatus.NEED_CLARIFICATION;
+        }
+        List<IntentDecision.RequirementCoverage> coverages =
+                result.getCoverages();
+        if (CollectionUtils.isEmpty(coverages)) {
+            result.setBlocked(false);
+            return IntentDecision.BizStatus.NEED_CLARIFICATION;
+        }
+        long supported = coverages.stream().filter(coverage ->
+                coverage.getState() == IntentDecision.CoverageState.SUPPORTED).count();
+        long unsupported = coverages.stream().filter(coverage ->
+                coverage.getState() == IntentDecision.CoverageState.UNSUPPORTED).count();
+        long uncertain = coverages.stream().filter(coverage ->
+                coverage.getState() == IntentDecision.CoverageState.UNCERTAIN).count();
+        if (unsupported == coverages.size()) {
+            result.setBlocked(true);
+            return IntentDecision.BizStatus.OUT_OF_SCOPE;
+        }
+        if (supported == coverages.size()) {
+            result.setBlocked(false);
+            return IntentDecision.BizStatus.NONE;
+        }
+        result.setBlocked(false);
+        if (uncertain > 0) {
+            return IntentDecision.BizStatus.NEED_CLARIFICATION;
+        }
+        return IntentDecision.BizStatus.PARTIAL;
     }
 
     /**
@@ -697,6 +1264,16 @@ public class NL2SQLParser implements ChatQueryParser {
     }
 
     Prompt buildDecomposePrompt(String instruction, String question, String candidateSummary) {
+        return buildDecomposePrompt(instruction, question, candidateSummary, null);
+    }
+
+    /**
+     * 带覆盖清单的拆解 Prompt 构造：在 instruction 后动态附加已确认可覆盖的需求清单，
+     * 要求拆解结果必须完整覆盖这些需求。requirementCoverageSummary 为空时退化为 3 参行为，
+     * 不改动既有 QUERY_DECOMPOSE_INSTRUCTION 常量。
+     */
+    Prompt buildDecomposePrompt(String instruction, String question,
+            String candidateSummary, String requirementCoverageSummary) {
         Map<String, Object> variables = new HashMap<>();
         variables.put("question", question);
         variables.put("candidate_datasets", candidateSummary);
@@ -704,9 +1281,41 @@ public class NL2SQLParser implements ChatQueryParser {
         // Keep the numbered examples in existing prompts as literal text.
         variables.put("1", "{{1}}");
         variables.put("2", "{{2}}");
-        return PromptTemplate.from(
-                StringUtils.defaultIfBlank(instruction, QUERY_DECOMPOSE_INSTRUCTION))
-                .apply(variables);
+        String effectiveInstruction = StringUtils.defaultIfBlank(
+                instruction, QUERY_DECOMPOSE_INSTRUCTION);
+        if (StringUtils.isNotBlank(requirementCoverageSummary)) {
+            effectiveInstruction = effectiveInstruction
+                    + "\n以下为已确认可覆盖的需求清单，拆解结果必须完整覆盖这些需求：\n"
+                    + requirementCoverageSummary;
+        }
+        return PromptTemplate.from(effectiveInstruction).apply(variables);
+    }
+
+    /** 汇总意图分析中 SUPPORTED 的需求为覆盖清单文本，供拆解 prompt 校验需求覆盖率。 */
+    String buildRequirementCoverageSummary(
+            IntentDecision.IntentAnalysisResult intentResult) {
+        if (intentResult == null || CollectionUtils.isEmpty(intentResult.getCoverages())) {
+            return "";
+        }
+        Map<Integer, IntentDecision.Requirement> byId = new HashMap<>();
+        for (IntentDecision.Requirement requirement : intentResult.getRequirements()) {
+            byId.put(requirement.getId(), requirement);
+        }
+        StringBuilder summary = new StringBuilder();
+        for (IntentDecision.RequirementCoverage coverage : intentResult.getCoverages()) {
+            if (coverage.getState() != IntentDecision.CoverageState.SUPPORTED) {
+                continue;
+            }
+            IntentDecision.Requirement requirement = byId.get(coverage.getRequirementId());
+            String description = requirement == null
+                    ? String.valueOf(coverage.getRequirementId())
+                    : requirement.getDescription();
+            summary.append("- ").append(coverage.getRequirementId())
+                    .append(": ").append(description)
+                    .append("（候选数据集 ").append(coverage.getSupportedDataSetIds())
+                    .append("）\n");
+        }
+        return summary.toString();
     }
 
     String buildCandidateSummary(List<DataSetCandidateInfo> candidates) {

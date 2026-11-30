@@ -1,5 +1,6 @@
 package com.tencent.supersonic.chat.server.pojo;
 
+import com.tencent.supersonic.chat.api.pojo.IntentDecision;
 import com.tencent.supersonic.chat.api.pojo.request.ChatParseReq;
 import com.tencent.supersonic.chat.api.pojo.response.ChatParseResp;
 import com.tencent.supersonic.chat.server.agent.Agent;
@@ -14,6 +15,10 @@ public class ParseContext {
     private Agent agent;
     private boolean isAgentEnabled;
     private String decompositionWarning;
+    /** INTENT_ANALYSIS 意图分析结果（旁路或拦截依据） */
+    private IntentDecision.IntentAnalysisResult intentResult;
+    /** 意图节点内部已完成多轮改写，防止已有流程重复调用 rewriteMultiTurn */
+    private boolean skipRewriteMultiTurn;
 
     public ParseContext(ChatParseReq request, ChatParseResp response) {
         this.request = request;

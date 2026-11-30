@@ -157,6 +157,10 @@ export type MsgDataType = {
   subQuestionId?: number;
   subQuestionText?: string;
   subQuestionDataSetId?: number;
+  bizStatus?: string;
+  agentIntro?: string;
+  dataScopeIntro?: string;
+  requirementCoverages?: RequirementCoverageType[];
 };
 
 export enum ParseStateEnum {
@@ -164,6 +168,22 @@ export enum ParseStateEnum {
   PENDING = 'PENDING',
   FAILED = 'FAILED',
 }
+
+export enum BizStatusEnum {
+  NONE = 'NONE',
+  NON_DATA_QUERY = 'NON_DATA_QUERY',
+  OUT_OF_SCOPE = 'OUT_OF_SCOPE',
+  PARTIAL = 'PARTIAL',
+  NEED_CLARIFICATION = 'NEED_CLARIFICATION',
+}
+
+export type RequirementCoverageType = {
+  requirementId: number;
+  state: 'SUPPORTED' | 'UNSUPPORTED' | 'UNCERTAIN';
+  supportedDataSetIds?: number[];
+  evidence?: string;
+  fallback?: boolean;
+};
 
 export type ParseDataType = {
   chatId: number;
@@ -176,6 +196,10 @@ export type ParseDataType = {
   subQuestionGroups?: SubQuestionGroupType[];
   decompositionStatus?: string;
   decompositionWarning?: string;
+  bizStatus?: string;
+  agentIntro?: string;
+  dataScopeIntro?: string;
+  requirementCoverages?: RequirementCoverageType[];
 };
 
 export type SubQuestionGroupType = {

@@ -61,10 +61,15 @@ public class ParserConfig extends ParameterConfig {
             new Parameter("s2.parser.format.json-type", "", "请求llm返回json格式,默认不设置json格式",
                     "选项：json_schema或者json_object", "string", "语义解析配置");
 
+    public static final Parameter INTENT_ANALYSIS_INTERCEPT = new Parameter(
+            "s2.parser.intent-analysis.intercept", "false", "意图识别是否拦截",
+            "true=识别到非数据查询或超出数据范围时直接拒绝并返回简介，false=旁路观测只记录不拦截",
+            "bool", "语义解析配置");
+
     @Override
     public List<Parameter> getSysParameters() {
         return Lists.newArrayList(PARSER_LINKING_VALUE_ENABLE, PARSER_RULE_CORRECTOR_ENABLE,
                 PARSER_FEW_SHOT_NUMBER, PARSER_SELF_CONSISTENCY_NUMBER, PARSER_SHOW_COUNT,
-                PARSER_FIELDS_COUNT_THRESHOLD);
+                PARSER_FIELDS_COUNT_THRESHOLD, INTENT_ANALYSIS_INTERCEPT);
     }
 }

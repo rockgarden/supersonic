@@ -2,6 +2,7 @@ package com.tencent.supersonic.chat.server.service.impl;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tencent.supersonic.chat.api.pojo.IntentDecision;
 import com.tencent.supersonic.chat.api.pojo.request.ChatExecuteReq;
 import com.tencent.supersonic.chat.api.pojo.request.ChatParseReq;
 import com.tencent.supersonic.chat.api.pojo.request.ChatPaseAndExecuteReq;
@@ -371,6 +372,38 @@ class ChatQueryServiceImplTest {
 
         assertEquals(QueryState.INVALID, result.getQueryState());
         assertEquals("筛选条件无法应用于该数据集", result.getErrorMsg());
+        verify(executingService, never()).execute(any(ChatExecuteReq.class));
+    }
+
+    @Test
+    void returnsBlockedResultForNonDataQueryWithoutExecuting() {
+        ChatQueryServiceImpl executingService = spy(new ChatQueryServiceImpl());
+        ChatParseResp parseResponse = new ChatParseResp(7L);
+        parseResponse.setBizStatus(IntentDecision.BizStatus.NON_DATA_QUERY);
+        parseResponse.setAgentIntro("我是数据查询助手");
+        doAnswer(invocation -> parseResponse).when(executingService).parse(any(ChatParseReq.class));
+
+        QueryResult result = executingService.parseAndExecute(request());
+
+        assertEquals(QueryState.INVALID, result.getQueryState());
+        assertEquals(IntentDecision.BizStatus.NON_DATA_QUERY, result.getBizStatus());
+        assertEquals("我是数据查询助手", result.getAgentIntro());
+        verify(executingService, never()).execute(any(ChatExecuteReq.class));
+    }
+
+    @Test
+    void returnsBlockedResultForOutOfScopeQueryWithoutExecuting() {
+        ChatQueryServiceImpl executingService = spy(new ChatQueryServiceImpl());
+        ChatParseResp parseResponse = new ChatParseResp(7L);
+        parseResponse.setBizStatus(IntentDecision.BizStatus.OUT_OF_SCOPE);
+        parseResponse.setDataScopeIntro("本助手支持的数据集：数据集 10、数据集 20");
+        doAnswer(invocation -> parseResponse).when(executingService).parse(any(ChatParseReq.class));
+
+        QueryResult result = executingService.parseAndExecute(request());
+
+        assertEquals(QueryState.INVALID, result.getQueryState());
+        assertEquals(IntentDecision.BizStatus.OUT_OF_SCOPE, result.getBizStatus());
+        assertEquals("本助手支持的数据集：数据集 10、数据集 20", result.getDataScopeIntro());
         verify(executingService, never()).execute(any(ChatExecuteReq.class));
     }
 

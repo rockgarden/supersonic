@@ -1,5 +1,6 @@
 package com.tencent.supersonic.chat.api.pojo.response;
 
+import com.tencent.supersonic.chat.api.pojo.IntentDecision;
 import com.tencent.supersonic.common.pojo.QueryAuthorization;
 import com.tencent.supersonic.common.pojo.QueryColumn;
 import com.tencent.supersonic.headless.api.pojo.AggregateInfo;
@@ -36,4 +37,10 @@ public class QueryResult {
     private Integer subQuestionId;
     private String subQuestionText;
     private Long subQuestionDataSetId;
+    /** 业务拒答/提示状态（透传自 ChatParseResp） */
+    private IntentDecision.BizStatus bizStatus = IntentDecision.BizStatus.NONE;
+    /** 非数据查询拒答时的 Agent 自我简介 */
+    private String agentIntro;
+    /** 超出数据范围拒答时的数据范围简介 */
+    private String dataScopeIntro;
 }
