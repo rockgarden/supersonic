@@ -305,6 +305,37 @@ class AgentDataSetMapperTest {
             // "无真实匹配"与"召回失败"，绝不让无关数据集混入后续解析
             assertTrue(context.getDataSetCandidates().isEmpty());
             assertNull(context.getAgentSelectedDataSetIds());
+            // LLM 输出非法（非 []）属于"召回失败"，应被标记以区别于真实无匹配。
+            assertTrue(context.isDataSetRecallFailed());
+        }
+    }
+
+    @Test
+    void preserveModeGenuineEmptyArrayIsNotFabricatedAndIsNotRecallFailure() {
+        DataSetSchema schema = new DataSetSchema();
+        schema.setDataSet(element(1, "访问数据", "visits", SchemaElementType.DATASET));
+        ChatModelConfig config = ChatModelConfig.builder().provider("test")
+                .baseUrl("http://localhost").modelName("model").timeOut(10L).build();
+        QueryNLReq request = new QueryNLReq();
+        request.setPreserveDataSetCandidates(true);
+        request.setQueryText("杭州的出租车有多少");
+        request.setChatAppConfig(Collections.singletonMap(QueryNLReq.APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+        ChatQueryContext context = new ChatQueryContext(request);
+        context.setSemanticSchema(new SemanticSchema(Collections.singletonList(schema)));
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        // LLM 明确返回 []：这是"真实无匹配"，不是召回失败，不应伪造兜底。
+        when(model.generate(anyString())).thenReturn("[]");
+        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline =
+                        mockStatic(KeyPipelineLogUtils.class, CALLS_REAL_METHODS)) {
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            new AgentDataSetMapper().doMap(context);
+            assertTrue(context.getDataSetCandidates().isEmpty());
+            assertNull(context.getAgentSelectedDataSetIds());
+            // 真实无匹配：不标记召回失败，覆盖判定据此判 OUT_OF_SCOPE（拦截）而非 UNCERTAIN。
+            assertFalse(context.isDataSetRecallFailed());
         }
     }
 

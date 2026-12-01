@@ -698,13 +698,13 @@ public class NL2SQLParser implements ChatQueryParser {
                 MapResp mapResp = chatLayerService.map(queryNLReq);
                 List<DataSetCandidateInfo> candidates =
                         filterCoverageCandidates(mapResp.getDataSetCandidates(),
-                                allowedDataSetIds, result);
+                                allowedDataSetIds, mapResp.isDataSetRecallFailed(), result);
                 result.setCoverages(judgeCoverage(result.getRequirements(),
-                        candidates, allowedDataSetIds));
+                        candidates, mapResp.isDataSetRecallFailed(), allowedDataSetIds));
                 result.setUncertain(result.isUncertain()
                         || result.getCoverages().stream()
                                 .anyMatch(coverage -> coverage.getState()
-                                        != IntentDecision.CoverageState.SUPPORTED));
+                                        == IntentDecision.CoverageState.UNCERTAIN));
             }
             parseContext.setIntentResult(result);
             IntentDecision.BizStatus bizStatus = toBizStatus(result);
@@ -936,9 +936,10 @@ public class NL2SQLParser implements ChatQueryParser {
      */
     List<DataSetCandidateInfo> filterCoverageCandidates(
             List<DataSetCandidateInfo> candidates, Set<Long> allowedDataSetIds,
-            IntentDecision.IntentAnalysisResult result) {
+            boolean recallFailed, IntentDecision.IntentAnalysisResult result) {
         if (CollectionUtils.isEmpty(candidates)) {
-            result.setUncertain(true);
+            // 只有"召回真的失败"才标记不确定；LLM 明确返回 [] 时为真实无匹配，交给覆盖判定判 UNSUPPORTED。
+            result.setUncertain(recallFailed);
             return Collections.emptyList();
         }
         List<DataSetCandidateInfo> filtered = candidates.stream()
@@ -959,7 +960,8 @@ public class NL2SQLParser implements ChatQueryParser {
     /**
      * 逐需求做三态覆盖判定。规则：
      * <ul>
-     * <li>无任何候选 → 每项需求 UNCERTAIN（召回失败 ≠ 数据不存在）</li>
+     * <li>无候选且召回失败 → UNCERTAIN（召回失败 ≠ 数据不存在）</li>
+     * <li>无候选且真实无匹配（LLM 明确返回 []）→ UNSUPPORTED：授权范围内无可用数据集，可触发 OUT_OF_SCOPE</li>
      * <li>正常候选最高分 ≤ {@link #INTENT_NO_MATCH_SCORE_THRESHOLD}（prompt 0~19 档"没有明确相关依据"）
      * → UNSUPPORTED：在已检查的授权范围内有足够依据确认无可用数据集（可触发 OUT_OF_SCOPE）</li>
      * <li>有候选但全部为 fallback 兜底或最高分低于 {@link #INTENT_LOW_SCORE_THRESHOLD} → UNCERTAIN，
@@ -971,18 +973,26 @@ public class NL2SQLParser implements ChatQueryParser {
      */
     List<IntentDecision.RequirementCoverage> judgeCoverage(
             List<IntentDecision.Requirement> requirements,
-            List<DataSetCandidateInfo> candidates, Set<Long> allowedDataSetIds) {
+            List<DataSetCandidateInfo> candidates, boolean recallFailed,
+            Set<Long> allowedDataSetIds) {
         List<IntentDecision.RequirementCoverage> coverages = new ArrayList<>();
         if (CollectionUtils.isEmpty(requirements)) {
             return coverages;
         }
         if (CollectionUtils.isEmpty(candidates)) {
+            boolean genuinelyNoMatch = !recallFailed;
+            IntentDecision.CoverageState state = genuinelyNoMatch
+                    ? IntentDecision.CoverageState.UNSUPPORTED
+                    : IntentDecision.CoverageState.UNCERTAIN;
+            String evidence = genuinelyNoMatch
+                    ? "数据集召回无任何匹配结果，判定为数据范围外"
+                    : "数据集召回失败（无候选），无法确认覆盖";
             for (IntentDecision.Requirement requirement : requirements) {
                 IntentDecision.RequirementCoverage coverage =
                         new IntentDecision.RequirementCoverage();
                 coverage.setRequirementId(requirement.getId());
-                coverage.setState(IntentDecision.CoverageState.UNCERTAIN);
-                coverage.setEvidence("数据集召回无候选（可能召回失败），无法确认覆盖");
+                coverage.setState(state);
+                coverage.setEvidence(evidence);
                 coverages.add(coverage);
             }
             return coverages;

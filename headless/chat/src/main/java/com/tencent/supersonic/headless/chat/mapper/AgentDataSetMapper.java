@@ -182,7 +182,8 @@ public class AgentDataSetMapper extends BaseMapper {
         // Step 1: Use LLM to match datasets
         List<DataSetCandidate> candidates = matchDataSets(queryText, semanticSchema, chatQueryContext);
         if (CollectionUtils.isEmpty(candidates)) {
-            log.warn("No datasets matched by Agent for query: {}", queryText);
+            log.warn("No datasets matched by Agent for query: {}, recallFailed={}",
+                    queryText, chatQueryContext.isDataSetRecallFailed());
             return;
         }
         log.info("Agent matched datasets: {}", candidates);
@@ -400,7 +401,15 @@ public class AgentDataSetMapper extends BaseMapper {
             String response = callLLM(prompt, variable, context);
             List<DataSetCandidate> candidates = new ArrayList<>();
 
-            if (StringUtils.isNotBlank(response)) {
+            // 区分"真实无匹配"与"召回失败"：
+            //  - LLM 明确返回 [] → 真实无匹配（recallFailed=false），覆盖判定应判为 UNSUPPORTED；
+            //  - LLM 空响应 / 输出非法 / 候选 ID 全部无法解析 → 召回失败（recallFailed=true），
+            //    覆盖判定应判为 UNCERTAIN（召回失败 ≠ 数据不存在）。
+            boolean recallFailed = false;
+            if (StringUtils.isBlank(response)) {
+                log.warn("Dataset matching returned empty LLM response for query: {}", queryText);
+                recallFailed = true;
+            } else {
                 String cleanJson = extractJsonArrayString(response);
                 JSONArray jsonArray = null;
                 try {
@@ -422,11 +431,16 @@ public class AgentDataSetMapper extends BaseMapper {
                             jsonArray.add(obj);
                         }
                     } catch (Exception parseObjEx) {
-                        log.warn("Failed to parse LLM response as JSON array or object: {}", response);
+                        log.warn("Failed to parse LLM response as JSON array or object: {}",
+                                response);
                     }
                 }
-
-                if (jsonArray != null) {
+                if (jsonArray == null) {
+                    // LLM 输出既不是数组也不是可识别的对象 → 召回失败。
+                    recallFailed = true;
+                } else {
+                    // 记录数组初始是否为空：真实 []（初始即空）与"有项但全部无法解析"要区分开。
+                    boolean arrayInitiallyEmpty = jsonArray.isEmpty();
                     for (int i = 0; i < jsonArray.size(); i++) {
                         try {
                             JSONObject obj = jsonArray.getJSONObject(i);
@@ -458,8 +472,16 @@ public class AgentDataSetMapper extends BaseMapper {
                             log.warn("Error parsing dataset candidate item", itemEx);
                         }
                     }
+                    // 真实 []（初始即空）→ 真实无匹配，recallFailed 保持 false；
+                    // 数组非空但全部候选无法解析 → 召回失败。
+                    if (!arrayInitiallyEmpty && CollectionUtils.isEmpty(candidates)) {
+                        log.warn("All LLM dataset candidates were unresolvable for query: {}",
+                                queryText);
+                        recallFailed = true;
+                    }
                 }
             }
+            context.setDataSetRecallFailed(recallFailed);
 
             // 兜底只服务于遗留匹配流（preserveDataSetCandidates=false，避免单数据集解析全流程中断）。
             // preserve 流（QUERY_DECOMPOSE / INTENT_ANALYSIS 的数据集召回）必须诚实返回空结果：
@@ -487,6 +509,7 @@ public class AgentDataSetMapper extends BaseMapper {
 
         } catch (Exception e) {
             log.error("Error matching datasets with Agent", e);
+            context.setDataSetRecallFailed(true);
             if (CollectionUtils.isNotEmpty(allDataSets)
                     && !context.getRequest().isPreserveDataSetCandidates()) {
                 log.warn("Applying code-level fallback to top-1 dataset after exception");

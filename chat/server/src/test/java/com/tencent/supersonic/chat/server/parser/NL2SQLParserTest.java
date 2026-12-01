@@ -845,17 +845,24 @@ class NL2SQLParserTest {
                 requirement(1, "销售额"),
                 requirement(2, "对比两个数据集的比例"));
 
-        // 1) 候选为空 → 均 UNCERTAIN
+        // 1) 候选为空但真实无匹配（recallFailed=false，LLM 明确返回 []）→ 均 UNSUPPORTED
         List<IntentDecision.RequirementCoverage> none =
                 parser.judgeCoverage(requirements, Collections.emptyList(),
-                        Collections.emptySet());
+                        false, Collections.emptySet());
         assertEquals(2, none.size());
         assertTrue(none.stream().allMatch(coverage ->
+                coverage.getState() == IntentDecision.CoverageState.UNSUPPORTED));
+
+        // 1b) 候选为空且召回失败（recallFailed=true）→ 均 UNCERTAIN
+        List<IntentDecision.RequirementCoverage> failedRecall =
+                parser.judgeCoverage(requirements, Collections.emptyList(),
+                        true, Collections.emptySet());
+        assertTrue(failedRecall.stream().allMatch(coverage ->
                 coverage.getState() == IntentDecision.CoverageState.UNCERTAIN));
 
         // 2) 普通高分候选 → SUPPORTED；跨数据集"比例"需求 → UNSUPPORTED
         List<IntentDecision.RequirementCoverage> supported = parser.judgeCoverage(
-                requirements, candidates, Collections.emptySet());
+                requirements, candidates, false, Collections.emptySet());
         assertEquals(IntentDecision.CoverageState.SUPPORTED,
                 supported.get(0).getState());
         assertEquals(IntentDecision.CoverageState.UNSUPPORTED,
@@ -869,7 +876,7 @@ class NL2SQLParserTest {
         List<IntentDecision.RequirementCoverage> fallbackCoverage =
                 parser.judgeCoverage(Collections.singletonList(
                         requirement(1, "销售额")),
-                        Collections.singletonList(fallback), Collections.emptySet());
+                        Collections.singletonList(fallback), false, Collections.emptySet());
         assertEquals(IntentDecision.CoverageState.UNCERTAIN,
                 fallbackCoverage.get(0).getState());
         assertTrue(fallbackCoverage.get(0).isFallback());
@@ -881,7 +888,7 @@ class NL2SQLParserTest {
         List<IntentDecision.RequirementCoverage> lowCoverage =
                 parser.judgeCoverage(Collections.singletonList(
                         requirement(1, "销售额")),
-                        Collections.singletonList(low), Collections.emptySet());
+                        Collections.singletonList(low), false, Collections.emptySet());
         assertEquals(IntentDecision.CoverageState.UNCERTAIN,
                 lowCoverage.get(0).getState());
 
@@ -892,7 +899,7 @@ class NL2SQLParserTest {
         List<IntentDecision.RequirementCoverage> noMatchCoverage =
                 parser.judgeCoverage(Collections.singletonList(
                         requirement(1, "员工工资")),
-                        Collections.singletonList(noMatch), Collections.emptySet());
+                        Collections.singletonList(noMatch), false, Collections.emptySet());
         assertEquals(IntentDecision.CoverageState.UNSUPPORTED,
                 noMatchCoverage.get(0).getState());
 
@@ -907,7 +914,7 @@ class NL2SQLParserTest {
                 parser.judgeCoverage(Collections.singletonList(
                         requirement(1, "员工工资")),
                         Arrays.asList(noMatchWithFallback, fallbackMixed),
-                        Collections.emptySet());
+                        false, Collections.emptySet());
         assertEquals(IntentDecision.CoverageState.UNSUPPORTED,
                 mixedCoverage.get(0).getState());
     }
@@ -925,22 +932,28 @@ class NL2SQLParserTest {
 
         IntentDecision.IntentAnalysisResult result = new IntentDecision.IntentAnalysisResult();
         List<DataSetCandidateInfo> filtered = parser.filterCoverageCandidates(
-                Arrays.asList(inside, outside), Collections.singleton(10L), result);
+                Arrays.asList(inside, outside), Collections.singleton(10L), false, result);
         assertEquals(Collections.singletonList(inside), filtered);
         assertFalse(result.isUncertain());
 
         // 授权范围内无候选 → uncertain，且越权候选被过滤不泄漏
         IntentDecision.IntentAnalysisResult emptyResult = new IntentDecision.IntentAnalysisResult();
         List<DataSetCandidateInfo> none = parser.filterCoverageCandidates(
-                Collections.singletonList(outside), Collections.singleton(10L), emptyResult);
+                Collections.singletonList(outside), Collections.singleton(10L), false, emptyResult);
         assertTrue(none.isEmpty());
         assertTrue(emptyResult.isUncertain());
 
-        // 全部候选为空 → uncertain
-        IntentDecision.IntentAnalysisResult noCandidates = new IntentDecision.IntentAnalysisResult();
+        // 候选为空但召回失败（recallFailed=true）→ uncertain
+        IntentDecision.IntentAnalysisResult failedRecall = new IntentDecision.IntentAnalysisResult();
         assertTrue(parser.filterCoverageCandidates(Collections.emptyList(),
-                Collections.emptySet(), noCandidates).isEmpty());
-        assertTrue(noCandidates.isUncertain());
+                Collections.emptySet(), true, failedRecall).isEmpty());
+        assertTrue(failedRecall.isUncertain());
+
+        // 候选为空但真实无匹配（recallFailed=false）→ 不标记 uncertain，留给覆盖判定判 UNSUPPORTED
+        IntentDecision.IntentAnalysisResult genuineNoMatch = new IntentDecision.IntentAnalysisResult();
+        assertTrue(parser.filterCoverageCandidates(Collections.emptyList(),
+                Collections.emptySet(), false, genuineNoMatch).isEmpty());
+        assertFalse(genuineNoMatch.isUncertain());
     }
 
     @Test

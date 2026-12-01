@@ -61,10 +61,13 @@ description: 为 SuperSonic 数据查询 Agent 新增前置意图识别与需求
   
 ### 2. 需求级覆盖判断（三态）  
   
-- 对每项 requirement 独立判定，结果写入 `ParseContext.requirementCoverages`；分数档位：候选最高分 ≥60 → `SUPPORTED`；最高分 ≤19 且存在非兜底候选 → `UNSUPPORTED`（"无明确匹配依据"）；20–59 或仅兜底候选 → `UNCERTAIN`；候选为空 → `UNCERTAIN`；需跨数据集 JOIN/计算 → `UNSUPPORTED(执行能力)`。
+- 对每项 requirement 独立判定，结果写入 `ParseContext.requirementCoverages`；分数档位：候选最高分 ≥60 → `SUPPORTED`；最高分 ≤19 且存在非兜底候选 → `UNSUPPORTED`（"无明确匹配依据"）；20–59 或仅兜底候选 → `UNCERTAIN`；需跨数据集 JOIN/计算 → `UNSUPPORTED(执行能力)`。
+  - **候选为空的"空态"按召回是否失败拆分为两种，而不是一律 `UNCERTAIN`**：`AgentDataSetMapper.matchDataSets` 新增标志 `dataSetRecallFailed`（经 `ChatQueryContext` → `MapResp` 透传到 `NL2SQLParser.judgeCoverage`），用于区分 `[]`（真实无匹配）与召回失败：
+    - LLM 明确返回 `[]`（数组初始即为空）→ `recallFailed=false` → 该项判 `UNSUPPORTED`（"数据集召回无任何匹配结果，判定为数据范围外"），使"完全没有匹配数据集"（如"杭州的出租车有多少"）能走 `OUT_OF_SCOPE` 拦截，不再落到代码级 top-1 兜底生成假答案；
+    - LLM 空白响应 / 输出非法 / 数组非空但全部候选无法解析 / 异常 → `recallFailed=true` → 该项判 `UNCERTAIN`（"数据集召回失败（无候选），无法确认覆盖"，召回失败 ≠ 数据不存在），走原路径 + 警告，不直接拒答。
   - `SUPPORTED`：有明确候选及字段、指标、时间、筛选依据；  
-  - `UNSUPPORTED`：在已检查授权范围内有足够依据确认无法满足；需跨数据集 JOIN/计算的需求单独标记为执行能力不支持；  
-  - `UNCERTAIN`：fallback 候选、低分候选、候选为空、元数据不足、模型失败或歧义。  
+  - `UNSUPPORTED`：真实无匹配、或以已检查授权范围内的证据确认无法满足；需跨数据集 JOIN/计算的需求单独标记为执行能力不支持；
+  - `UNCERTAIN`：fallback 候选、低分候选、召回失败致候选为空、元数据不足、模型失败或歧义。
 - 全部 `UNSUPPORTED` 才拒答；部分支持时区分"可回答部分"与"无法确认/不支持部分"，不得静默丢弃需求。  
 - 将 `SUPPORTED` 需求清单注入 `QUERY_DECOMPOSE` prompt 作为覆盖校验清单，检查拆解结果是否遗漏需求；不要在本节点和拆解节点各自独立生成最终子问题。  
   

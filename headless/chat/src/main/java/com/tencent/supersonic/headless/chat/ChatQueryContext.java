@@ -43,6 +43,12 @@ public class ChatQueryContext implements Serializable {
     private List<DataSetSchema> similarDataSets = new ArrayList<>();
     @JsonIgnore
     private List<DataSetCandidateInfo> dataSetCandidates = new ArrayList<>();
+    /**
+     * 数据集召回是否发生失败（LLM 调用异常、输出空/非法、候选 ID 无法解析）。
+     * 区分"真实无匹配（LLM 明确返回 []）"与"召回失败导致无候选"，供意图覆盖判定使用。
+     */
+    @JsonIgnore
+    private boolean dataSetRecallFailed;
     @JsonIgnore
     private SemanticSchema semanticSchema;
     private ChatWorkflowState chatWorkflowState;

@@ -13,6 +13,9 @@ public class MapResp {
     private final String queryText;
     private final SchemaMapInfo mapInfo;
     private List<DataSetCandidateInfo> dataSetCandidates = new ArrayList<>();
+    /** 数据集召回是否发生失败（LLM 调用异常、输出空/非法、候选无法解析）。
+     * 区分"真实无匹配（LLM 明确返回 []）"与"召回失败导致无候选"。 */
+    private boolean dataSetRecallFailed;
 
     public MapResp(String queryText, SchemaMapInfo schemaMapInfo) {
         this.queryText = queryText;
