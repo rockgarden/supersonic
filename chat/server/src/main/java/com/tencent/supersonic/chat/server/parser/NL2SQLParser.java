@@ -81,8 +81,14 @@ public class NL2SQLParser implements ChatQueryParser {
     private static final long MAX_DECOMPOSE_TIMEOUT_SECONDS = 30L;
     private static final int MAX_INTENT_ANALYSIS_PROMPT_LENGTH = 4000;
     private static final long MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS = 15L;
-    /** 低于该分数（且非 fallback）的候选不作为 SUPPORTED 依据，归入 UNCERTAIN */
+    /** 意图/需求模型相关阈值：低于该分数（且非 fallback）的候选不作为 SUPPORTED 依据，归入 UNCERTAIN。 */
     private static final double INTENT_LOW_SCORE_THRESHOLD = 60.0;
+
+    /**
+     * 无明确匹配证据的分数上限（对应数据集匹配 prompt 的 0~19 档"没有明确相关依据"）。
+     * 需求判定：候选最高分不高于该值时，视为在已检查的授权范围内无可用数据集 → UNSUPPORTED。
+     */
+    private static final double INTENT_NO_MATCH_SCORE_THRESHOLD = 20.0;
     private static final String QUERY_DECOMPOSE_INSTRUCTION = ""
             + "将用户问题拆解成可独立查询的子问题。只返回 JSON 数组，每项包含从 1 开始连续编号的 id、dataSetId、"
             + "rewrittenQuestion；依赖项可包含 dependsOn（前序子问题 id）和 dependencySlot，"
@@ -953,7 +959,10 @@ public class NL2SQLParser implements ChatQueryParser {
      * 逐需求做三态覆盖判定。规则：
      * <ul>
      * <li>无任何候选 → 每项需求 UNCERTAIN（召回失败 ≠ 数据不存在）</li>
-     * <li>有候选但全部为 fallback 兜底或低分 → UNCERTAIN，附兜底证据</li>
+     * <li>正常候选最高分 ≤ {@link #INTENT_NO_MATCH_SCORE_THRESHOLD}（prompt 0~19 档"没有明确相关依据"）
+     * → UNSUPPORTED：在已检查的授权范围内有足够依据确认无可用数据集（可触发 OUT_OF_SCOPE）</li>
+     * <li>有候选但全部为 fallback 兜底或最高分低于 {@link #INTENT_LOW_SCORE_THRESHOLD} → UNCERTAIN，
+     * 附兜底/低分证据（可能是部分支撑或模型分数不可靠）</li>
      * <li>多个候选且需求描述命中跨数据集关联计算正则（对比/比例/JOIN/之比等）→ UNSUPPORTED，
      * 因为执行层不支持跨数据集聚合</li>
      * <li>其余 → SUPPORTED，附命中候选 ID 与分数</li>
@@ -991,6 +1000,18 @@ public class NL2SQLParser implements ChatQueryParser {
             if (crossDataSet) {
                 coverage.setState(IntentDecision.CoverageState.UNSUPPORTED);
                 coverage.setEvidence("需求需要跨数据集关联计算，当前执行器不支持，无法在一次请求内完成");
+                coverages.add(coverage);
+                continue;
+            }
+            // 无明确匹配依据带：所有真实候选（非 fallback）都低于"没有明确相关依据"上限时，
+            // 判定为授权范围内无可用数据集；伪造的兜底候选不能算作匹配证据。
+            if (CollectionUtils.isNotEmpty(normalCandidates)
+                    && normalCandidates.stream()
+                            .mapToDouble(DataSetCandidateInfo::getScore)
+                            .max().orElse(0.0) <= INTENT_NO_MATCH_SCORE_THRESHOLD) {
+                coverage.setState(IntentDecision.CoverageState.UNSUPPORTED);
+                coverage.setEvidence("候选数据集最高分不高于"
+                        + INTENT_NO_MATCH_SCORE_THRESHOLD + "，无明确匹配依据，判定为数据范围外");
                 coverages.add(coverage);
                 continue;
             }

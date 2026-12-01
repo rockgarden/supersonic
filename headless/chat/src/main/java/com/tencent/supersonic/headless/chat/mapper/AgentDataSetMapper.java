@@ -45,9 +45,10 @@ import java.util.stream.Collectors;
  * {@link ChatQueryContext#isAgentEnabled()} 为 true 时执行，否则被跳过。
  *
  * <p>
- * 处理流程：① LLM 初筛候选数据集并评分（失败时回退到首个可用数据集）→ ② 对每个候选做指标、 维度、维度值的显式匹配 → ③ 多候选时调用 LLM
- * refine 选出最佳数据集并裁剪 mapInfo → ④ 开启 preserveDataSetCandidates 时保留全部候选快照供查询分解使用 →
- * ⑤ 收集与命中数据集得分相差 10% 以内的相似数据集。
+ * 处理流程：① LLM 初筛候选数据集并评分（仅非 preserveDataSetCandidates 流失败时回退到首个可用数据集，
+ * preserve 流——拆解/意图分析——诚实返回空结果避免伪造候选）→ ② 对每个候选做指标、 维度、维度值的显式匹配 →
+ * ③ 多候选时调用 LLM refine 选出最佳数据集并裁剪 mapInfo → ④ 开启 preserveDataSetCandidates 时保留全部候选快照
+ * 供查询分解使用 → ⑤ 收集与命中数据集得分相差 10% 以内的相似数据集。
  *
  * <p>
  * 输出：将数据集及元素匹配写入 {@link ChatQueryContext} 的 SchemaMapInfo，同时设置
@@ -57,6 +58,9 @@ import java.util.stream.Collectors;
 public class AgentDataSetMapper extends BaseMapper {
 
     private static final Logger keyPipelineLog = LoggerFactory.getLogger("keyPipeline");
+
+    /** 代码级兜底候选分数：低于 SUPPORTED/UNCERTAIN 判定阈值，仅用于遗留（非 preserve）匹配流避免流程中断。 */
+    private static final double FALLBACK_CANDIDATE_SCORE = 50.0;
 
     private static final String DATASET_MATCH_PROMPT = ""
             + "# 角色\n你是一名数据集路由分析师。根据用户查询和可用数据集列表，选择最可能支持回答查询的候选数据集。"
@@ -457,14 +461,22 @@ public class AgentDataSetMapper extends BaseMapper {
                 }
             }
 
-            // 如果 LLM 匹配为空或解析失败，代码层强制使用可用数据集中的第 1 个作为兜底，避免全流程中断
-            if (CollectionUtils.isEmpty(candidates) && CollectionUtils.isNotEmpty(allDataSets)) {
+            // 兜底只服务于遗留匹配流（preserveDataSetCandidates=false，避免单数据集解析全流程中断）。
+            // preserve 流（QUERY_DECOMPOSE / INTENT_ANALYSIS 的数据集召回）必须诚实返回空结果：
+            // 代码层伪造 top-1 候选会让"无匹配数据集"变成"有候选（低分）"，覆盖判定无法区分
+            // 真实不支持与召回失败，意图识别/拆解判断随之失效。
+            if (CollectionUtils.isEmpty(candidates)) {
+                if (context.getRequest().isPreserveDataSetCandidates()) {
+                    log.warn("LLM matched no datasets for query: '{}' (preserve mode), "
+                            + "returning empty candidates, no code-level fallback", queryText);
+                    return candidates;
+                }
                 log.warn("LLM matched no datasets for query: '{}', applying code-level fallback to top-1 dataset", queryText);
                 SchemaElement fallbackDs = allDataSets.get(0);
                 DataSetCandidate fallback = new DataSetCandidate();
                 fallback.setDataSetId(fallbackDs.getDataSetId());
                 fallback.setDataSetName(fallbackDs.getName());
-                fallback.setScore(50.0);
+                fallback.setScore(FALLBACK_CANDIDATE_SCORE);
                 fallback.setFallback(true);
                 fallback.setReason("Code-level fallback to default available dataset");
                 candidates.add(fallback);
@@ -475,13 +487,14 @@ public class AgentDataSetMapper extends BaseMapper {
 
         } catch (Exception e) {
             log.error("Error matching datasets with Agent", e);
-            if (CollectionUtils.isNotEmpty(allDataSets)) {
+            if (CollectionUtils.isNotEmpty(allDataSets)
+                    && !context.getRequest().isPreserveDataSetCandidates()) {
                 log.warn("Applying code-level fallback to top-1 dataset after exception");
                 SchemaElement fallbackDs = allDataSets.get(0);
                 DataSetCandidate fallback = new DataSetCandidate();
                 fallback.setDataSetId(fallbackDs.getDataSetId());
                 fallback.setDataSetName(fallbackDs.getName());
-                fallback.setScore(50.0);
+                fallback.setScore(FALLBACK_CANDIDATE_SCORE);
                 fallback.setFallback(true);
                 fallback.setReason("Exception fallback to default available dataset");
                 return Collections.singletonList(fallback);

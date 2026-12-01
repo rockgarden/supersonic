@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -70,11 +71,15 @@ class AgentDataSetMapperTest {
             assertEquals(2L, context.getDataSetCandidates().get(0).getDataSetId());
             assertFalse(context.getDataSetCandidates().get(0).isFallback());
 
-            ChatQueryContext invalid = new ChatQueryContext(request);
+            // 单对象响应无效（dataSetId 不在可用列表）时：遗留流（非 preserve）才回退到兜底候选
+            QueryNLReq legacy = new QueryNLReq();
+            legacy.setQueryText("利润最高的品牌和访问次数");
+            legacy.setChatAppConfig(Collections.singletonMap(QueryNLReq.APP_KEY_QUERY_DECOMPOSE,
+                    ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+            ChatQueryContext invalid = new ChatQueryContext(legacy);
             invalid.setSemanticSchema(new SemanticSchema(Arrays.asList(first, second)));
             new AgentDataSetMapper().doMap(invalid);
             assertEquals(Collections.singleton(1L), invalid.getAgentSelectedDataSetIds());
-            assertTrue(invalid.getDataSetCandidates().get(0).isFallback());
         }
     }
 
@@ -259,11 +264,31 @@ class AgentDataSetMapperTest {
     void marksFallbackCandidateWhenDatasetMatchingFails() {
         DataSetSchema schema = new DataSetSchema();
         schema.setDataSet(element(1, "访问数据", "visits", SchemaElementType.DATASET));
+        // 遗留流（非 preserve）：LLM 输出无法解析时仍兜底首个可用数据集，避免单数据集解析流程中断
+        QueryNLReq request = new QueryNLReq();
+        request.setQueryText("query");
+        ChatQueryContext context = new ChatQueryContext(request);
+        context.setSemanticSchema(new SemanticSchema(Collections.singletonList(schema)));
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(anyString())).thenReturn("invalid output");
+        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline =
+                        mockStatic(KeyPipelineLogUtils.class, CALLS_REAL_METHODS)) {
+            provider.when(ModelProvider::getChatModel).thenReturn(model);
+            new AgentDataSetMapper().doMap(context);
+            assertEquals(Collections.singleton(1L), context.getAgentSelectedDataSetIds());
+        }
+    }
+
+    @Test
+    void preserveModeDoesNotFabricateFallbackWhenNoCandidates() {
+        DataSetSchema schema = new DataSetSchema();
+        schema.setDataSet(element(1, "访问数据", "visits", SchemaElementType.DATASET));
         ChatModelConfig config = ChatModelConfig.builder().provider("test")
                 .baseUrl("http://localhost").modelName("model").timeOut(10L).build();
         QueryNLReq request = new QueryNLReq();
         request.setPreserveDataSetCandidates(true);
-        request.setQueryText("query");
+        request.setQueryText("员工工资是多少");
         request.setChatAppConfig(Collections.singletonMap(QueryNLReq.APP_KEY_QUERY_DECOMPOSE,
                 ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
         ChatQueryContext context = new ChatQueryContext(request);
@@ -276,8 +301,10 @@ class AgentDataSetMapperTest {
             provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
                     .thenReturn(model);
             new AgentDataSetMapper().doMap(context);
-            assertEquals(1, context.getDataSetCandidates().size());
-            assertTrue(context.getDataSetCandidates().get(0).isFallback());
+            // preserve 流（拆解/意图分析召回）不伪造 top-1 兜底：诚实返回空候选，供覆盖判定区分
+            // "无真实匹配"与"召回失败"，绝不让无关数据集混入后续解析
+            assertTrue(context.getDataSetCandidates().isEmpty());
+            assertNull(context.getAgentSelectedDataSetIds());
         }
     }
 

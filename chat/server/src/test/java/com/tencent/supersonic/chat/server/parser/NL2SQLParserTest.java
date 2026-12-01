@@ -879,6 +879,32 @@ class NL2SQLParserTest {
                         Collections.singletonList(low), Collections.emptySet());
         assertEquals(IntentDecision.CoverageState.UNCERTAIN,
                 lowCoverage.get(0).getState());
+
+        // 5) 无明确匹配依据候选（<=19）→ UNSUPPORTED，可触发 OUT_OF_SCOPE
+        DataSetCandidateInfo noMatch = candidate(10L);
+        noMatch.setDataSetSchema(schema);
+        noMatch.setScore(10.0);
+        List<IntentDecision.RequirementCoverage> noMatchCoverage =
+                parser.judgeCoverage(Collections.singletonList(
+                        requirement(1, "员工工资")),
+                        Collections.singletonList(noMatch), Collections.emptySet());
+        assertEquals(IntentDecision.CoverageState.UNSUPPORTED,
+                noMatchCoverage.get(0).getState());
+
+        // 6) 低分真实候选 + fallback 兜底 → 真实候选无匹配依据时仍判 UNSUPPORTED（兜底不构成匹配证据）
+        DataSetCandidateInfo noMatchWithFallback = candidate(10L);
+        noMatchWithFallback.setDataSetSchema(schema);
+        noMatchWithFallback.setScore(10.0);
+        DataSetCandidateInfo fallbackMixed = candidate(20L);
+        fallbackMixed.setDataSetSchema(schema);
+        fallbackMixed.setFallback(true);
+        List<IntentDecision.RequirementCoverage> mixedCoverage =
+                parser.judgeCoverage(Collections.singletonList(
+                        requirement(1, "员工工资")),
+                        Arrays.asList(noMatchWithFallback, fallbackMixed),
+                        Collections.emptySet());
+        assertEquals(IntentDecision.CoverageState.UNSUPPORTED,
+                mixedCoverage.get(0).getState());
     }
 
     @Test
@@ -1041,6 +1067,52 @@ class NL2SQLParserTest {
                     ReflectionTestUtils.invokeMethod(parser, "tryIntentAnalysis", context));
             assertEquals(IntentDecision.BizStatus.NON_DATA_QUERY,
                     response.getBizStatus());
+        }
+    }
+
+    /**
+     * 验证"无明确匹配依据"档位可真正触发 OUT_OF_SCOPE 拦截：召回诚实返回低分候选
+     * （≤19 分，非 fallback）时覆盖判定为 UNSUPPORTED，拦截开启时 tryIntentAnalysis
+     * 返回 true 短路后续解析。该场景依赖 AgentDataSetMapper 兜底解耦——若伪造
+     * fallback 候选（score=50）会落入 UNCERTAIN，无法触发拒答。
+     */
+    @Test
+    void interceptsOutOfScopeWhenRecallHasNoExplicitMatch() {
+        ChatParseReq request = ChatParseReq.builder().queryText("查询员工工资").queryId(1L).build();
+        ChatParseResp response = new ChatParseResp(1L);
+        ParseContext context = new ParseContext(request, response);
+        context.setAgent(intentAgent(intentApp()));
+        context.setAgentEnabled(true);
+
+        String output = "{\"intent\":\"DATA_QUERY\",\"requirements\":[{\"id\":1,"
+                + "\"source\":\"员工工资\",\"description\":\"员工工资\"}]}";
+        DataSetSchema schema = new DataSetSchema();
+        schema.setDataSet(SchemaElement.builder().id(10L).dataSetId(10L).name("ds").build());
+        DataSetCandidateInfo noMatch = candidate(10L);
+        noMatch.setDataSetSchema(schema);
+        noMatch.setScore(10.0);
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class))).thenReturn(
+                Response.from(AiMessage.from(output)));
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class))).thenReturn(new MapResp(
+                "查询员工工资", new SchemaMapInfo(), Collections.singletonList(noMatch)));
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(any())).thenReturn("true");
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            assertEquals(Boolean.TRUE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryIntentAnalysis", context));
+            assertEquals(IntentDecision.BizStatus.OUT_OF_SCOPE, response.getBizStatus());
+            assertNotNull(response.getDataScopeIntro());
+            assertEquals(1, response.getRequirementCoverages().size());
+            assertEquals(IntentDecision.CoverageState.UNSUPPORTED,
+                    response.getRequirementCoverages().get(0).getState());
         }
     }
 
