@@ -68,8 +68,6 @@ public class SqlExecutor implements ChatQueryExecutor {
         SemanticLayerService semanticLayer = ContextUtils.getBean(SemanticLayerService.class);
         ChatContextService chatContextService = ContextUtils.getBean(ChatContextService.class);
 
-        ChatContext chatCtx =
-                chatContextService.getOrCreateContext(executeContext.getRequest().getChatId());
         SemanticParseInfo parseInfo = executeContext.getParseInfo();
         if (Objects.isNull(parseInfo.getSqlInfo())
                 || StringUtils.isBlank(parseInfo.getSqlInfo().getCorrectedS2SQL())) {
@@ -103,8 +101,12 @@ public class SqlExecutor implements ChatQueryExecutor {
             queryResult.setQueryColumns(queryResp.getColumns());
             queryResult.setQueryState(QueryState.SUCCESS);
             queryResult.setErrorMsg(queryResp.getErrorMsg());
-            chatCtx.setParseInfo(parseInfo);
-            chatContextService.updateContext(chatCtx);
+            if (!executeContext.getRequest().isDecompositionChild()) {
+                ChatContext chatCtx =
+                        chatContextService.getOrCreateContext(executeContext.getRequest().getChatId());
+                chatCtx.setParseInfo(parseInfo);
+                chatContextService.updateContext(chatCtx);
+            }
         } else {
             queryResult.setQueryState(QueryState.INVALID);
         }

@@ -14,8 +14,10 @@ import com.tencent.supersonic.chat.server.persistence.dataobject.DictDO;
 import com.tencent.supersonic.chat.server.persistence.dataobject.ChatQueryDO;
 import com.tencent.supersonic.chat.server.persistence.mapper.ChatQueryDOMapper;
 import com.tencent.supersonic.chat.server.persistence.repository.impl.ChatQueryRepositoryImpl;
+import com.tencent.supersonic.chat.server.pojo.ChatContext;
 import com.tencent.supersonic.chat.server.pojo.ParseContext;
 import com.tencent.supersonic.chat.server.processor.parse.QueryRecommendProcessor;
+import com.tencent.supersonic.chat.server.service.ChatContextService;
 import com.tencent.supersonic.chat.server.service.ChatManageService;
 import com.tencent.supersonic.common.pojo.User;
 import com.tencent.supersonic.common.pojo.DateConf;
@@ -42,6 +44,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -56,6 +59,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -574,6 +578,60 @@ class ChatQueryServiceImplTest {
             assertTrue(childRequest.get().isDecompositionChild());
             assertEquals("SUCCEEDED", result.getDecompositionStatus());
             assertEquals(2, result.getRelatedResults().get(0).getSubQuestionId());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void concurrentDecomposedSubQuestionsMarkChildAndUpdateContextOnce() {
+        ChatManageService manageService = mock(ChatManageService.class);
+        ChatContextService contextService = mock(ChatContextService.class);
+        ChatQueryServiceImpl executingService = spy(new ChatQueryServiceImpl());
+        ThreadPoolExecutor executor =
+                new ThreadPoolExecutor(3, 3, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+        try {
+            ReflectionTestUtils.setField(executingService, "chatManageService", manageService);
+            ReflectionTestUtils.setField(executingService, "chatContextService", contextService);
+            ReflectionTestUtils.setField(executingService, "chatExecutor", executor);
+            ChatParseReq request = request();
+            storedQuery(manageService, request);
+            ChatContext chatContext = new ChatContext();
+            chatContext.setChatId(request.getChatId());
+            when(contextService.getOrCreateContext(request.getChatId())).thenReturn(chatContext);
+
+            SubQuestionGroup first = group(1, 2L, SubQuestionGroup.GroupStatus.SUCCEEDED);
+            SubQuestionGroup second = group(2, 3L, SubQuestionGroup.GroupStatus.SUCCEEDED);
+            SubQuestionGroup third = group(3, 1L, SubQuestionGroup.GroupStatus.SUCCEEDED);
+            SemanticParseInfo firstParse = parse(1, 1, 2L);
+            SemanticParseInfo secondParse = parse(2, 2, 3L);
+            SemanticParseInfo thirdParse = parse(3, 3, 1L);
+            firstParse.getProperties().put("subQuestionGroups", Arrays.asList(first, second, third));
+            when(manageService.getParseInfos(7L))
+                    .thenReturn(Arrays.asList(firstParse, secondParse, thirdParse));
+
+            CyclicBarrier barrier = new CyclicBarrier(3);
+            doAnswer(invocation -> {
+                ChatExecuteReq executeReq = invocation.getArgument(0);
+                assertTrue(executeReq.isDecompositionChild());
+                barrier.await(5, TimeUnit.SECONDS);
+                QueryResult result = new QueryResult();
+                result.setQueryState(QueryState.SUCCESS);
+                result.setTextResult("parse-" + executeReq.getParseId());
+                result.setChatContext(parse(executeReq.getParseId(), executeReq.getParseId(),
+                        (long) executeReq.getParseId()));
+                return result;
+            }).when(executingService).execute(any(ChatExecuteReq.class));
+
+            QueryResult result = executingService.executeDecomposed(request);
+
+            assertEquals("SUCCEEDED", result.getDecompositionStatus());
+            assertEquals(1, result.getSubQuestionId());
+            assertEquals(2, result.getRelatedResults().size());
+            assertEquals(2, result.getRelatedResults().get(0).getSubQuestionId());
+            assertEquals(3, result.getRelatedResults().get(1).getSubQuestionId());
+            verify(contextService, times(1)).updateContext(chatContext);
+            verify(manageService, times(1)).saveQueryResult(any(ChatExecuteReq.class), any(QueryResult.class));
         } finally {
             executor.shutdownNow();
         }

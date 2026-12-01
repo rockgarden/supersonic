@@ -9,6 +9,7 @@ import com.tencent.supersonic.common.util.JsonUtil;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Primary;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Repository;
 
 @Repository
@@ -16,10 +17,21 @@ import org.springframework.stereotype.Repository;
 @Slf4j
 public class ChatContextRepositoryImpl implements ChatContextRepository {
 
+    private static final int LOCK_STRIPES = 64;
+
     private final ChatContextMapper chatContextMapper;
+    private final Object[] chatLocks = createChatLocks();
 
     public ChatContextRepositoryImpl(ChatContextMapper chatContextMapper) {
         this.chatContextMapper = chatContextMapper;
+    }
+
+    private static Object[] createChatLocks() {
+        Object[] locks = new Object[LOCK_STRIPES];
+        for (int i = 0; i < locks.length; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
     }
 
     @Override
@@ -35,7 +47,25 @@ public class ChatContextRepositoryImpl implements ChatContextRepository {
 
     @Override
     public void updateContext(ChatContext chatCtx) {
-        chatContextMapper.insertOrUpdate(cast(chatCtx));
+        ChatContextDO contextDO = cast(chatCtx);
+        Integer chatId = contextDO.getChatId();
+        if (chatId == null) {
+            insertOrUpdateContext(contextDO);
+            return;
+        }
+        synchronized (chatLocks[Math.floorMod(chatId, LOCK_STRIPES)]) {
+            insertOrUpdateContext(contextDO);
+        }
+    }
+
+    private void insertOrUpdateContext(ChatContextDO contextDO) {
+        try {
+            chatContextMapper.insertOrUpdate(contextDO);
+        } catch (DuplicateKeyException e) {
+            log.warn("Concurrent insert detected for s2_chat_context chatId={}, retrying update",
+                    contextDO.getChatId());
+            chatContextMapper.updateById(contextDO);
+        }
     }
 
     private ChatContext cast(ChatContextDO contextDO) {

@@ -17,6 +17,7 @@ import com.tencent.supersonic.chat.server.parser.ChatQueryParser;
 import com.tencent.supersonic.chat.server.persistence.dataobject.ChatDO;
 import com.tencent.supersonic.chat.server.persistence.dataobject.ChatQueryDO;
 import com.tencent.supersonic.chat.server.persistence.dataobject.DictDO;
+import com.tencent.supersonic.chat.server.pojo.ChatContext;
 import com.tencent.supersonic.chat.server.pojo.ExecuteContext;
 import com.tencent.supersonic.chat.server.pojo.ParseContext;
 import com.tencent.supersonic.chat.server.processor.execute.DataInterpretProcessor;
@@ -99,6 +100,8 @@ public class ChatQueryServiceImpl implements ChatQueryService {
 
     @Autowired
     private ChatManageService chatManageService;
+    @Autowired
+    private ChatContextService chatContextService;
     @Autowired
     private ChatLayerService chatLayerService;
     @Autowired
@@ -550,6 +553,14 @@ public class ChatQueryServiceImpl implements ChatQueryService {
         primary.setDecompositionStatus(complete ? "SUCCEEDED" : "PARTIAL");
         primary.setDecompositionWarning(parseResp.getDecompositionWarning());
 
+        if (dependencyDepth == 0 && chatContextService != null && chatParseReq.getChatId() != null
+                && QueryState.SUCCESS.equals(primary.getQueryState())
+                && primary.getChatContext() != null) {
+            ChatContext chatCtx = chatContextService.getOrCreateContext(chatParseReq.getChatId());
+            chatCtx.setParseInfo(primary.getChatContext());
+            chatContextService.updateContext(chatCtx);
+        }
+
         ChatExecuteReq saveReq = new ChatExecuteReq();
         saveReq.setQueryId(parseResp.getQueryId());
         saveReq.setParseId(1);
@@ -575,6 +586,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
             executeReq.setUser(chatParseReq.getUser() == null
                     ? User.getDefaultUser() : chatParseReq.getUser());
             executeReq.setAgentId(chatParseReq.getAgentId());
+            executeReq.setDecompositionChild(true);
             result = execute(executeReq);
             if (result == null) {
                 result = new QueryResult();
