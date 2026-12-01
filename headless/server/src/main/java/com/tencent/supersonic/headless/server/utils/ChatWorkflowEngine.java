@@ -195,7 +195,7 @@ public class ChatWorkflowEngine {
                         StringUtils.normalizeSpace(parseInfo.getSqlInfo().getCorrectedS2SQL()),
                         StringUtils.normalizeSpace(parseInfo.getSqlInfo().getQuerySQL()));
             } catch (Exception e) {
-                log.warn("get sql info failed:{}", e);
+                log.warn("get sql info failed: {}", e.getMessage(), e);
                 parseResult.setState(ParseResp.ParseState.FAILED);
                 errorMsg.add(String.format("S2SQL:%s %s", parseInfo.getSqlInfo().getParsedS2SQL(),
                         e.getMessage()));
@@ -290,7 +290,7 @@ public class ChatWorkflowEngine {
                 return latestDataTime;
             }
         } catch (Exception e) {
-            log.info("fill latest data time failed for dataSetId {}: {}", dataSetId, e);
+            log.info("fill latest data time failed for dataSetId {}: {}", dataSetId, e.getMessage(), e);
         }
         return null;
     }

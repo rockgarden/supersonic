@@ -15,7 +15,9 @@ import java.util.Arrays;
 import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -69,6 +71,66 @@ class OnePassSCSqlGenStrategyTest {
                     assertThrows(IllegalStateException.class, () -> strategy.generate(request()));
             assertEquals("SQL generation returned no valid SQL", error.getMessage());
         }
+    }
+
+    @Test
+    void defaultInstructionForbidsTranslatingSchemaIdentifiersWithoutDuplication() {
+        String renderedPrompt = captureRenderedPrompt(OnePassSCSqlGenStrategy.INSTRUCTION);
+        assertTrue(renderedPrompt.contains("NEVER translate non-English/Chinese table or column names into English"));
+        assertTrue(renderedPrompt.contains("in the same language as the `Question`"));
+        assertFalse(renderedPrompt.contains("【字段命名严格规范】"));
+        assertFalse(renderedPrompt.contains("9.ALWAYS keep the exact original"));
+    }
+
+    @Test
+    void injectsNoTranslateRuleIntoLegacyEnglishPrompt() {
+        String legacyPrompt = "#Rules:\n"
+                + "8.Always use the standard column name declared before ALIAS.\n"
+                + "#Exemplars: {{exemplar}}\n"
+                + "#Query: Question:{{question}},Schema:{{schema}},SideInfo:{{information}}";
+        String renderedPrompt = captureRenderedPrompt(legacyPrompt);
+        assertTrue(renderedPrompt.contains("NEVER translate column or table names into English"));
+        assertTrue(renderedPrompt.indexOf("NEVER translate column or table names into English")
+                < renderedPrompt.indexOf("#Exemplars:"));
+    }
+
+    @Test
+    void injectsNoTranslateRuleIntoCustomChinesePrompt() {
+        String zhPrompt = "# 规则\n1. 生成标准SQL\n# 输入\n问题:{{question}}\nSchema:{{schema}}\n信息:{{information}}\n{{exemplar}}";
+        String renderedPrompt = captureRenderedPrompt(zhPrompt);
+        assertTrue(renderedPrompt.contains("【字段命名严格规范】"));
+        assertTrue(renderedPrompt.contains("严禁将中文字段名或表名翻译、改写为英文"));
+        assertTrue(renderedPrompt.indexOf("【字段命名严格规范】") < renderedPrompt.indexOf("# 输入"));
+    }
+
+    private String captureRenderedPrompt(String promptTemplate) {
+        PromptHelper helper = mock(PromptHelper.class);
+        when(helper.getFewShotExemplars(any()))
+                .thenReturn(Collections.singletonList(Collections.emptyList()));
+        OnePassSCSqlGenStrategy strategy = strategy(helper);
+        OnePassSCSqlGenStrategy.SemanticSqlExtractor extractor =
+                mock(OnePassSCSqlGenStrategy.SemanticSqlExtractor.class);
+        OnePassSCSqlGenStrategy.SemanticSql sql = new OnePassSCSqlGenStrategy.SemanticSql();
+        sql.setSql("SELECT 1");
+        final String[] captured = new String[1];
+        when(extractor.generateSemanticSql(anyString())).thenAnswer(invocation -> {
+            captured[0] = invocation.getArgument(0);
+            return sql;
+        });
+
+        LLMReq request = new LLMReq();
+        request.setQueryText("今年以来访问次数最高的一天是哪一天");
+        request.setChatAppConfig(Collections.singletonMap(OnePassSCSqlGenStrategy.APP_KEY,
+                ChatApp.builder().prompt(promptTemplate)
+                        .chatModelConfig(ChatModelConfig.builder().build()).build()));
+
+        try (MockedStatic<AiServices> services = mockStatic(AiServices.class)) {
+            services.when(() -> AiServices.create(
+                    eq(OnePassSCSqlGenStrategy.SemanticSqlExtractor.class),
+                    any(ChatLanguageModel.class))).thenReturn(extractor);
+            strategy.generate(request);
+        }
+        return captured[0];
     }
 
     private OnePassSCSqlGenStrategy strategy(PromptHelper helper) {

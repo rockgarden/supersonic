@@ -53,8 +53,8 @@ public class OnePassSCSqlGenStrategy extends SqlGenStrategy {
                     + "\n4.DO NOT calculate date range using functions."
                     + "\n5.ALWAYS use `with` statement if nested aggregation is needed."
                     + "\n6.ALWAYS enclose alias declared by `AS` command in underscores."
-                    + "\n7.Alias created by `AS` command must be in the same language ast the `Question`."
-                    + "\n8.Always use the standard column name declared before ALIAS (e.g. from <FieldName ALIAS '...'> use FieldName). NEVER use the ALIAS string as column name in SQL."
+                    + "\n7.Alias created by `AS` command must be in the same language as the `Question`."
+                    + "\n8.Always use the exact standard table and column names declared in `Schema` (e.g. from <FieldName ALIAS '...'> use `FieldName`). NEVER translate non-English/Chinese table or column names into English, NEVER use the ALIAS string as column name in SQL, and ALWAYS wrap non-ASCII table/column names in backticks (e.g. `数据日期`, `访问次数`)."
                     + "\n#Exemplars: {{exemplar}}"
                     + "\n#Query: Question:{{question}},Schema:{{schema}},SideInfo:{{information}}";
 
@@ -152,16 +152,23 @@ public class OnePassSCSqlGenStrategy extends SqlGenStrategy {
         // use custom prompt template if provided.
         String promptTemplate = chatApp.getPrompt();
         if (StringUtils.isNotBlank(promptTemplate)) {
-            String ruleToAdd = "\n【字段命名严格规范】：SQL中的指标和维度列名必须使用Schema中 '<' 紧跟的标准名称（例如 '<公路隧道里程 ALIAS ...>' 中必须且只能使用 '公路隧道里程'，严禁使用 ALIAS 中的别名、同义词或自造缩写作为 SQL 列名）。";
-            if (!promptTemplate.contains("【字段命名严格规范】") && !promptTemplate.contains("standard column name")) {
+            String zhRuleToAdd = "\n【字段命名严格规范】：SQL中的表名、指标和维度列名必须严格使用Schema中 '<' 紧跟的原始标准名称（例如 '<公路隧道里程 ALIAS ...>' 中必须且只能使用 '公路隧道里程'），严禁将中文字段名或表名翻译、改写为英文，严禁使用 ALIAS 中的别名、同义词或自造缩写作为 SQL 列名，非英文表名和列名请使用反引号包裹（如 `数据日期`）。";
+            String enRuleToAdd = "9.ALWAYS keep the exact original table and column names from `Schema` (including Chinese characters) and wrap non-ASCII identifiers in backticks. NEVER translate column or table names into English.";
+            boolean hasNamingRule = promptTemplate.contains("【字段命名严格规范】")
+                    || promptTemplate.contains("NEVER translate");
+            if (!hasNamingRule) {
                 if (promptTemplate.contains("# 输出")) {
-                    promptTemplate = promptTemplate.replace("# 输出", ruleToAdd + "\n\n# 输出");
+                    promptTemplate = promptTemplate.replace("# 输出", zhRuleToAdd + "\n\n# 输出");
                 } else if (promptTemplate.contains("# 示例")) {
-                    promptTemplate = promptTemplate.replace("# 示例", ruleToAdd + "\n\n# 示例");
+                    promptTemplate = promptTemplate.replace("# 示例", zhRuleToAdd + "\n\n# 示例");
                 } else if (promptTemplate.contains("# 输入")) {
-                    promptTemplate = promptTemplate.replace("# 输入", ruleToAdd + "\n\n# 输入");
+                    promptTemplate = promptTemplate.replace("# 输入", zhRuleToAdd + "\n\n# 输入");
+                } else if (promptTemplate.contains("#Exemplars:")) {
+                    promptTemplate = promptTemplate.replace("#Exemplars:", enRuleToAdd + "\n#Exemplars:");
+                } else if (promptTemplate.contains("#Query:")) {
+                    promptTemplate = promptTemplate.replace("#Query:", enRuleToAdd + "\n#Query:");
                 } else {
-                    promptTemplate += "\n" + ruleToAdd;
+                    promptTemplate += "\n" + zhRuleToAdd;
                 }
             }
         }
