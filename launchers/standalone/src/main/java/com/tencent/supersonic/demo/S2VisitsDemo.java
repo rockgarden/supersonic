@@ -115,10 +115,7 @@ public class S2VisitsDemo extends S2BaseDemo {
             loadDictWord();
 
             // create agent
-            Integer agentId = addAgent(s2DataSet.getId());
-            addSampleChats(agentId);
-            updateQueryScore(1L);
-            updateQueryScore(4L);
+            addAgent(s2DataSet.getId());
         } catch (Exception e) {
             log.error("Failed to add S2Visits demo data", e);
         }
@@ -134,12 +131,6 @@ public class S2VisitsDemo extends S2BaseDemo {
             }
         }
         return true;
-    }
-
-    private void addSampleChats(Integer agentId) {
-        Long chatId = chatManageService.addChat(defaultUser, "样例对话1", agentId);
-        submitText(chatId.intValue(), agentId, "访问过超音数的部门有哪些");
-        submitText(chatId.intValue(), agentId, "按部门统计近7天访问次数");
     }
 
     private Integer addAgent(long dataSetId) {
@@ -327,9 +318,6 @@ public class S2VisitsDemo extends S2BaseDemo {
         metricReq.setDescription("一段时间内用户的访问次数");
         MetricDefineByFieldParams metricTypeParams = new MetricDefineByFieldParams();
         metricTypeParams.setExpr("count(1)");
-        // List<FieldParam> fieldParams = new ArrayList<>();
-        // fieldParams.add(new FieldParam("imp_date"));
-        // metricTypeParams.setFields(fieldParams);
         metricReq.setMetricDefineByFieldParams(metricTypeParams);
         metricReq.setMetricDefineType(MetricDefineType.FIELD);
         metricReq.setRelateDimension(getRelateDimension(

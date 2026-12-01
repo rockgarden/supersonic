@@ -53,7 +53,7 @@ public class S2MultiDataSetQueryDemo extends S2BaseDemo {
         datasetTool.setDataSetIds(dataSetIds);
         toolConfig.getTools().add(datasetTool);
         agent.setToolConfig(JSONObject.toJSONString(toolConfig));
-        agent.setExamples(Lists.newArrayList("利润最高的品牌top 3？统计歌手数据集的歌手数量？访问过超音数的部门有哪些？"));
+        agent.setExamples(Lists.newArrayList("利润最高的品牌top 3？统计歌手数据集的歌手数量？访问过超音数的部门有哪些？","杭州有多少辆出租车？"));
 
         // configure chat apps
         Map<String, ChatApp> chatAppConfig = new HashMap<>(ChatAppManager.getAllApps(AppModule.CHAT));
@@ -65,13 +65,7 @@ public class S2MultiDataSetQueryDemo extends S2BaseDemo {
         agent.setChatAppConfig(chatAppConfig);
         agent.setAdmins(Lists.newArrayList("jack"));
         agent.setViewers(Lists.newArrayList("alice", "tom"));
-        Agent createdAgent = agentService.createAgent(agent, defaultUser);
-        addSampleChats(createdAgent.getId());
-    }
-
-    private void addSampleChats(Integer agentId) {
-        Long chatId = chatManageService.addChat(defaultUser, "样例对话1", agentId);
-        submitText(chatId.intValue(), agentId, "利润最高的品牌top 3？统计歌手数据集的歌手数量？访问过超音数的部门有哪些？");
+        agentService.createAgent(agent, defaultUser);
     }
 
     @Override
