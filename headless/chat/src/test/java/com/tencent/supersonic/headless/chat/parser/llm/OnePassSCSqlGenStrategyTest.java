@@ -103,6 +103,44 @@ class OnePassSCSqlGenStrategyTest {
         assertTrue(renderedPrompt.indexOf("【字段命名严格规范】") < renderedPrompt.indexOf("# 输入"));
     }
 
+    @Test
+    void appendsRetryFeedbackToPromptWithoutPollutingSideInfo() {
+        PromptHelper helper = mock(PromptHelper.class);
+        when(helper.getFewShotExemplars(any()))
+                .thenReturn(Collections.singletonList(Collections.emptyList()));
+        OnePassSCSqlGenStrategy strategy = strategy(helper);
+        OnePassSCSqlGenStrategy.SemanticSqlExtractor extractor =
+                mock(OnePassSCSqlGenStrategy.SemanticSqlExtractor.class);
+        OnePassSCSqlGenStrategy.SemanticSql sql = new OnePassSCSqlGenStrategy.SemanticSql();
+        sql.setSql("SELECT `数据日期` FROM `超音数数据集`");
+        final String[] captured = new String[1];
+        when(extractor.generateSemanticSql(anyString())).thenAnswer(invocation -> {
+            captured[0] = invocation.getArgument(0);
+            return sql;
+        });
+
+        LLMReq request = new LLMReq();
+        request.setQueryText("今年以来访问次数最高的一天是哪一天");
+        request.setRetryFeedback(
+                "[Retry Correction Feedback] invalid columns: [data_date, visit_count] {{literal}}");
+        request.setChatAppConfig(Collections.singletonMap(OnePassSCSqlGenStrategy.APP_KEY,
+                ChatApp.builder().prompt(OnePassSCSqlGenStrategy.INSTRUCTION)
+                        .chatModelConfig(ChatModelConfig.builder().build()).build()));
+
+        com.tencent.supersonic.headless.chat.query.llm.s2sql.LLMResp resp;
+        try (MockedStatic<AiServices> services = mockStatic(AiServices.class)) {
+            services.when(() -> AiServices.create(
+                    eq(OnePassSCSqlGenStrategy.SemanticSqlExtractor.class),
+                    any(ChatLanguageModel.class))).thenReturn(extractor);
+            resp = strategy.generate(request);
+        }
+
+        assertTrue(captured[0].contains("[Retry Correction Feedback]"));
+        assertTrue(captured[0].contains("{{literal}}"));
+        assertEquals("info", resp.getSideInfo());
+        assertFalse(resp.getSideInfo().contains("Retry Correction Feedback"));
+    }
+
     private String captureRenderedPrompt(String promptTemplate) {
         PromptHelper helper = mock(PromptHelper.class);
         when(helper.getFewShotExemplars(any()))

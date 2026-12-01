@@ -172,7 +172,11 @@ public class OnePassSCSqlGenStrategy extends SqlGenStrategy {
                 }
             }
         }
-        return PromptTemplate.from(promptTemplate).apply(variable);
+        Prompt prompt = PromptTemplate.from(promptTemplate).apply(variable);
+        if (StringUtils.isNotBlank(llmReq.getRetryFeedback())) {
+            prompt = Prompt.from(prompt.text() + "\n" + llmReq.getRetryFeedback());
+        }
+        return prompt;
     }
 
     @Override

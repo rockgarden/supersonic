@@ -28,6 +28,10 @@ public class LLMReq {
     private Map<String, ChatApp> chatAppConfig;
     private String customPrompt;
     private List<Text2SQLExemplar> dynamicExemplars;
+    /**
+     * 局部重试时附带的轻量纠错反馈（仅用于渲染本次重试 Prompt，不污染 queryText 与 exemplar）。
+     */
+    private String retryFeedback;
 
     @Data
     public static class ElementValue {
