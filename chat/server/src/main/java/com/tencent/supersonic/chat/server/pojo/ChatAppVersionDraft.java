@@ -16,4 +16,6 @@ public class ChatAppVersionDraft {
     private Integer chatModelId;
 
     private Boolean enable;
+
+    private Boolean intercept;
 }

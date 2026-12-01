@@ -96,7 +96,7 @@ public class ChatAppConfigServiceImplTest {
 
     @Test
     public void saveDraftSkipsInsertWhenContentMatchesActive() {
-        ChatAppConfigDO active = version(1, "active", "prompt", 3L, true);
+        ChatAppConfigDO active = version(1, "active", "prompt", 3L, true, true);
         when(configMapper.selectOne(any())).thenReturn(null).thenReturn(active);
 
         ChatAppConfigDO result = service.saveDraft(draft(), user);
@@ -122,9 +122,9 @@ public class ChatAppConfigServiceImplTest {
 
     @Test
     public void publishSkipsWhenContentMatchesActive() {
-        ChatAppConfigDO target = version(2, "draft", "prompt", 3L, true);
+        ChatAppConfigDO target = version(2, "draft", "prompt", 3L, true, true);
         target.setId(11L);
-        ChatAppConfigDO active = version(1, "active", "prompt", 3L, true);
+        ChatAppConfigDO active = version(1, "active", "prompt", 3L, true, true);
         when(configMapper.selectOne(any())).thenReturn(target).thenReturn(active);
 
         assertFalse(service.publish(7, "S2SQL_PARSER", 2, user));
@@ -145,8 +145,24 @@ public class ChatAppConfigServiceImplTest {
         verify(configMapper, org.mockito.Mockito.times(2)).update(any(), any());
     }
 
+    @Test
+    public void saveDraftInsertsWhenInterceptDiffersFromActive() {
+        ChatAppConfigDO active = version(1, "active", "prompt", 3L, true, false);
+        when(configMapper.selectOne(any())).thenReturn(null).thenReturn(active);
+
+        ChatAppConfigDO result = service.saveDraft(draft(), user);
+
+        assertEquals("draft", result.getStatus());
+        verify(configMapper).insert(Mockito.<ChatAppConfigDO>any());
+    }
+
     private ChatAppConfigDO version(int version, String status, String prompt, Long chatModelId,
             Boolean enable) {
+        return version(version, status, prompt, chatModelId, enable, null);
+    }
+
+    private ChatAppConfigDO version(int version, String status, String prompt, Long chatModelId,
+            Boolean enable, Boolean intercept) {
         ChatAppConfigDO config = new ChatAppConfigDO();
         config.setAgentId(7L);
         config.setAppKey("S2SQL_PARSER");
@@ -155,6 +171,7 @@ public class ChatAppConfigServiceImplTest {
         config.setPrompt(prompt);
         config.setChatModelId(chatModelId);
         config.setEnable(enable);
+        config.setIntercept(intercept);
         return config;
     }
 
@@ -166,6 +183,7 @@ public class ChatAppConfigServiceImplTest {
         draft.setPrompt("prompt");
         draft.setChatModelId(3);
         draft.setEnable(true);
+        draft.setIntercept(true);
         return draft;
     }
 

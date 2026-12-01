@@ -18,6 +18,7 @@ public class ChatApp implements Serializable {
     private String description;
     private String prompt;
     private boolean enable;
+    private Boolean intercept;
     private Integer chatModelId;
     private Integer version;
     private String status;

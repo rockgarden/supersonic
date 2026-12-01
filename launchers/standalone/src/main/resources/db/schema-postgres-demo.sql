@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS s2_chat_app_config (
     prompt text,
     chat_model_id bigint,
     enable boolean,
+    intercept boolean,
     created_by varchar(64),
     created_at timestamp DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamp DEFAULT CURRENT_TIMESTAMP,

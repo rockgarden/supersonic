@@ -757,6 +757,11 @@ class NL2SQLParserTest {
                 .chatModelConfig(modelConfig(10L)).build();
     }
 
+    private ChatApp intentAppWithIntercept(Boolean intercept) {
+        return ChatApp.builder().enable(true).chatModelId(1)
+                .chatModelConfig(modelConfig(10L)).intercept(intercept).build();
+    }
+
     @Test
     void reportsWhyIntentAnalysisIsSkipped() {
         ParseContext context = intentContext(new Agent());
@@ -1134,6 +1139,87 @@ class NL2SQLParserTest {
             assertEquals(Boolean.FALSE,
                     ReflectionTestUtils.invokeMethod(parser, "tryIntentAnalysis", context));
             verify(model, times(0)).generate(any(UserMessage.class));
+        }
+    }
+
+    /**
+     * 验证 per-agent 拦截优先级：INTENT_ANALYSIS ChatApp 显式 intercept=true 时，
+     * 即使全局参数为 false，仍拦截（agent 级优先）。
+     */
+    @Test
+    void agentInterceptTrueOverridesGlobalParam() {
+        ParseContext context = intentContext(intentAgent(intentAppWithIntercept(true)));
+        String output = "{\"intent\":\"NON_DATA_QUERY\",\"reason\":\"问候\"}";
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class))).thenReturn(
+                Response.from(AiMessage.from(output)));
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(any()))
+                .thenReturn("false");
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            assertEquals(Boolean.TRUE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryIntentAnalysis", context));
+            assertEquals(IntentDecision.BizStatus.NON_DATA_QUERY,
+                    context.getResponse().getBizStatus());
+        }
+    }
+
+    /**
+     * 验证 per-agent 拦截优先级：INTENT_ANALYSIS ChatApp 显式 intercept=false 时，
+     * 即使全局参数为 true，仍放行（agent 级优先，不拦截）。
+     */
+    @Test
+    void agentInterceptFalseOverridesGlobalParam() {
+        ParseContext context = intentContext(intentAgent(intentAppWithIntercept(false)));
+        String output = "{\"intent\":\"NON_DATA_QUERY\",\"reason\":\"问候\"}";
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class))).thenReturn(
+                Response.from(AiMessage.from(output)));
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(any()))
+                .thenReturn("true");
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            assertEquals(Boolean.FALSE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryIntentAnalysis", context));
+            assertEquals(IntentDecision.BizStatus.NON_DATA_QUERY,
+                    context.getResponse().getBizStatus());
+        }
+    }
+
+    /**
+     * 验证 per-agent 拦截优先级：INTENT_ANALYSIS ChatApp 未设置 intercept 时，
+     * 回退到全局参数（此处全局为 false → 旁路不拦截）。
+     */
+    @Test
+    void agentUnsetInterceptFallsBackToGlobalParam() {
+        ParseContext context = intentContext(intentAgent(intentApp()));
+        String output = "{\"intent\":\"NON_DATA_QUERY\",\"reason\":\"问候\"}";
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class))).thenReturn(
+                Response.from(AiMessage.from(output)));
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(any()))
+                .thenReturn("false");
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            assertEquals(Boolean.FALSE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryIntentAnalysis", context));
+            assertEquals(IntentDecision.BizStatus.NON_DATA_QUERY,
+                    context.getResponse().getBizStatus());
         }
     }
 

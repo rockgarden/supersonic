@@ -77,6 +77,7 @@ export type ChatAppConfigItem = {
   description: string;
   prompt: string;
   enable: boolean;
+  intercept?: boolean;
   chatModelId: number;
 };
 

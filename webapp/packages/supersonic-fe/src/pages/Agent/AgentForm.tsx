@@ -313,6 +313,7 @@ const AgentForm: React.FC<Props> = ({
         prompt: config.prompt,
         chatModelId: config.chatModelId,
         enable: config.enable,
+        intercept: config.intercept,
       });
       if (code === 200 && data) {
         await refreshChatAppVersions();
@@ -388,6 +389,7 @@ const AgentForm: React.FC<Props> = ({
           prompt: version.prompt,
           chatModelId: version.chatModelId,
           enable: version.enable,
+          intercept: version.intercept,
         },
       },
     });
@@ -400,6 +402,7 @@ const AgentForm: React.FC<Props> = ({
           prompt: version.prompt,
           chatModelId: version.chatModelId,
           enable: version.enable,
+          intercept: version.intercept,
         },
       },
     });
@@ -559,6 +562,16 @@ const AgentForm: React.FC<Props> = ({
                       display: currentChatModel === item.value ? 'block' : 'none',
                     }}
                   >
+                    {item.value === 'INTENT_ANALYSIS' && (
+                      <FormItem
+                        name={['chatAppConfig', item.value, 'intercept']}
+                        label="拦截非数据查询"
+                        valuePropName="checked"
+                        tooltip="开启后，该助理检测到非数据查询或超出数据范围的问题时直接拦截并给出简介，而不再生成 SQL。未设置时回退到全局参数 s2.parser.intent-analysis.intercept。"
+                      >
+                        <Switch />
+                      </FormItem>
+                    )}
                     <FormItem
                       name={['chatAppConfig', item.value, 'chatModelId']}
                       label="应用模型"

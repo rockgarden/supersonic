@@ -622,7 +622,8 @@ public class NL2SQLParser implements ChatQueryParser {
      *
      * <p>仅在满足以下条件时运行：agent 模式、LLM 启用、非拆解子请求、未显式指定数据集或选中 parse、
      * 且该 agent 的 chatAppConfig 中启用了 INTENT_ANALYSIS。默认旁路（只记录日志并写入 bizStatus，
-     * 不拦截）；当 INTENT_ANALYSIS_INTERCEPT 参数为 true 且模型判定为拒答意图时返回 true 短路后续解析。
+     * 不拦截）；当拦截判定通过（INTENT_ANALYSIS ChatApp 的 intercept=true，或未设置时
+     * 全局参数 INTENT_ANALYSIS_INTERCEPT=true）且模型判定为拒答意图时返回 true 短路后续解析。
      *
      * @return true 表示已拦截（响应已写入拒答状态），调用方应立即返回
      */
@@ -726,7 +727,7 @@ public class NL2SQLParser implements ChatQueryParser {
                     result.getIntent(), bizStatus, result.isUncertain(),
                     result.getRequirements().size(), result.getCoverages().size(),
                     result.isBlocked());
-            boolean intercept = isIntentIntercept();
+            boolean intercept = isIntentIntercept(intentApp);
             if (!result.isBlocked()) {
                 return false;
             }
@@ -1056,15 +1057,19 @@ public class NL2SQLParser implements ChatQueryParser {
                 || Pattern.compile("(和|与).{0,8}之比").matcher(text).find();
     }
 
-    /** INTENT_ANALYSIS_INTERCEPT 参数（默认 false=旁路）读取失败时保守关闭拦截。 */
-    boolean isIntentIntercept() {
+    /** 拦截开关：优先取 INTENT_ANALYSIS ChatApp 的显式 intercept（agent 级），
+     *  未设置时回退到全局参数 s2.parser.intent-analysis.intercept（默认 false=旁路）。 */
+    boolean isIntentIntercept(ChatApp intentApp) {
         try {
+            if (intentApp != null && intentApp.getIntercept() != null) {
+                return intentApp.getIntercept();
+            }
             ParserConfig parserConfig = ContextUtils.getBean(ParserConfig.class);
             String value = parserConfig.getParameterValue(
                     ParserConfig.INTENT_ANALYSIS_INTERCEPT);
             return value != null && value.equalsIgnoreCase("true");
         } catch (Exception e) {
-            log.warn("INTENT_ANALYSIS_INTERCEPT parameter read failed; "
+            log.warn("INTENT_ANALYSIS intercept resolution failed; "
                     + "falling back to bypass mode", e);
             return false;
         }

@@ -80,7 +80,7 @@ public class ChatAppConfigServiceImpl implements ChatAppConfigService {
         if (existing == null) {
             ChatAppConfigDO active = getActiveVersion(draft.getAgentId(), draft.getAppKey());
             if (isSameContent(draft.getPrompt(), toChatModelId(draft.getChatModelId()),
-                    draft.getEnable(), active)) {
+                    draft.getEnable(), draft.getIntercept(), active)) {
                 return active;
             }
             existing = new ChatAppConfigDO();
@@ -94,6 +94,7 @@ public class ChatAppConfigServiceImpl implements ChatAppConfigService {
         existing.setPrompt(draft.getPrompt());
         existing.setChatModelId(toChatModelId(draft.getChatModelId()));
         existing.setEnable(draft.getEnable());
+        existing.setIntercept(draft.getIntercept());
         existing.setUpdatedAt(now);
         try {
             if (existing.getId() == null) {
@@ -143,7 +144,7 @@ public class ChatAppConfigServiceImpl implements ChatAppConfigService {
             return false;
         }
         if (!rollback && isSameContent(target.getPrompt(), target.getChatModelId(),
-                target.getEnable(), getActiveVersion(agentId, appKey))) {
+                target.getEnable(), target.getIntercept(), getActiveVersion(agentId, appKey))) {
             return false;
         }
         if (!DRAFT.equals(target.getStatus()) && !ARCHIVED.equals(target.getStatus())) {
@@ -166,10 +167,11 @@ public class ChatAppConfigServiceImpl implements ChatAppConfigService {
     }
 
     private boolean isSameContent(String prompt, Long chatModelId, Boolean enable,
-            ChatAppConfigDO version) {
+            Boolean intercept, ChatAppConfigDO version) {
         return version != null && Objects.equals(prompt, version.getPrompt())
                 && Objects.equals(chatModelId, version.getChatModelId())
-                && Objects.equals(enable, version.getEnable());
+                && Objects.equals(enable, version.getEnable())
+                && Objects.equals(intercept, version.getIntercept());
     }
 
     private Long toChatModelId(Integer chatModelId) {

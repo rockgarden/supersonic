@@ -28,6 +28,8 @@ public class ChatAppConfigDO {
 
     private Boolean enable;
 
+    private Boolean intercept;
+
     private String createdBy;
 
     private Date createdAt;

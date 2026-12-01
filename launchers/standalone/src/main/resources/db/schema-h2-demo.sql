@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS s2_chat_app_config (
     prompt CLOB,
     chat_model_id BIGINT,
     enable BOOLEAN,
+    intercept BOOLEAN,
     created_by VARCHAR(64),
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

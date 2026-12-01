@@ -74,6 +74,16 @@ description: 为 SuperSonic 数据查询 Agent 新增前置意图识别与需求
 - `parseAndExecute`（413 行起）：在现有空候选 FAILED 分支（414-427 行）**之前**检查 `bizStatus`，拒答类直接返回 `QueryState.INVALID` + 简介的 `QueryResult`，不进入解析失败分支；状态需写入历史记录。  
 - 前端 `ChatItem`：解析失败判断（312-321 行）之前检查 `bizStatus`；`NON_DATA_QUERY`/`OUT_OF_SCOPE` 渲染简介卡片（非错误样式），`PARTIAL`/`NEED_CLARIFICATION` 复用 `decompositionWarning` Alert；`ParseTip` 对拒答状态不显示"意图解析失败"。  
   
+### 3.1 拦截开关（per-agent，全局兜底）  
+  
+拦截是否为可调参数：`isIntentIntercept(intentApp)` 以 **agent 优先、全局兜底** 解析——  
+  
+- 该 agent 的 `INTENT_ANALYSIS` ChatApp 显式设置了 `intercept`（数据库 `s2_chat_app_config.intercept` 非空，来自 `ChatAppVersionDraft.intercept` / `ChatApp.intercept`）时，直接采用 agent 值（true=拦截 / false=放行）；  
+- 未显式设置（null/老 agent）时，回退到全局参数 `s2.parser.intent-analysis.intercept`（`ParserConfig.INTENT_ANALYSIS_INTERCEPT`，默认 false=旁路）；  
+- 两者都无法解析时保守放行（false）。  
+  
+这样：老 agent 行为不变（回退全局）；运维可将全局当"默认值/灰度总闸"，而业务方可按 agent 灵活覆盖。`ChatAppConfigServiceImpl.saveDraft` 持久化 `intercept` 并纳入 `isSameContent` 内容比较；`AgentServiceImpl.convert` 从激活版本映射到 `ChatApp.intercept`。  
+  
 ### 4. 落地顺序  
   
 1. **旁路观测**：意图分析与覆盖判断只记录 `keyPipelineLog`，与原流程结果对照，不拦截；  

@@ -239,6 +239,7 @@ public class AgentServiceImpl extends ServiceImpl<AgentDOMapper, AgentDO> implem
             app.setChatModelId(activeApp.getChatModelId() == null ? null
                     : activeApp.getChatModelId().intValue());
             app.setEnable(Boolean.TRUE.equals(activeApp.getEnable()));
+            app.setIntercept(activeApp.getIntercept());
             app.setVersion(activeApp.getVersion());
             app.setStatus(activeApp.getStatus());
             chatAppConfig.put(activeApp.getAppKey(), app);

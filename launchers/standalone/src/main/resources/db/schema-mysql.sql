@@ -568,6 +568,7 @@ CREATE TABLE IF NOT EXISTS `s2_chat_app_config` (
     `prompt` text,
     `chat_model_id` bigint,
     `enable` tinyint(1),
+    `intercept` tinyint(1),
     `created_by` varchar(64) DEFAULT NULL,
     `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
     `updated_at` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
