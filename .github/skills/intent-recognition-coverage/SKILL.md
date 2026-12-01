@@ -75,6 +75,7 @@ description: 为 SuperSonic 数据查询 Agent 新增前置意图识别与需求
   
 - `ChatParseResp` 新增：`bizStatus`（`NONE/NON_DATA_QUERY/OUT_OF_SCOPE/PARTIAL/NEED_CLARIFICATION`）、`agentIntro`、`dataScopeIntro`、`requirementCoverages`；`QueryResult` 透传同名字段；旧客户端与关闭功能的请求契约不变。  
 - `parseAndExecute`（413 行起）：在现有空候选 FAILED 分支（414-427 行）**之前**检查 `bizStatus`，拒答类直接返回 `QueryState.INVALID` + 简介的 `QueryResult`，不进入解析失败分支；状态需写入历史记录。  
+- 数据范围简介 `dataScopeIntro` 的每项以"数据集名[：描述]"呈现：`buildDataScopeIntro` 通过 `DataSetService.getDataSet(dataSetId)` 拉取 agent 绑定数据集的元数据，名称 + 描述拼接；无描述只显示名称；元数据不可用时回退 `数据集 <id>` 占位。沿用 agent 绑定语义（不额外做用户过滤——agent 已绑定可见范围）。
 - 前端 `ChatItem`：解析失败判断（312-321 行）之前检查 `bizStatus`；`NON_DATA_QUERY`/`OUT_OF_SCOPE` 渲染简介卡片（非错误样式），`PARTIAL`/`NEED_CLARIFICATION` 复用 `decompositionWarning` Alert；`ParseTip` 对拒答状态不显示"意图解析失败"。  
   
 ### 3.1 拦截开关（per-agent，全局兜底）  

@@ -26,9 +26,11 @@ import com.tencent.supersonic.headless.api.pojo.request.QueryFilter;
 import com.tencent.supersonic.headless.api.pojo.request.QueryFilters;
 import com.tencent.supersonic.headless.api.pojo.response.MapResp;
 import com.tencent.supersonic.headless.api.pojo.response.ParseResp;
+import com.tencent.supersonic.headless.api.pojo.response.DataSetResp;
 import com.tencent.supersonic.headless.api.pojo.response.SubQuestionGroup;
 import com.tencent.supersonic.headless.chat.parser.ParserConfig;
 import com.tencent.supersonic.headless.server.facade.service.ChatLayerService;
+import com.tencent.supersonic.headless.server.service.DataSetService;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.ChatLanguageModel;
@@ -1249,5 +1251,49 @@ class NL2SQLParserTest {
         assertFalse(degraded.text().contains("已确认可覆盖的需求清单"));
         assertEquals(parser.buildDecomposePrompt(instruction, "问题", "候选").text(),
                 degraded.text());
+    }
+
+    /** 数据范围简介以"数据集名：描述"呈现，无描述仅显名，元数据缺失回退占位。 */
+    @Test
+    void buildsDataScopeIntroFromDatasetMetadata() {
+        Agent agent = intentAgent(intentApp());
+        DataSetService dataSetService = mock(DataSetService.class);
+        DataSetResp ds10 = new DataSetResp();
+        ds10.setId(10L);
+        ds10.setName("访问数据");
+        ds10.setDescription("记录了用户访问明细");
+        DataSetResp ds20 = new DataSetResp();
+        ds20.setId(20L);
+        ds20.setName("播放数据");
+        when(dataSetService.getDataSet(10L)).thenReturn(ds10);
+        when(dataSetService.getDataSet(20L)).thenReturn(ds20);
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(DataSetService.class))
+                    .thenReturn(dataSetService);
+            assertEquals("本助手支持的数据集：访问数据：记录了用户访问明细、播放数据"
+                    + "。可基于这些数据集的指标与维度进行查询。",
+                    parser.buildDataScopeIntro(agent));
+        }
+    }
+
+    /** 数据集描述为空时只显名称。 */
+    @Test
+    void dataScopeIntroOmitsDescriptionWhenBlank() {
+        Agent agent = intentAgent(intentApp());
+        DataSetService dataSetService = mock(DataSetService.class);
+        DataSetResp ds10 = new DataSetResp();
+        ds10.setId(10L);
+        ds10.setName("访问数据");
+        when(dataSetService.getDataSet(10L)).thenReturn(ds10);
+        when(dataSetService.getDataSet(20L)).thenReturn(null);
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(DataSetService.class))
+                    .thenReturn(dataSetService);
+            assertEquals("本助手支持的数据集：访问数据、数据集 20"
+                    + "。可基于这些数据集的指标与维度进行查询。",
+                    parser.buildDataScopeIntro(agent));
+        }
     }
 }

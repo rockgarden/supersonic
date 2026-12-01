@@ -39,9 +39,11 @@ import com.tencent.supersonic.headless.api.pojo.request.QueryFilters;
 import com.tencent.supersonic.headless.api.pojo.response.MapResp;
 import com.tencent.supersonic.headless.api.pojo.response.ParseResp;
 import com.tencent.supersonic.headless.api.pojo.response.QueryState;
+import com.tencent.supersonic.headless.api.pojo.response.DataSetResp;
 import com.tencent.supersonic.headless.api.pojo.response.SubQuestionGroup;
 import com.tencent.supersonic.headless.chat.parser.ParserConfig;
 import com.tencent.supersonic.headless.server.facade.service.ChatLayerService;
+import com.tencent.supersonic.headless.server.service.DataSetService;
 import com.tencent.supersonic.headless.server.utils.ModelConfigHelper;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.model.chat.ChatLanguageModel;
@@ -1108,6 +1110,8 @@ public class NL2SQLParser implements ChatQueryParser {
     /**
      * 数据范围简介：基于当前用户可见（agent 绑定的 DATASET 工具）的数据集元数据生成；
      * agent 绑定"全部模型"（-1L）时只给通用说明，不枚举任何数据集。
+     * 每项以"数据集名：描述"呈现；描述缺失时仅显示名称；元数据拉取失败/缺失时
+     * 回退为"数据集 &lt;id&gt;"占位，保证简介在任何情况下都能生成。
      */
     String buildDataScopeIntro(Agent agent) {
         if (agent == null) {
@@ -1129,7 +1133,7 @@ public class NL2SQLParser implements ChatQueryParser {
             }
             for (Long dataSetId : tool.getDataSetIds()) {
                 if (dataSetId != null && seen.add(dataSetId)) {
-                    names.add("数据集 " + dataSetId);
+                    names.add(describeDataset(dataSetId));
                 }
             }
         }
@@ -1139,6 +1143,32 @@ public class NL2SQLParser implements ChatQueryParser {
         }
         return "本助手支持的数据集：" + String.join("、", names)
                 + "。可基于这些数据集的指标与维度进行查询。";
+    }
+
+    /** 依据数据集 ID 生成为"名称：描述"的描述片段；元数据不可用时回退占位。 */
+    private String describeDataset(Long dataSetId) {
+        String name = null;
+        String description = null;
+        try {
+            DataSetService dataSetService = ContextUtils.getBean(DataSetService.class);
+            if (dataSetService != null) {
+                DataSetResp resp = dataSetService.getDataSet(dataSetId);
+                if (resp != null) {
+                    name = resp.getName();
+                    description = resp.getDescription();
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Failed to load dataset metadata for data scope intro, "
+                    + "falling back to id placeholder, dataSetId={}", dataSetId, e);
+        }
+        if (StringUtils.isBlank(name)) {
+            return "数据集 " + dataSetId;
+        }
+        if (StringUtils.isBlank(description)) {
+            return name;
+        }
+        return name + "：" + description;
     }
 
     /** 由意图分析结果推导业务拒答状态。 */
