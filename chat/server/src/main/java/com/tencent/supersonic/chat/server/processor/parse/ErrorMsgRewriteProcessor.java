@@ -1,6 +1,7 @@
 package com.tencent.supersonic.chat.server.processor.parse;
 
 import com.tencent.supersonic.chat.server.pojo.ParseContext;
+import com.tencent.supersonic.chat.api.pojo.IntentDecision;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
 import com.tencent.supersonic.common.util.ChatAppManager;
@@ -47,6 +48,13 @@ public class ErrorMsgRewriteProcessor implements ParseResultProcessor {
 
     @Override
     public boolean accept(ParseContext parseContext) {
+        // 非数据查询 / 超出数据范围的拒答已携带各自的业务简介，无需再用 LLM 改写（
+        // 否则会把中文"无匹配数据集"改写为误导性的英文引导语）。
+        IntentDecision.BizStatus bizStatus = parseContext.getResponse().getBizStatus();
+        if (bizStatus == IntentDecision.BizStatus.NON_DATA_QUERY
+                || bizStatus == IntentDecision.BizStatus.OUT_OF_SCOPE) {
+            return false;
+        }
         ChatApp chatApp = parseContext.getAgent().getChatAppConfig().get(APP_KEY);
         return StringUtils.isNotBlank(parseContext.getResponse().getErrorMsg())
                 && Objects.nonNull(chatApp) && chatApp.isEnable();

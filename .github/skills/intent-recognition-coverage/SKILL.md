@@ -69,6 +69,8 @@ description: 为 SuperSonic 数据查询 Agent 新增前置意图识别与需求
   - `UNSUPPORTED`：真实无匹配、或以已检查授权范围内的证据确认无法满足；需跨数据集 JOIN/计算的需求单独标记为执行能力不支持；
   - `UNCERTAIN`：fallback 候选、低分候选、召回失败致候选为空、元数据不足、模型失败或歧义。
 - 全部 `UNSUPPORTED` 才拒答；部分支持时区分"可回答部分"与"无法确认/不支持部分"，不得静默丢弃需求。  
+- **遗留路径的空候选守卫**：即便 `INTENT_ANALYSIS` 未启用，`tryDecompose` 内 QUERY_DECOMPOSE 的 preserve 映射也已付出一次 map LLM 调用。因此在其 `candidates.size() < 2` 分支内新增：`candidates.isEmpty() && !mapResp.isDataSetRecallFailed()`（真实无匹配）→ 清除拆解警告并把 `bizStatus` 置为 `OUT_OF_SCOPE`、填 `agentIntro`/`dataScopeIntro`/`errorMsg`（"未找到与问题相关的数据集"），随后 `return isIntentIntercept(intentApp != null ? intentApp : decomposeApp)`，使无 INTENT_ANALYSIS 的老 agent 也能把"无匹配数据集"分流到拒答通道；仅当当前 `bizStatus` 为 `NONE`/`NEED_CLARIFICATION`（未形成更强的拒答状态）时才覆盖，对已有 `NON_DATA_QUERY`/`OUT_OF_SCOPE`/`PARTIAL` 不覆盖。
+- `ErrorMsgRewriteProcessor.accept` 增加守卫：`bizStatus` 为 `NON_DATA_QUERY` 或 `OUT_OF_SCOPE` 时返回 `false`（不再用 LLM 改写拒答类错误），避免把中文"无匹配数据集"改写成误导性的英文引导语。
 - 将 `SUPPORTED` 需求清单注入 `QUERY_DECOMPOSE` prompt 作为覆盖校验清单，检查拆解结果是否遗漏需求；不要在本节点和拆解节点各自独立生成最终子问题。  
   
 ### 3. 响应契约与前端  

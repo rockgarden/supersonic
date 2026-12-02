@@ -596,7 +596,8 @@ class NL2SQLParserTest {
         agent.setId(1);
         agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10,20]}]}");
         agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE,
-                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config)
+                        .intercept(true).build()));
         DataSetSchema schema = new DataSetSchema();
         schema.setDataSet(SchemaElement.builder().id(10L).dataSetId(10L).name("dataset").build());
         candidates.get(0).setDataSetSchema(schema);
@@ -630,15 +631,60 @@ class NL2SQLParserTest {
                         .queryId((long) i).build(), new ChatParseResp((long) i));
                 context.setAgent(agent);
                 context.setAgentEnabled(true);
-                assertEquals(Boolean.FALSE,
-                        ReflectionTestUtils.invokeMethod(parser, "tryDecompose", context));
+                Boolean result = (Boolean) ReflectionTestUtils.invokeMethod(
+                        parser, "tryDecompose", context);
                 if (i == 1) {
+                    assertEquals(Boolean.FALSE, result);
                     assertNull(context.getDecompositionWarning());
+                } else if (i == 3) {
+                    // 第四轮：map 返回空候选且 recallFailed=false → 真正无匹配数据集，
+                    // 拦截开启时 tryDecompose 返回 true 并分流到 OUT_OF_SCOPE 拒答，
+                    // 不再走旧兜底链路。
+                    assertEquals(Boolean.TRUE, result);
+                    assertNull(context.getDecompositionWarning());
+                    assertEquals(IntentDecision.BizStatus.OUT_OF_SCOPE,
+                            context.getResponse().getBizStatus());
                 } else {
+                    assertEquals(Boolean.FALSE, result);
                     assertNotNull(context.getDecompositionWarning());
                 }
             }
             verify(model, times(3)).generate(any(UserMessage.class));
+        }
+    }
+
+    /**
+     * 验证：QUERY_DECOMPOSE 发现真正无匹配数据集（空候选且 recallFailed=false），
+     * 但拦截开关关闭时，走旁路（返回 false），不产生 OUT_OF_SCOPE 拒答状态。
+     */
+    @Test
+    void bypassesNoMatchingDatasetGuardWhenInterceptionDisabled() {
+        ChatModelConfig config = ChatModelConfig.builder().provider("test")
+                .baseUrl("http://localhost").modelName("test").timeOut(10L).build();
+        Agent agent = new Agent();
+        agent.setId(5);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10,20]}]}");
+        agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE,
+                // intercept 保持 null → 回退全局参数，默认 false=旁路
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class)))
+                .thenReturn(new MapResp("question", new SchemaMapInfo(),
+                        Collections.emptyList()));
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.INTENT_ANALYSIS_INTERCEPT))
+                .thenReturn("false");
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            ParseContext context = new ParseContext(ChatParseReq.builder().queryText("问题")
+                    .queryId(99L).build(), new ChatParseResp(99L));
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+            assertEquals(Boolean.FALSE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryDecompose", context));
+            assertEquals(IntentDecision.BizStatus.NONE,
+                    context.getResponse().getBizStatus());
         }
     }
 

@@ -533,6 +533,36 @@ public class NL2SQLParser implements ChatQueryParser {
             if (candidates.size() < 2) {
                 log.info("QUERY_DECOMPOSE skipped: candidate count {} is outside supported range",
                         candidates.size());
+                if (candidates.isEmpty() && !mapResp.isDataSetRecallFailed()) {
+                    // 真正无匹配数据集：无候选且映射未失败 → 分流到 OUT_OF_SCOPE 拒答通道，
+                    // 避免落到旧兜底（top-1 伪造候选 + 错误 SQL）再由 ErrorMsgRewriteProcessor 改写。
+                    // 是否拦截按 per-agent/全局 intercept 解析（与 tryIntentAnalysis 一致）；
+                    // 关闭拦截时置回留空候选原路径，不产生更强的拒答状态。
+                    ChatApp intentApp = parseContext.getAgent().getChatAppConfig()
+                            .get(APP_KEY_INTENT_ANALYSIS);
+                    boolean intercept = isIntentIntercept(intentApp != null
+                            ? intentApp : decomposeApp);
+                    if (intercept) {
+                        IntentDecision.BizStatus current = parseContext.getResponse()
+                                .getBizStatus();
+                        if (current == null || current == IntentDecision.BizStatus.NONE
+                                || current == IntentDecision.BizStatus.NEED_CLARIFICATION) {
+                            parseContext.setDecompositionWarning(null);
+                            parseContext.getResponse().setBizStatus(
+                                    IntentDecision.BizStatus.OUT_OF_SCOPE);
+                            parseContext.getResponse().setAgentIntro(
+                                    buildAgentIntro(parseContext.getAgent()));
+                            parseContext.getResponse().setDataScopeIntro(
+                                    buildDataScopeIntro(parseContext.getAgent()));
+                            parseContext.getResponse().setErrorMsg(
+                                    "未找到与问题相关的数据集，已超出本助手的数据查询范围。");
+                        }
+                        return true;
+                    }
+                    log.warn("QUERY_DECOMPOSE found no matching dataset but interception is "
+                            + "disabled; continuing with the existing mapper fallback path");
+                    return false;
+                }
                 if (!candidates.isEmpty() && !candidates.get(0).isFallback()
                         && !checkDecomposeNecessity(parseContext, decomposeApp,
                         modelConfig, queryNLReq.getQueryText(), candidates)) {
