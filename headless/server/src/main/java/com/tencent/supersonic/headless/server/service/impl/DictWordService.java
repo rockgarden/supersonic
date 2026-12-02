@@ -34,7 +34,7 @@ public class DictWordService {
 
     public void loadDictWord() {
         List<DictWord> dictWords = getAllDictWords();
-        setPreDictWords(dictWords);
+        setPreDictWords(new ArrayList<>(dictWords));
         knowledgeBaseService.reloadAllData(dictWords);
     }
 
@@ -47,7 +47,7 @@ public class DictWordService {
             log.debug("Dictionary hasn't been reloaded.");
             return;
         }
-        setPreDictWords(dictWords);
+        setPreDictWords(new ArrayList<>(dictWords));
         knowledgeBaseService.reloadAllData(dictWords);
         long duration = System.currentTimeMillis() - startTime;
         log.info("Dictionary has been regularly reloaded in {} milliseconds", duration);

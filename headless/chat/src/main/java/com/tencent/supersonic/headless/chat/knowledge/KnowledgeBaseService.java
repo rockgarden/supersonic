@@ -143,12 +143,21 @@ public class KnowledgeBaseService {
         try {
             SearchService.clear();
 
+            // Copy caller-supplied list so appending dimValueAliasMap never mutates caller state
+            // (e.g. DictWordService.preDictWords, which would otherwise trigger reload every minute).
+            List<DictWord> allNatures =
+                    natures == null ? new ArrayList<>() : new ArrayList<>(natures);
             if (CollectionUtils.isNotEmpty(dimValueAliasMap)) {
-                for (Long dimId : dimValueAliasMap.keySet()) {
-                    natures.addAll(dimValueAliasMap.get(dimId));
+                synchronized (dimValueAliasMap) {
+                    for (Long dimId : dimValueAliasMap.keySet()) {
+                        List<DictWord> aliases = dimValueAliasMap.get(dimId);
+                        if (CollectionUtils.isNotEmpty(aliases)) {
+                            allNatures.addAll(aliases);
+                        }
+                    }
                 }
             }
-            updateSemanticKnowledgeInternal(natures);
+            updateSemanticKnowledgeInternal(allNatures);
         } finally {
             lock.writeLock().unlock();
         }
