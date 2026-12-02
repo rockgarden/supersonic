@@ -17,6 +17,8 @@ public class ParseResp implements Serializable {
     private List<SemanticParseInfo> selectedParses = Lists.newArrayList();
     private List<SubQuestionGroup> subQuestionGroups = Lists.newArrayList();
     private String decompositionStatus;
+    /** Agent 路由确认真实无匹配数据集，下游应跳过全字段兜底重试并路由至拒答通道。 */
+    private boolean noMatchingDataSet;
     private ParseTimeCostResp parseTimeCost = new ParseTimeCostResp();
 
     public enum ParseState {

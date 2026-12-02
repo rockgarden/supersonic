@@ -17,6 +17,7 @@ import com.tencent.supersonic.headless.api.pojo.SemanticSchema;
 import com.tencent.supersonic.headless.api.pojo.request.QueryNLReq;
 import com.tencent.supersonic.headless.chat.ChatQueryContext;
 import com.tencent.supersonic.headless.chat.knowledge.MetaEmbeddingService;
+import com.tencent.supersonic.headless.chat.parser.ParserConfig;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.model.input.Prompt;
 import dev.langchain4j.model.input.PromptTemplate;
@@ -59,8 +60,10 @@ public class AgentDataSetMapper extends BaseMapper {
 
     private static final Logger keyPipelineLog = LoggerFactory.getLogger("keyPipeline");
 
-    /** 代码级兜底候选分数：低于 SUPPORTED/UNCERTAIN 判定阈值，仅用于遗留（非 preserve）匹配流避免流程中断。 */
+    /** 代码级兜底候选分数：仅用于单数据集召回异常直通或紧急回滚开关开启时避免单数据集解析中断。 */
     private static final double FALLBACK_CANDIDATE_SCORE = 50.0;
+    /** 无明确匹配依据的分数上限（与评分规则 0~19 档及意图覆盖判定阈值对齐）。 */
+    static final double NO_MATCH_SCORE_THRESHOLD = 20.0;
 
     private static final String DATASET_MATCH_PROMPT = ""
             + "# 角色\n你是一名数据集路由分析师。根据用户查询和可用数据集列表，选择最可能支持回答查询的候选数据集。"
@@ -74,14 +77,15 @@ public class AgentDataSetMapper extends BaseMapper {
             + "\n6. 最多返回 4 个候选，按 score 从高到低排序。同分时，优先保留对查询关键指标、实体和过滤条件支持更明确的数据集；"
             + "仍无法区分时，按数据集列表中的原始顺序排列。"
             + "\n7. 仅返回列表中真实存在的数据集，每个 dataSetId 最多出现一次。dataSetId 和 dataSetName 必须与列表一致，不得编造。"
-            + "\n8. 可用列表非空时，至少返回 1 个候选。如果没有明确相关的数据集，选择相对最接近的一个，给出低分，"
-            + "并在 reason 中说明缺乏明确匹配依据。可用列表为空时返回 []。"
+            + "\n8. 如果查询包含多个子问题，只要其中任意子问题或核心指标在可用数据集中有明确对应的数据集，"
+            + "就必须返回对应的数据集，不要因其他子问题无匹配而整体返回 []。"
+            + "仅当查询中的全部需求在可用数据集中均无相关数据集，或可用列表为空时，才直接返回 []，不要强行凑数。"
             + "\n\n# 评分规则"
             + "\nscore 为 0～100 的整数，表示相对于当前查询的匹配程度，而非概率："
             + "\n- 80～100：核心指标或同义词、实体及业务领域高度匹配，主要条件有明确支持。"
             + "\n- 50～79：核心需求部分匹配，但指标、实体或主要条件存在差异或不确定性。"
             + "\n- 20～49：存在可说明的业务关联，但对核心需求的支持较弱。"
-            + "\n- 0～19：没有明确相关依据，仅作为非空兜底。"
+            + "\n- 0～19：没有明确相关依据，不应作为有效匹配。"
             + "\n分数应反映实际差异；不要为了制造分差而虚构依据。"
             + "\n\n# 输出格式"
             + "\n只输出 JSON 数组，不要输出 Markdown 或数组以外的解释。每个对象包含："
@@ -111,8 +115,8 @@ public class AgentDataSetMapper extends BaseMapper {
             + "\n5. 仅返回列表中真实存在的数据集，每个 dataSetId 最多出现一次，"
             + "dataSetId 和 dataSetName 必须与列表一致，不得虚构字段或跨数据集 JOIN。"
             + "\n6. 最多返回 4 个候选，按 score 从高到低排序。名额不足时优先保留覆盖不同需求的候选，"
-            + "并在 reason 中说明无法覆盖的需求或不确定性。可用列表非空但没有明确匹配时，"
-            + "选择相对最接近的一个，给出低分并说明缺乏明确匹配依据；列表为空时返回 []。"
+            + "并在 reason 中说明无法覆盖的需求或不确定性。如果没有任何数据集与查询存在明确语义关联，"
+            + "或可用列表为空，必须直接返回 []，不得凑数。"
             + "\n7. score 为 0～100 的整数，表示相对于当前查询的匹配程度而非概率；"
             + "reason 简要说明该候选对应的需求、依据和重要不确定性。"
             + "\n\n# 输出格式"
@@ -169,6 +173,8 @@ public class AgentDataSetMapper extends BaseMapper {
 
     @Override
     public void doMap(ChatQueryContext chatQueryContext) {
+        chatQueryContext.setNoMatchingDataSet(false);
+        chatQueryContext.setDataSetRecallFailed(false);
         String queryText = chatQueryContext.getRequest().getQueryText();
         if (StringUtils.isBlank(queryText)) {
             return;
@@ -182,8 +188,18 @@ public class AgentDataSetMapper extends BaseMapper {
         // Step 1: Use LLM to match datasets
         List<DataSetCandidate> candidates = matchDataSets(queryText, semanticSchema, chatQueryContext);
         if (CollectionUtils.isEmpty(candidates)) {
-            log.warn("No datasets matched by Agent for query: {}, recallFailed={}",
-                    queryText, chatQueryContext.isDataSetRecallFailed());
+            if (chatQueryContext.isNoMatchingDataSet()) {
+                // 确认真实无匹配时清除前置 EmbeddingMapper 的低质残留，并阻断后续非 Agent Mapper 污染
+                if (chatQueryContext.getMapInfo() != null
+                        && chatQueryContext.getMapInfo().getDataSetElementMatches() != null) {
+                    chatQueryContext.getMapInfo().getDataSetElementMatches().clear();
+                }
+                chatQueryContext.setAgentSelectedDataSetIds(null);
+                chatQueryContext.setDataSetCandidates(Collections.emptyList());
+            }
+            log.warn("No datasets matched by Agent for query: {}, noMatchingDataSet={}, recallFailed={}",
+                    queryText, chatQueryContext.isNoMatchingDataSet(),
+                    chatQueryContext.isDataSetRecallFailed());
             return;
         }
         log.info("Agent matched datasets: {}", candidates);
@@ -251,6 +267,7 @@ public class AgentDataSetMapper extends BaseMapper {
                     .map(DataSetCandidate::getDataSetId)
                     .filter(Objects::nonNull)
                     .collect(Collectors.toCollection(LinkedHashSet::new));
+            pruneMapInfoToDataSetIds(chatQueryContext.getMapInfo(), candidateIds);
             chatQueryContext.setAgentSelectedDataSetIds(candidateIds);
             log.info("Agent preserved all {} datasets for QUERY_DECOMPOSE", candidateIds.size());
         } else if (candidates.size() > 1) {
@@ -268,19 +285,17 @@ public class AgentDataSetMapper extends BaseMapper {
             boostBestDataset(bestDataSetId, chatQueryContext.getMapInfo());
 
             // Remove other datasets from mapInfo
-            Set<Long> toRemove = new HashSet<>(
-                    chatQueryContext.getMapInfo().getMatchedDataSetInfos());
-            toRemove.remove(bestDataSetId);
-            for (Long removeId : toRemove) {
-                chatQueryContext.getMapInfo().getDataSetElementMatches().remove(removeId);
-            }
+            pruneMapInfoToDataSetIds(chatQueryContext.getMapInfo(),
+                    Collections.singleton(bestDataSetId));
             // ★ 关键：写入 ChatQueryContext，让下游 HeuristicDataSetResolver 直接使用
             chatQueryContext.setAgentSelectedDataSetIds(Collections.singleton(bestDataSetId));
 
             log.info("Agent kept only dataset in mapInfo: {}", bestDataSetId);
         } else {
-            // ★ 候选只有 1 个时，也要记录，避免漏掉
+            // ★ 候选只有 1 个时，也要记录并清理前置 Mapper 的无关数据集残留
             hitDataSetId = candidates.get(0).getDataSetId();
+            pruneMapInfoToDataSetIds(chatQueryContext.getMapInfo(),
+                    Collections.singleton(hitDataSetId));
             chatQueryContext.setAgentSelectedDataSetIds(
                     Collections.singleton(hitDataSetId));
             log.info("Agent selected single dataset (no refine needed): {}", hitDataSetId);
@@ -388,6 +403,8 @@ public class AgentDataSetMapper extends BaseMapper {
             allDataSets = semanticSchema.getDataSets();
             if (CollectionUtils.isEmpty(allDataSets)) {
                 log.warn("No available datasets found in semanticSchema for query: {}", queryText);
+                context.setNoMatchingDataSet(true);
+                context.setDataSetRecallFailed(false);
                 return Collections.emptyList();
             }
 
@@ -483,25 +500,54 @@ public class AgentDataSetMapper extends BaseMapper {
             }
             context.setDataSetRecallFailed(recallFailed);
 
-            // 兜底只服务于遗留匹配流（preserveDataSetCandidates=false，避免单数据集解析全流程中断）。
-            // preserve 流（QUERY_DECOMPOSE / INTENT_ANALYSIS 的数据集召回）必须诚实返回空结果：
-            // 代码层伪造 top-1 候选会让"无匹配数据集"变成"有候选（低分）"，覆盖判定无法区分
-            // 真实不支持与召回失败，意图识别/拆解判断随之失效。
+            // 剔除"无明确相关依据"的低分凑数候选（score <= 20），避免混合问题中无关数据集混入下游
+            // QUERY_DECOMPOSE 捏造子问题；若原本即为空或剔除后为空（且 !recallFailed），
+            // 则判定为真实无匹配（noMatchingDataSet=true），严禁伪造代码级 top-1 候选。
+            if (!recallFailed) {
+                int beforeFilter = candidates.size();
+                List<DataSetCandidate> dropped = candidates.stream()
+                        .filter(candidate -> candidate.getScore() <= NO_MATCH_SCORE_THRESHOLD)
+                        .collect(Collectors.toList());
+                if (!dropped.isEmpty()) {
+                    candidates.removeIf(
+                            candidate -> candidate.getScore() <= NO_MATCH_SCORE_THRESHOLD);
+                    log.info("Filtered {} low-score dataset candidate(s) (score <= {}) for query '{}': {}",
+                            dropped.size(), NO_MATCH_SCORE_THRESHOLD, queryText,
+                            dropped.stream().map(c -> c.getDataSetId() + "(" + c.getScore() + ")")
+                                    .collect(Collectors.toList()));
+                }
+                if (candidates.isEmpty()) {
+                    log.info("LLM confirmed no matching dataset for query: '{}' "
+                                    + "(empty={}, allLowScore={}); returning empty without fallback",
+                            queryText, beforeFilter == 0, beforeFilter > 0);
+                    context.setNoMatchingDataSet(true);
+                    context.setDataSetRecallFailed(false);
+                    return Collections.emptyList();
+                }
+            }
+
+            // 召回失败（recallFailed=true）：
+            // - preserve 流诚实返回空结果供覆盖判定判 UNCERTAIN；
+            // - 多数据集默认关闭代码级 top-1 伪造，留空交由 EmbeddingMapper / KeywordMapper + HeuristicDataSetResolver 自然回退；
+            // - 单数据集（不存在错选风险）或开启紧急回滚开关 s2.mapper.agent.top1-fallback.enable=true 时允许回退首个数据集。
             if (CollectionUtils.isEmpty(candidates)) {
                 if (context.getRequest().isPreserveDataSetCandidates()) {
-                    log.warn("LLM matched no datasets for query: '{}' (preserve mode), "
+                    log.warn("Dataset recall failed for query: '{}' (preserve mode), "
                             + "returning empty candidates, no code-level fallback", queryText);
                     return candidates;
                 }
-                log.warn("LLM matched no datasets for query: '{}', applying code-level fallback to top-1 dataset", queryText);
-                SchemaElement fallbackDs = allDataSets.get(0);
-                DataSetCandidate fallback = new DataSetCandidate();
-                fallback.setDataSetId(fallbackDs.getDataSetId());
-                fallback.setDataSetName(fallbackDs.getName());
-                fallback.setScore(FALLBACK_CANDIDATE_SCORE);
-                fallback.setFallback(true);
-                fallback.setReason("Code-level fallback to default available dataset");
-                candidates.add(fallback);
+                if (allDataSets.size() == 1 || isTop1FallbackEnabled()) {
+                    log.warn("Dataset recall failed for query: '{}', applying fallback to dataset "
+                                    + "(singleDataSet={}, rollbackEnabled={})",
+                            queryText, allDataSets.size() == 1, isTop1FallbackEnabled());
+                    candidates.add(buildFallbackCandidate(allDataSets.get(0),
+                            "Code-level fallback to default available dataset"));
+                } else {
+                    log.warn("Dataset recall failed for query: '{}' across {} datasets; "
+                                    + "skipping top-1 fallback so heuristic mappers can handle it",
+                            queryText, allDataSets.size());
+                    return candidates;
+                }
             }
 
             candidates.sort((a, b) -> Double.compare(b.getScore(), a.getScore()));
@@ -510,19 +556,39 @@ public class AgentDataSetMapper extends BaseMapper {
         } catch (Exception e) {
             log.error("Error matching datasets with Agent", e);
             context.setDataSetRecallFailed(true);
+            context.setNoMatchingDataSet(false);
             if (CollectionUtils.isNotEmpty(allDataSets)
-                    && !context.getRequest().isPreserveDataSetCandidates()) {
-                log.warn("Applying code-level fallback to top-1 dataset after exception");
-                SchemaElement fallbackDs = allDataSets.get(0);
-                DataSetCandidate fallback = new DataSetCandidate();
-                fallback.setDataSetId(fallbackDs.getDataSetId());
-                fallback.setDataSetName(fallbackDs.getName());
-                fallback.setScore(FALLBACK_CANDIDATE_SCORE);
-                fallback.setFallback(true);
-                fallback.setReason("Exception fallback to default available dataset");
-                return Collections.singletonList(fallback);
+                    && !context.getRequest().isPreserveDataSetCandidates()
+                    && (allDataSets.size() == 1 || isTop1FallbackEnabled())) {
+                log.warn("Applying fallback to dataset after exception (singleDataSet={})",
+                        allDataSets.size() == 1);
+                return Collections.singletonList(buildFallbackCandidate(allDataSets.get(0),
+                        "Exception fallback to default available dataset"));
             }
             return Collections.emptyList();
+        }
+    }
+
+    private DataSetCandidate buildFallbackCandidate(SchemaElement fallbackDs, String reason) {
+        DataSetCandidate fallback = new DataSetCandidate();
+        fallback.setDataSetId(fallbackDs.getDataSetId());
+        fallback.setDataSetName(fallbackDs.getName());
+        fallback.setScore(FALLBACK_CANDIDATE_SCORE);
+        fallback.setFallback(true);
+        fallback.setReason(reason);
+        return fallback;
+    }
+
+    private boolean isTop1FallbackEnabled() {
+        try {
+            ParserConfig parserConfig = ContextUtils.getBean(ParserConfig.class);
+            if (parserConfig == null) {
+                return false;
+            }
+            String value = parserConfig.getParameterValue(ParserConfig.AGENT_TOP1_FALLBACK_ENABLE);
+            return value != null && value.equalsIgnoreCase("true");
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -911,6 +977,19 @@ public class AgentDataSetMapper extends BaseMapper {
         mapInfo.getMatchedElements(bestDataSetId).stream()
                 .filter(match -> SchemaElementType.DATASET.equals(match.getElement().getType()))
                 .forEach(match -> match.setSimilarity(Math.min(match.getSimilarity() + 0.15, 1.0)));
+    }
+
+    private void pruneMapInfoToDataSetIds(SchemaMapInfo mapInfo, Set<Long> keepDataSetIds) {
+        if (mapInfo == null || mapInfo.getDataSetElementMatches() == null) {
+            return;
+        }
+        Set<Long> toRemove = new HashSet<>(mapInfo.getMatchedDataSetInfos());
+        if (keepDataSetIds != null) {
+            toRemove.removeAll(keepDataSetIds);
+        }
+        for (Long removeId : toRemove) {
+            mapInfo.getDataSetElementMatches().remove(removeId);
+        }
     }
 
     // ==================== LLM invocation ====================

@@ -49,6 +49,12 @@ public class ChatQueryContext implements Serializable {
      */
     @JsonIgnore
     private boolean dataSetRecallFailed;
+    /**
+     * Agent 路由确认真实无匹配数据集（LLM 明确返回 [] 或全部真实候选分数不高于无匹配阈值，且召回未失败）。
+     * 置为 true 时阻断同链路后续 Mapper 写入与下游全字段重试，交由上层分流至 OUT_OF_SCOPE 拒答。
+     */
+    @JsonIgnore
+    private boolean noMatchingDataSet;
     @JsonIgnore
     private SemanticSchema semanticSchema;
     private ChatWorkflowState chatWorkflowState;

@@ -30,6 +30,11 @@ public abstract class BaseMapper implements SchemaMapper {
         if (!accept(chatQueryContext)) {
             return;
         }
+        if (chatQueryContext.isNoMatchingDataSet()) {
+            log.info("skip {} because AgentDataSetMapper confirmed no matching dataset",
+                    this.getClass().getSimpleName());
+            return;
+        }
 
         String simpleName = this.getClass().getSimpleName();
         long startTime = System.currentTimeMillis();

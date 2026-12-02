@@ -18,6 +18,8 @@ import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
 import com.tencent.supersonic.headless.api.pojo.DataSetCandidateInfo;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
+import com.tencent.supersonic.headless.api.pojo.SchemaElementMatch;
+import com.tencent.supersonic.headless.api.pojo.SchemaElementType;
 import com.tencent.supersonic.headless.api.pojo.SchemaMapInfo;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
 import com.tencent.supersonic.headless.api.pojo.SubQuestion;
@@ -1340,6 +1342,387 @@ class NL2SQLParserTest {
             assertEquals("本助手支持的数据集：访问数据、数据集 20"
                     + "。可基于这些数据集的指标与维度进行查询。",
                     parser.buildDataScopeIntro(agent));
+        }
+    }
+
+    /**
+     * 验证 parseAgent 路径（单数据集/未开 QUERY_DECOMPOSE）：当 AgentDataSetMapper 确认
+     * 真实无匹配（ParseResp.noMatchingDataSet=true）时，直接分流到 OUT_OF_SCOPE，
+     * 严禁触发 MapModeEnum.ALL 二次全量兜底重试。
+     */
+    @Test
+    void parseAgentRoutesNoMatchingDatasetToOutOfScopeWithoutAllModeRetry() {
+        Agent agent = new Agent();
+        agent.setId(21);
+        agent.setName("销售助手");
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10]}]}");
+        agent.setChatAppConfig(Collections.emptyMap());
+
+        ParseResp noMatchResp = new ParseResp("How many taxis are in Hangzhou?");
+        noMatchResp.setState(ParseResp.ParseState.FAILED);
+        noMatchResp.setNoMatchingDataSet(true);
+        noMatchResp.setErrorMsg("未找到与问题相关的数据集，已超出本助手的数据查询范围。");
+
+        ChatLayerService chatLayerService = mock(ChatLayerService.class);
+        when(chatLayerService.parse(any(QueryNLReq.class))).thenReturn(noMatchResp);
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.NO_MATCH_DATASET_REJECT_ENABLE))
+                .thenReturn("true");
+        DataSetService dataSetService = mock(DataSetService.class);
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class))
+                    .thenReturn(chatLayerService);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            beans.when(() -> ContextUtils.getBean(DataSetService.class)).thenReturn(dataSetService);
+
+            ParseContext context = new ParseContext(
+                    ChatParseReq.builder().queryText("How many taxis are in Hangzhou?")
+                            .queryId(201L).build(),
+                    new ChatParseResp(201L));
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+
+            parser.parseAgent(context);
+
+            assertEquals(IntentDecision.BizStatus.OUT_OF_SCOPE,
+                    context.getResponse().getBizStatus());
+            assertNotNull(context.getResponse().getAgentIntro());
+            assertNotNull(context.getResponse().getDataScopeIntro());
+            // 仅调用一次 parse，未进入 LLM 阶段及 MapModeEnum.ALL 二次重试
+            verify(chatLayerService, times(1)).parse(any(QueryNLReq.class));
+        }
+    }
+
+    /**
+     * 验证 tryDecompose 收到低分无匹配（noMatchingDataSet=true）时路由到 OUT_OF_SCOPE；
+     * 而当原始候选非空但因 schema 缺失或越权被过滤为空时，不误判为 OUT_OF_SCOPE。
+     */
+    @Test
+    void tryDecomposeDistinguishesNoMatchFlagFromFilteredEmptyCandidates() {
+        ChatModelConfig config = modelConfig(10L);
+        Agent agent = new Agent();
+        agent.setId(22);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10,20]}]}");
+        agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+
+        MapResp noMatchMap = new MapResp("question", new SchemaMapInfo(), Collections.emptyList());
+        noMatchMap.setNoMatchingDataSet(true);
+
+        // 原始候选非空，但 dataSetId=999 不在 allowedDataSetIds 中 → 过滤后变空，不能误判 OUT_OF_SCOPE
+        DataSetCandidateInfo outOfAuth = candidate(999L);
+        MapResp filteredEmptyMap = new MapResp("question", new SchemaMapInfo(),
+                Collections.singletonList(outOfAuth));
+
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class)))
+                .thenReturn(noMatchMap)
+                .thenReturn(filteredEmptyMap);
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.NO_MATCH_DATASET_REJECT_ENABLE))
+                .thenReturn("true");
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+
+            ParseContext noMatchCtx = new ParseContext(ChatParseReq.builder()
+                    .queryText("杭州有多少辆出租车").queryId(301L).build(), new ChatParseResp(301L));
+            noMatchCtx.setAgent(agent);
+            noMatchCtx.setAgentEnabled(true);
+            assertEquals(Boolean.TRUE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryDecompose", noMatchCtx));
+            assertEquals(IntentDecision.BizStatus.OUT_OF_SCOPE,
+                    noMatchCtx.getResponse().getBizStatus());
+
+            ParseContext filteredCtx = new ParseContext(ChatParseReq.builder()
+                    .queryText("查询越权数据集").queryId(302L).build(), new ChatParseResp(302L));
+            filteredCtx.setAgent(agent);
+            filteredCtx.setAgentEnabled(true);
+            assertEquals(Boolean.FALSE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryDecompose", filteredCtx));
+            assertEquals(IntentDecision.BizStatus.NONE,
+                    filteredCtx.getResponse().getBizStatus());
+        }
+    }
+
+    /**
+     * 验证 PARTIAL 状态下 tryDecompose 遇到真实无匹配时不覆盖 PARTIAL 且不错误返回 true 短路。
+     */
+    @Test
+    void tryDecomposeDoesNotShortCircuitWhenBizStatusIsPartial() {
+        ChatModelConfig config = modelConfig(10L);
+        Agent agent = new Agent();
+        agent.setId(23);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10,20]}]}");
+        agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+
+        MapResp noMatchMap = new MapResp("question", new SchemaMapInfo(), Collections.emptyList());
+        noMatchMap.setNoMatchingDataSet(true);
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class))).thenReturn(noMatchMap);
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.NO_MATCH_DATASET_REJECT_ENABLE))
+                .thenReturn("true");
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+
+            ChatParseResp resp = new ChatParseResp(303L);
+            resp.setBizStatus(IntentDecision.BizStatus.PARTIAL);
+            ParseContext context = new ParseContext(ChatParseReq.builder()
+                    .queryText("销售额和杭州出租车数").queryId(303L).build(), resp);
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+
+            assertEquals(Boolean.FALSE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryDecompose", context));
+            assertEquals(IntentDecision.BizStatus.PARTIAL,
+                    context.getResponse().getBizStatus());
+        }
+    }
+
+    /**
+     * 验证 parseAgent 重建 ChatParseResp 时保留前置意图分析写入的 bizStatus（例如旁路 OUT_OF_SCOPE），
+     * 避免下游 ErrorMsgRewriteProcessor 守卫因状态被清空而失效。
+     */
+    @Test
+    void parseAgentPreservesExistingBizStatusAcrossLlmRespRebuild() {
+        Agent agent = new Agent();
+        agent.setId(24);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10]}]}");
+        agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_INTENT_ANALYSIS,
+                ChatApp.builder().enable(true).intercept(false).build()));
+
+        ParseResp initialFailed = new ParseResp("query");
+        initialFailed.setState(ParseResp.ParseState.FAILED);
+        ParseResp llmNoMatch = new ParseResp("query");
+        llmNoMatch.setState(ParseResp.ParseState.FAILED);
+        llmNoMatch.setNoMatchingDataSet(true);
+
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.parse(any(QueryNLReq.class)))
+                .thenReturn(initialFailed)
+                .thenReturn(llmNoMatch);
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_SHOW_COUNT)).thenReturn("3");
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_EXEMPLAR_RECALL_NUMBER))
+                .thenReturn("5");
+        ExemplarServiceImpl exemplarService = mock(ExemplarServiceImpl.class);
+        when(exemplarService.recallExemplars(any(), any(), eq(5)))
+                .thenReturn(Collections.emptyList());
+        EmbeddingConfig embeddingConfig = mock(EmbeddingConfig.class);
+        when(embeddingConfig.getMemoryCollectionName(24)).thenReturn("agent_24");
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            beans.when(() -> ContextUtils.getBean(ExemplarServiceImpl.class))
+                    .thenReturn(exemplarService);
+            beans.when(() -> ContextUtils.getBean(EmbeddingConfig.class))
+                    .thenReturn(embeddingConfig);
+
+            ChatParseResp resp = new ChatParseResp(304L);
+            resp.setBizStatus(IntentDecision.BizStatus.OUT_OF_SCOPE);
+            resp.setAgentIntro("销售助手");
+            resp.setDataScopeIntro("本助手支持的数据集：销售数据");
+            ParseContext context = new ParseContext(ChatParseReq.builder()
+                    .queryText("query").queryId(304L).build(), resp);
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+
+            parser.parseAgent(context);
+
+            assertEquals(IntentDecision.BizStatus.OUT_OF_SCOPE,
+                    context.getResponse().getBizStatus());
+            assertEquals("销售助手", context.getResponse().getAgentIntro());
+            assertEquals("本助手支持的数据集：销售数据",
+                    context.getResponse().getDataScopeIntro());
+            // LLM 阶段收到 noMatchingDataSet=true，不再触发第 3 次 MapModeEnum.ALL 重试
+            verify(service, times(2)).parse(any(QueryNLReq.class));
+        }
+    }
+
+    /**
+     * 验证拒答关闭（旁路）时，parseAgent 阶段 1 确认 noMatchingDataSet=true 后直接返回 FAILED，
+     * 不再重复进入阶段 2 重跑 EmbeddingMapper + AgentDataSetMapper。
+     */
+    @Test
+    void parseAgentSkipsStage2WhenNoMatchingDatasetEvenInBypassMode() {
+        Agent agent = new Agent();
+        agent.setId(25);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[3]}]}");
+        agent.setChatAppConfig(Collections.emptyMap());
+
+        ParseResp noMatchResp = new ParseResp("杭州有多少辆出租车？");
+        noMatchResp.setState(ParseResp.ParseState.FAILED);
+        noMatchResp.setNoMatchingDataSet(true);
+        noMatchResp.setErrorMsg("未找到与问题相关的数据集，已超出本助手的数据查询范围。");
+
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.parse(any(QueryNLReq.class))).thenReturn(noMatchResp);
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.NO_MATCH_DATASET_REJECT_ENABLE))
+                .thenReturn("false");
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+
+            ParseContext context = new ParseContext(ChatParseReq.builder()
+                    .queryText("杭州有多少辆出租车？").queryId(305L).build(), new ChatParseResp(305L));
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+
+            parser.parseAgent(context);
+
+            assertEquals(ParseResp.ParseState.FAILED, context.getResponse().getState());
+            assertEquals(IntentDecision.BizStatus.NONE, context.getResponse().getBizStatus());
+            assertEquals("未找到与问题相关的数据集，已超出本助手的数据查询范围。",
+                    context.getResponse().getErrorMsg());
+            // 仅调用阶段 1 一次 parse，不重复进入阶段 2
+            verify(service, times(1)).parse(any(QueryNLReq.class));
+        }
+    }
+
+    /**
+     * 验证拒答关闭（旁路）且启用 QUERY_DECOMPOSE 时，tryDecompose 已确认真实无匹配后，
+     * parseAgent 直接返回 FAILED，不再额外调用阶段 1 / 阶段 2 的 chatLayerService.parse。
+     */
+    @Test
+    void parseAgentSkipsLegacyParseWhenTryDecomposeAlreadyConfirmedNoMatchInBypassMode() {
+        ChatModelConfig config = modelConfig(10L);
+        Agent agent = new Agent();
+        agent.setId(26);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[1,2,3]}]}");
+        agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+
+        MapResp noMatchMap = new MapResp("杭州有多少辆出租车？", new SchemaMapInfo(),
+                Collections.emptyList());
+        noMatchMap.setNoMatchingDataSet(true);
+
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class))).thenReturn(noMatchMap);
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.NO_MATCH_DATASET_REJECT_ENABLE))
+                .thenReturn("false");
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+
+            ParseContext context = new ParseContext(ChatParseReq.builder()
+                    .queryText("杭州有多少辆出租车？").queryId(306L).build(), new ChatParseResp(306L));
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+
+            parser.parseAgent(context);
+
+            assertEquals(ParseResp.ParseState.FAILED, context.getResponse().getState());
+            assertEquals(IntentDecision.BizStatus.NONE, context.getResponse().getBizStatus());
+            assertNull(context.getDecompositionWarning());
+            assertEquals("未找到与问题相关的数据集，已超出本助手的数据查询范围。",
+                    context.getResponse().getErrorMsg());
+            verify(service, times(1)).map(any(QueryNLReq.class));
+            verify(service, times(0)).parse(any(QueryNLReq.class));
+        }
+    }
+
+    /**
+     * 回归验证：混合问题在 QUERY_DECOMPOSE 映射仅保留 1 个有效高分数据集（如访问次数 score=85）
+     * 且拆解必要性判定返回 true 后回退 parseAgent 时：
+     * 1) parseAgent 阶段 1 直接复用 tryDecompose 已命中的单数据集映射，不再重复调用 chatLayerService.parse 做路由；
+     * 2) 阶段 2 仅携带该数据集的 selectedParseInfo 与 dataSetIds={1} 进入 NL2SQL，返回 COMPLETED 且保留拆解告警，
+     *    不会被错误拦截为 OUT_OF_SCOPE。
+     */
+    @Test
+    void parseAgentReusesSingleCandidateFromTryDecomposeForMixedQuery() {
+        ChatModelConfig config = modelConfig(10L);
+        Agent agent = new Agent();
+        agent.setId(27);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[1,2,3]}]}");
+        agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+
+        DataSetCandidateInfo visitsCandidate = candidate(1L);
+        visitsCandidate.setDataSetName("超音数数据集");
+        visitsCandidate.setScore(85.0);
+        visitsCandidate.setFallback(false);
+        DataSetSchema visitsSchema = new DataSetSchema();
+        visitsSchema.setDataSet(SchemaElement.builder().id(1L).dataSetId(1L)
+                .name("超音数数据集").bizName("s2").type(SchemaElementType.DATASET).build());
+        visitsCandidate.setDataSetSchema(visitsSchema);
+        SchemaElementMatch metricMatch = SchemaElementMatch.builder()
+                .element(SchemaElement.builder().id(101L).dataSetId(1L).name("访问次数")
+                        .bizName("pv").type(SchemaElementType.METRIC).build())
+                .word("访问次数").detectWord("访问次数").similarity(1.0).build();
+        visitsCandidate.setElementMatches(Collections.singletonList(metricMatch));
+
+        SchemaMapInfo mapInfo = new SchemaMapInfo();
+        mapInfo.setMatchedElements(1L, Collections.singletonList(metricMatch));
+        MapResp singleMatchMap = new MapResp("最近7天访问次数是多少？顺便查下杭州有多少辆出租车？",
+                mapInfo, Collections.singletonList(visitsCandidate));
+
+        SemanticParseInfo sqlParseInfo = new SemanticParseInfo();
+        sqlParseInfo.setDataSet(visitsCandidate.getDataSetSchema().getDataSet());
+        sqlParseInfo.setElementMatches(Collections.singletonList(metricMatch));
+        ParseResp completedResp = new ParseResp("最近7天访问次数是多少？顺便查下杭州有多少辆出租车？");
+        completedResp.setState(ParseResp.ParseState.COMPLETED);
+        completedResp.setSelectedParses(Collections.singletonList(sqlParseInfo));
+
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class))).thenReturn(singleMatchMap);
+        ArgumentCaptor<QueryNLReq> parseReqCaptor = ArgumentCaptor.forClass(QueryNLReq.class);
+        when(service.parse(parseReqCaptor.capture())).thenReturn(completedResp);
+
+        ChatLanguageModel necessityModel = mock(ChatLanguageModel.class);
+        when(necessityModel.generate(any(UserMessage.class))).thenReturn(
+                Response.from(AiMessage.from(
+                        "{\"needs_decompose\":true,\"reason\":\"包含超出范围的杭州出租车子问题\"}")));
+        ExemplarServiceImpl exemplarService = mock(ExemplarServiceImpl.class);
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_EXEMPLAR_RECALL_NUMBER))
+                .thenReturn("0");
+        EmbeddingConfig embeddingConfig = mock(EmbeddingConfig.class);
+        when(embeddingConfig.getText2sqlCollectionName()).thenReturn("test_collection");
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            beans.when(() -> ContextUtils.getBean(ExemplarServiceImpl.class))
+                    .thenReturn(exemplarService);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            beans.when(() -> ContextUtils.getBean(EmbeddingConfig.class))
+                    .thenReturn(embeddingConfig);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(necessityModel);
+
+            ParseContext context = new ParseContext(ChatParseReq.builder()
+                    .queryText("最近7天访问次数是多少？顺便查下杭州有多少辆出租车？").queryId(307L).build(),
+                    new ChatParseResp(307L));
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+
+            parser.parse(context);
+
+            assertEquals(ParseResp.ParseState.COMPLETED, context.getResponse().getState());
+            assertEquals(IntentDecision.BizStatus.NONE, context.getResponse().getBizStatus());
+            assertEquals(1, context.getResponse().getSelectedParses().size());
+            assertEquals(1L, context.getResponse().getSelectedParses().get(0).getDataSetId());
+            assertNotNull(context.getResponse().getDecompositionWarning());
+            assertFalse(context.getResponse().getDecompositionWarning().isEmpty());
+            // 仅调用阶段 2 一次 parse（跳过了阶段 1 重复映射），且携带单数据集 selectedParseInfo 与 dataSetIds={1}
+            verify(service, times(1)).map(any(QueryNLReq.class));
+            verify(service, times(1)).parse(any(QueryNLReq.class));
+            QueryNLReq stage2Req = parseReqCaptor.getValue();
+            assertNotNull(stage2Req.getSelectedParseInfo());
+            assertEquals(1L, stage2Req.getSelectedParseInfo().getDataSetId());
+            assertEquals(1, stage2Req.getSelectedParseInfo().getElementMatches().size());
+            assertEquals(Collections.singleton(1L), stage2Req.getDataSetIds());
         }
     }
 }

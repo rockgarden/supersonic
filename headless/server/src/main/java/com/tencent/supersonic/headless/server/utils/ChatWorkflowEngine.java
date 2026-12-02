@@ -53,7 +53,13 @@ public class ChatWorkflowEngine {
             switch (queryCtx.getChatWorkflowState()) {
                 case MAPPING:
                     performMapping(queryCtx);
-                    if (queryCtx.getMapInfo().isEmpty()) {
+                    if (queryCtx.isNoMatchingDataSet()) {
+                        parseResult.setNoMatchingDataSet(true);
+                        parseResult.setState(ParseResp.ParseState.FAILED);
+                        parseResult.setErrorMsg(
+                                "未找到与问题相关的数据集，已超出本助手的数据查询范围。");
+                        queryCtx.setChatWorkflowState(ChatWorkflowState.FINISHED);
+                    } else if (queryCtx.getMapInfo().isEmpty()) {
                         parseResult.setState(ParseResp.ParseState.FAILED);
                         parseResult.setErrorMsg(
                                 "No semantic entities can be mapped against user question.");

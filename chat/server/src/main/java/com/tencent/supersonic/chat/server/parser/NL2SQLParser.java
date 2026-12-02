@@ -248,7 +248,7 @@ public class NL2SQLParser implements ChatQueryParser {
             queryNLReq.setSelectedParseInfo(Objects.nonNull(userSelectParse) ? userSelectParse
                     : (CollectionUtils.isNotEmpty(parseContext.getResponse().getSelectedParses())
                             ? parseContext.getResponse().getSelectedParses().get(0) : null));
-            parseContext.setResponse(new ChatParseResp(parseContext.getResponse().getQueryId()));
+            parseContext.setResponse(newRespPreservingIntent(parseContext.getResponse()));
 
             rewriteMultiTurn(parseContext, queryNLReq);
             addDynamicExemplars(parseContext, queryNLReq);
@@ -312,36 +312,69 @@ public class NL2SQLParser implements ChatQueryParser {
         if (tryDecompose(parseContext)) {
             return;
         }
+        // 前置拆解映射已确认真实无匹配但拒答关闭（旁路）：直接以 FAILED 结束，
+        // 避免在阶段 1 和阶段 2 重复执行 EmbeddingMapper + AgentDataSetMapper。
+        if (parseContext.isNoMatchingDataSet()
+                && parseContext.getResponse().getBizStatus() != IntentDecision.BizStatus.PARTIAL) {
+            parseContext.setDecompositionWarning(null);
+            parseContext.getResponse().setState(ParseResp.ParseState.FAILED);
+            parseContext.getResponse().setErrorMsg("未找到与问题相关的数据集，已超出本助手的数据查询范围。");
+            return;
+        }
         List<SemanticParseInfo> allParses = Lists.newArrayList();
         if (Objects.isNull(parseContext.getRequest().getSelectedParse())) {
-            QueryNLReq queryNLReq = QueryReqConverter.buildQueryNLReq(parseContext);
-            queryNLReq.setText2SQLType(Text2SQLType.ONLY_RULE);
-            if (parseContext.enableLLM()) {
-                queryNLReq.setText2SQLType(Text2SQLType.NONE);
-            }
-            Set<Long> requestedDatasets = queryNLReq.getDataSetIds();
-            List<SemanticParseInfo> candidateParses = Lists.newArrayList();
-            queryNLReq.setDataSetIds(requestedDatasets);
-            ChatParseResp parseResp = new ChatParseResp(parseContext.getRequest().getQueryId());
+            SemanticParseInfo decomposeMatchedParse = parseContext.getDecomposeMatchedParse();
+            if (parseContext.enableLLM() && decomposeMatchedParse != null
+                    && CollectionUtils.isNotEmpty(decomposeMatchedParse.getElementMatches())) {
+                log.info("Reusing QUERY_DECOMPOSE single-dataset mapping (dataSetId={}) "
+                        + "in parseAgent Stage 1", decomposeMatchedParse.getDataSetId());
+                parseContext.getResponse().setSelectedParses(
+                        Lists.newArrayList(decomposeMatchedParse));
+                allParses.add(decomposeMatchedParse);
+            } else {
+                QueryNLReq queryNLReq = QueryReqConverter.buildQueryNLReq(parseContext);
+                queryNLReq.setText2SQLType(Text2SQLType.ONLY_RULE);
+                if (parseContext.enableLLM()) {
+                    queryNLReq.setText2SQLType(Text2SQLType.NONE);
+                }
+                Set<Long> requestedDatasets = queryNLReq.getDataSetIds();
+                List<SemanticParseInfo> candidateParses = Lists.newArrayList();
+                queryNLReq.setDataSetIds(requestedDatasets);
+                ChatParseResp parseResp = new ChatParseResp(parseContext.getRequest().getQueryId());
 
-            doParse(queryNLReq, parseResp);
-            // for one dataset select the top 1 parse after sorting
-            SemanticParseInfo.sort(parseResp.getSelectedParses());
-            if(!parseResp.getSelectedParses().isEmpty()) {
-                candidateParses.add(parseResp.getSelectedParses().get(0));
-            }
-           // candidateParses.add(parseResp.getSelectedParses().get(0));
-            ParserConfig parserConfig = ContextUtils.getBean(ParserConfig.class);
-            int parserShowCount =
-                    Integer.parseInt(parserConfig.getParameterValue(PARSER_SHOW_COUNT));
-            SemanticParseInfo.sort(candidateParses);
-            candidateParses.sort(Comparator.comparingDouble(SemanticParseInfo::getScore).reversed());
-            parseContext.getResponse().setSelectedParses(
-                    candidateParses.subList(0, Math.min(parserShowCount, candidateParses.size())));
-            allParses.addAll(candidateParses);
-            if (parseContext.getResponse().getSelectedParses().isEmpty()) {
-                parseContext.getResponse().setState(ParseResp.ParseState.FAILED);
-                parseContext.getResponse().setErrorMsg(parseResp.getErrorMsg());
+                ParseResp initialParseResp = doParse(queryNLReq, parseResp);
+                if (initialParseResp != null && initialParseResp.isNoMatchingDataSet()
+                        && !hasPendingMultiTurnRewrite(parseContext)) {
+                    if (shouldRejectNoMatchingDataset(parseContext.getAgent())
+                            && applyOutOfScopeRejection(parseContext)) {
+                        return;
+                    }
+                    if (parseContext.getResponse().getBizStatus() != IntentDecision.BizStatus.PARTIAL) {
+                        parseContext.getResponse().setState(ParseResp.ParseState.FAILED);
+                        parseContext.getResponse().setErrorMsg(StringUtils.defaultIfBlank(
+                                initialParseResp.getErrorMsg(),
+                                "未找到与问题相关的数据集，已超出本助手的数据查询范围。"));
+                        return;
+                    }
+                }
+                // for one dataset select the top 1 parse after sorting
+                SemanticParseInfo.sort(parseResp.getSelectedParses());
+                if(!parseResp.getSelectedParses().isEmpty()) {
+                    candidateParses.add(parseResp.getSelectedParses().get(0));
+                }
+               // candidateParses.add(parseResp.getSelectedParses().get(0));
+                ParserConfig parserConfig = ContextUtils.getBean(ParserConfig.class);
+                int parserShowCount =
+                        Integer.parseInt(parserConfig.getParameterValue(PARSER_SHOW_COUNT));
+                SemanticParseInfo.sort(candidateParses);
+                candidateParses.sort(Comparator.comparingDouble(SemanticParseInfo::getScore).reversed());
+                parseContext.getResponse().setSelectedParses(
+                        candidateParses.subList(0, Math.min(parserShowCount, candidateParses.size())));
+                allParses.addAll(candidateParses);
+                if (parseContext.getResponse().getSelectedParses().isEmpty()) {
+                    parseContext.getResponse().setState(ParseResp.ParseState.FAILED);
+                    parseContext.getResponse().setErrorMsg(parseResp.getErrorMsg());
+                }
             }
         }
 
@@ -376,13 +409,28 @@ public class NL2SQLParser implements ChatQueryParser {
             queryNLReq.setSelectedParseInfo(Objects.nonNull(userSelectParse) ? userSelectParse
                     : (CollectionUtils.isNotEmpty(parseContext.getResponse().getSelectedParses())
                             ? parseContext.getResponse().getSelectedParses().get(0) : null));
-            parseContext.setResponse(new ChatParseResp(parseContext.getResponse().getQueryId()));
+            if (Objects.isNull(userSelectParse)
+                    && parseContext.getDecomposeMatchedParse() != null
+                    && parseContext.getDecomposeMatchedParse().getDataSetId() != null) {
+                queryNLReq.setDataSetIds(Collections.singleton(
+                        parseContext.getDecomposeMatchedParse().getDataSetId()));
+            }
+            parseContext.setResponse(newRespPreservingIntent(parseContext.getResponse()));
 
             if (!parseContext.isSkipRewriteMultiTurn()) {
                 rewriteMultiTurn(parseContext, queryNLReq);
             }
             addDynamicExemplars(parseContext, queryNLReq);
-            doParse(queryNLReq, parseContext.getResponse());
+            ParseResp llmParseResp = doParse(queryNLReq, parseContext.getResponse());
+
+            // Agent 路由确认真实无匹配数据集时，严禁触发 MapModeEnum.ALL 变相全量兜底
+            if (llmParseResp != null && llmParseResp.isNoMatchingDataSet()) {
+                if (parseContext.getDecomposeMatchedParse() == null
+                        && shouldRejectNoMatchingDataset(parseContext.getAgent())) {
+                    applyOutOfScopeRejection(parseContext);
+                }
+                return;
+            }
 
             // try again with all semantic fields passed to LLM
             if (parseContext.getResponse().getState().equals(ParseResp.ParseState.FAILED)) {
@@ -411,7 +459,7 @@ public class NL2SQLParser implements ChatQueryParser {
 
     }
 
-    private void doParse(QueryNLReq req, ChatParseResp resp) {
+    private ParseResp doParse(QueryNLReq req, ChatParseResp resp) {
         ChatLayerService chatLayerService = ContextUtils.getBean(ChatLayerService.class);
         ParseResp parseResp = chatLayerService.parse(req);
         if (parseResp.getState().equals(ParseResp.ParseState.COMPLETED)) {
@@ -420,6 +468,28 @@ public class NL2SQLParser implements ChatQueryParser {
         resp.setState(parseResp.getState());
         resp.setParseTimeCost(parseResp.getParseTimeCost());
         resp.setErrorMsg(parseResp.getErrorMsg());
+        return parseResp;
+    }
+
+    private boolean hasPendingMultiTurnRewrite(ParseContext parseContext) {
+        if (!parseContext.enableLLM() || parseContext.isSkipRewriteMultiTurn()
+                || parseContext.getAgent() == null
+                || parseContext.getAgent().getChatAppConfig() == null) {
+            return false;
+        }
+        ChatApp multiTurnApp = parseContext.getAgent().getChatAppConfig().get(APP_KEY_MULTI_TURN);
+        return multiTurnApp != null && multiTurnApp.isEnable();
+    }
+
+    private ChatParseResp newRespPreservingIntent(ChatParseResp previous) {
+        ChatParseResp next = new ChatParseResp(previous == null ? null : previous.getQueryId());
+        if (previous != null) {
+            next.setBizStatus(previous.getBizStatus());
+            next.setAgentIntro(previous.getAgentIntro());
+            next.setDataScopeIntro(previous.getDataScopeIntro());
+            next.setRequirementCoverages(previous.getRequirementCoverages());
+        }
+        return next;
     }
 
     private void rewriteMultiTurn(ParseContext parseContext, QueryNLReq queryNLReq) {
@@ -517,7 +587,23 @@ public class NL2SQLParser implements ChatQueryParser {
 
             ChatLayerService chatLayerService = ContextUtils.getBean(ChatLayerService.class);
             MapResp mapResp = chatLayerService.map(queryNLReq);
-            List<DataSetCandidateInfo> candidates = mapResp.getDataSetCandidates().stream()
+            List<DataSetCandidateInfo> rawCandidates = mapResp.getDataSetCandidates() == null
+                    ? Collections.emptyList() : mapResp.getDataSetCandidates();
+            boolean genuinelyNoMatch = !mapResp.isDataSetRecallFailed()
+                    && (mapResp.isNoMatchingDataSet() || rawCandidates.isEmpty());
+            if (genuinelyNoMatch) {
+                log.info("QUERY_DECOMPOSE skipped: genuine no-matching-dataset "
+                                + "(noMatchingDataSet={}, rawCandidatesEmpty={})",
+                        mapResp.isNoMatchingDataSet(), rawCandidates.isEmpty());
+                if (shouldRejectNoMatchingDataset(parseContext.getAgent())) {
+                    return applyOutOfScopeRejection(parseContext);
+                }
+                log.warn("QUERY_DECOMPOSE found no matching dataset but rejection is "
+                        + "disabled; skipping redundant legacy dataset routing");
+                parseContext.setNoMatchingDataSet(true);
+                return false;
+            }
+            List<DataSetCandidateInfo> candidates = rawCandidates.stream()
                     .filter(candidate -> candidate != null && candidate.getDataSetId() != null
                             && (CollectionUtils.isEmpty(allowedDataSetIds)
                             || allowedDataSetIds.contains(candidate.getDataSetId()))
@@ -533,40 +619,25 @@ public class NL2SQLParser implements ChatQueryParser {
             if (candidates.size() < 2) {
                 log.info("QUERY_DECOMPOSE skipped: candidate count {} is outside supported range",
                         candidates.size());
-                if (candidates.isEmpty() && !mapResp.isDataSetRecallFailed()) {
-                    // 真正无匹配数据集：无候选且映射未失败 → 分流到 OUT_OF_SCOPE 拒答通道，
-                    // 避免落到旧兜底（top-1 伪造候选 + 错误 SQL）再由 ErrorMsgRewriteProcessor 改写。
-                    // 是否拦截按 per-agent/全局 intercept 解析（与 tryIntentAnalysis 一致）；
-                    // 关闭拦截时置回留空候选原路径，不产生更强的拒答状态。
-                    ChatApp intentApp = parseContext.getAgent().getChatAppConfig()
-                            .get(APP_KEY_INTENT_ANALYSIS);
-                    boolean intercept = isIntentIntercept(intentApp != null
-                            ? intentApp : decomposeApp);
-                    if (intercept) {
-                        IntentDecision.BizStatus current = parseContext.getResponse()
-                                .getBizStatus();
-                        if (current == null || current == IntentDecision.BizStatus.NONE
-                                || current == IntentDecision.BizStatus.NEED_CLARIFICATION) {
-                            parseContext.setDecompositionWarning(null);
-                            parseContext.getResponse().setBizStatus(
-                                    IntentDecision.BizStatus.OUT_OF_SCOPE);
-                            parseContext.getResponse().setAgentIntro(
-                                    buildAgentIntro(parseContext.getAgent()));
-                            parseContext.getResponse().setDataScopeIntro(
-                                    buildDataScopeIntro(parseContext.getAgent()));
-                            parseContext.getResponse().setErrorMsg(
-                                    "未找到与问题相关的数据集，已超出本助手的数据查询范围。");
-                        }
-                        return true;
+                if (!candidates.isEmpty() && !candidates.get(0).isFallback()) {
+                    DataSetCandidateInfo singleCandidate = candidates.get(0);
+                    List<SchemaElementMatch> matchedElements = mapResp.getMapInfo() != null
+                            ? mapResp.getMapInfo().getMatchedElements(singleCandidate.getDataSetId())
+                            : null;
+                    if (CollectionUtils.isEmpty(matchedElements)) {
+                        matchedElements = singleCandidate.getElementMatches();
                     }
-                    log.warn("QUERY_DECOMPOSE found no matching dataset but interception is "
-                            + "disabled; continuing with the existing mapper fallback path");
-                    return false;
-                }
-                if (!candidates.isEmpty() && !candidates.get(0).isFallback()
-                        && !checkDecomposeNecessity(parseContext, decomposeApp,
-                        modelConfig, queryNLReq.getQueryText(), candidates)) {
-                    parseContext.setDecompositionWarning(null);
+                    if (CollectionUtils.isNotEmpty(matchedElements)) {
+                        SemanticParseInfo matchedParse = new SemanticParseInfo();
+                        matchedParse.setDataSet(singleCandidate.getDataSetSchema().getDataSet());
+                        matchedParse.setElementMatches(new ArrayList<>(matchedElements));
+                        matchedParse.setScore(singleCandidate.getScore());
+                        parseContext.setDecomposeMatchedParse(matchedParse);
+                    }
+                    if (!checkDecomposeNecessity(parseContext, decomposeApp,
+                            modelConfig, queryNLReq.getQueryText(), candidates)) {
+                        parseContext.setDecompositionWarning(null);
+                    }
                 }
                 return false;
             }
@@ -1097,6 +1168,68 @@ public class NL2SQLParser implements ChatQueryParser {
         }
         return Pattern.compile("(每一个|每个).{0,8}(和|与).{0,8}之比").matcher(text).find()
                 || Pattern.compile("(和|与).{0,8}之比").matcher(text).find();
+    }
+
+    /**
+     * 无匹配数据集时的拒答开关解析：
+     * 1. 若 agent 的 INTENT_ANALYSIS 显式设置了 intercept，则采用该值；
+     * 2. 否则若 QUERY_DECOMPOSE 显式设置了 intercept，则采用该值；
+     * 3. 否则优先读全局参数 s2.parser.no-match-dataset.reject.enable（默认 true）；
+     *    若该参数未配置，回退读 s2.parser.intent-analysis.intercept；均不可用时默认 true。
+     */
+    boolean shouldRejectNoMatchingDataset(Agent agent) {
+        Map<String, ChatApp> config = agent == null ? null : agent.getChatAppConfig();
+        ChatApp intentApp = config == null ? null : config.get(APP_KEY_INTENT_ANALYSIS);
+        if (intentApp != null && intentApp.getIntercept() != null) {
+            return intentApp.getIntercept();
+        }
+        ChatApp decomposeApp = config == null ? null : config.get(APP_KEY_QUERY_DECOMPOSE);
+        if (decomposeApp != null && decomposeApp.getIntercept() != null) {
+            return decomposeApp.getIntercept();
+        }
+        try {
+            ParserConfig parserConfig = ContextUtils.getBean(ParserConfig.class);
+            if (parserConfig != null) {
+                String noMatchReject = parserConfig.getParameterValue(
+                        ParserConfig.NO_MATCH_DATASET_REJECT_ENABLE);
+                if (noMatchReject != null) {
+                    return noMatchReject.equalsIgnoreCase("true");
+                }
+                String intentIntercept = parserConfig.getParameterValue(
+                        ParserConfig.INTENT_ANALYSIS_INTERCEPT);
+                if (intentIntercept != null) {
+                    return intentIntercept.equalsIgnoreCase("true");
+                }
+            }
+        } catch (Exception e) {
+            log.warn("No-matching-dataset rejection flag resolution failed; "
+                    + "falling back to default rejection enabled", e);
+        }
+        return true;
+    }
+
+    /**
+     * 将真实无匹配数据集分流到 OUT_OF_SCOPE 拒答通道。
+     * 仅当当前 bizStatus 尚未形成更强状态（NONE/NEED_CLARIFICATION）时写入 OUT_OF_SCOPE；
+     * 对已有 PARTIAL 不覆盖且返回 false，避免短路产生空 selectedParses。
+     *
+     * @return true 表示响应已处于拒答态（OUT_OF_SCOPE / NON_DATA_QUERY），调用方应立即短路返回
+     */
+    private boolean applyOutOfScopeRejection(ParseContext parseContext) {
+        IntentDecision.BizStatus current = parseContext.getResponse().getBizStatus();
+        if (current == null || current == IntentDecision.BizStatus.NONE
+                || current == IntentDecision.BizStatus.NEED_CLARIFICATION) {
+            parseContext.setDecompositionWarning(null);
+            parseContext.getResponse().setBizStatus(IntentDecision.BizStatus.OUT_OF_SCOPE);
+            parseContext.getResponse().setAgentIntro(buildAgentIntro(parseContext.getAgent()));
+            parseContext.getResponse()
+                    .setDataScopeIntro(buildDataScopeIntro(parseContext.getAgent()));
+            parseContext.getResponse()
+                    .setErrorMsg("未找到与问题相关的数据集，已超出本助手的数据查询范围。");
+        }
+        IntentDecision.BizStatus effective = parseContext.getResponse().getBizStatus();
+        return effective == IntentDecision.BizStatus.OUT_OF_SCOPE
+                || effective == IntentDecision.BizStatus.NON_DATA_QUERY;
     }
 
     /** 拦截开关：优先取 INTENT_ANALYSIS ChatApp 的显式 intercept（agent 级），

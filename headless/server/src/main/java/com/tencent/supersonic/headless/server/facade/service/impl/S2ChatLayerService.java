@@ -49,6 +49,7 @@ public class S2ChatLayerService implements ChatLayerService {
         MapResp mapResp = new MapResp(queryNLReq.getQueryText(), queryCtx.getMapInfo(),
                 queryCtx.getDataSetCandidates());
         mapResp.setDataSetRecallFailed(queryCtx.isDataSetRecallFailed());
+        mapResp.setNoMatchingDataSet(queryCtx.isNoMatchingDataSet());
         return mapResp;
     }
 

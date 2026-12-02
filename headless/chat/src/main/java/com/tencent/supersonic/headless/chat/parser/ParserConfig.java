@@ -71,11 +71,22 @@ public class ParserConfig extends ParameterConfig {
             "在LLMSqlParser生成S2SQL后做轻量Schema列名校验，命中非法/译名幻觉列时携带报错反馈局部重试Text2SQL",
             "bool", "语义解析配置");
 
+    public static final Parameter AGENT_TOP1_FALLBACK_ENABLE = new Parameter(
+            "s2.mapper.agent.top1-fallback.enable", "false", "是否启用Agent数据集路由代码级top-1兜底",
+            "false=默认关闭代码级伪造top-1候选；true=紧急回滚开关，多数据集召回失败时恢复回退至首个可用数据集",
+            "bool", "语义解析配置");
+
+    public static final Parameter NO_MATCH_DATASET_REJECT_ENABLE = new Parameter(
+            "s2.parser.no-match-dataset.reject.enable", "true", "无匹配数据集时是否直接拒答",
+            "true=Agent数据集路由确认真实无匹配时直接分流至OUT_OF_SCOPE拒答并返回简介；false=旁路继续原解析流程",
+            "bool", "语义解析配置");
+
     @Override
     public List<Parameter> getSysParameters() {
         return Lists.newArrayList(PARSER_LINKING_VALUE_ENABLE, PARSER_RULE_CORRECTOR_ENABLE,
                 PARSER_FEW_SHOT_NUMBER, PARSER_SELF_CONSISTENCY_NUMBER, PARSER_SHOW_COUNT,
                 PARSER_FIELDS_COUNT_THRESHOLD, INTENT_ANALYSIS_INTERCEPT,
-                PARSER_SCHEMA_VALIDATE_RETRY_ENABLE);
+                PARSER_SCHEMA_VALIDATE_RETRY_ENABLE, AGENT_TOP1_FALLBACK_ENABLE,
+                NO_MATCH_DATASET_REJECT_ENABLE);
     }
 }

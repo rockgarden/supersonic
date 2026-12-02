@@ -35,7 +35,11 @@ public class ErrorMsgRewriteProcessor implements ParseResultProcessor {
             + "#Task: Your will be provided with user input, system output and some examples, "
             + "please respond shortly to teach user how to ask the right question, "
             + "by using `Examples` as references."
-            + "#Rules: ALWAYS respond with the same language as the `Input`.\n"
+            + "#Rules: 1. ALWAYS respond with the same language as the `Input`.\n"
+            + "2. NEVER invent dataset, table, metric, or dimension names that do not appear in "
+            + "`Examples` or `Output`.\n"
+            + "3. If `Output` indicates no matching dataset or out-of-scope data, briefly tell the "
+            + "user the question is outside the available data scope.\n"
             + "#Input: {{user_question}}\n" + "#Output: {{system_message}}\n"
             + "#Examples: {{examples}}\n" + "#Response: ";
 
