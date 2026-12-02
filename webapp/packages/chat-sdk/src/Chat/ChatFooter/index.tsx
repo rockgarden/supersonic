@@ -7,6 +7,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import type { ForwardRefRenderFunction } from 'react';
 import { SemanticTypeEnum, SEMANTIC_TYPE_MAP, HOLDER_TAG } from '../constants';
 import { AgentType, ModelType } from '../type';
+import { SearchRecommendItem } from '../../common/type';
 import { searchRecommend } from '../../service';
 import styles from './style.module.less';
 import { useComposing } from '../../hooks/useComposing';
@@ -54,7 +55,7 @@ const ChatFooter: ForwardRefRenderFunction<any, Props> = (
   ref
 ) => {
   const [modelOptions, setModelOptions] = useState<(ModelType | AgentType)[]>([]);
-  const [stepOptions, setStepOptions] = useState<Record<string, any[]>>({});
+  const [stepOptions, setStepOptions] = useState<Record<string, SearchRecommendItem[]>>({});
   const [open, setOpen] = useState(false);
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<any>();
@@ -94,12 +95,12 @@ const ChatFooter: ForwardRefRenderFunction<any, Props> = (
     };
   }, []);
 
-  const getStepOptions = (recommends: any[]) => {
-    const data = groupByColumn(recommends, 'dataSetName');
+  const getStepOptions = (recommends: SearchRecommendItem[]) => {
+    const data: Record<string, SearchRecommendItem[]> = groupByColumn(recommends, 'dataSetName');
     return isMobile && recommends.length > 6
       ? Object.keys(data)
           .slice(0, 4)
-          .reduce((result, key) => {
+          .reduce((result: Record<string, SearchRecommendItem[]>, key) => {
             result[key] = data[key].slice(
               0,
               Object.keys(data).length > 2 ? 2 : Object.keys(data).length > 1 ? 3 : 6
@@ -195,22 +196,8 @@ const ChatFooter: ForwardRefRenderFunction<any, Props> = (
   }, [stepOptions]);
 
   const sendMsg = (value: string) => {
-    const option = Object.keys(stepOptions)
-      .reduce((result: any[], item) => {
-        result = result.concat(stepOptions[item]);
-        return result;
-      }, [])
-      .find(item =>
-        Object.keys(stepOptions).length === 1
-          ? item.recommend === value
-          : `${item.dataSetName || ''}${item.recommend}` === value
-      );
-
-    if (option && isSelect) {
-      onSendMsg(option.recommend, option.dataSetIds);
-    } else {
-      onSendMsg(value.trim(), option?.dataSetId);
-    }
+    // 输入联想仅负责补全文本，不再隐式传递 dataSetId，避免阻断后端意图分析与多数据集拆解
+    onSendMsg(value.trim());
   };
 
   const autoCompleteDropdownClass = classNames(styles.autoCompleteDropdown, {
@@ -229,7 +216,17 @@ const ChatFooter: ForwardRefRenderFunction<any, Props> = (
         onInputMsgChange('');
       }
     } else {
-      onInputMsgChange(value.replace(HOLDER_TAG, ''));
+      const cleanValue = value.replace(HOLDER_TAG, '');
+      const matchedOption = !cleanValue.startsWith('/')
+        ? Object.keys(stepOptions)
+            .reduce((result: SearchRecommendItem[], item) => result.concat(stepOptions[item]), [])
+            .find(item =>
+              Object.keys(stepOptions).length === 1
+                ? item.recommend === cleanValue
+                : `${item.dataSetName || ''}${item.recommend}` === cleanValue
+            )
+        : undefined;
+      onInputMsgChange(matchedOption ? matchedOption.recommend : cleanValue);
     }
     setOpen(false);
     setTimeout(() => {
@@ -280,7 +277,7 @@ const ChatFooter: ForwardRefRenderFunction<any, Props> = (
                         : 'cyan'
                     }
                   >
-                    {SEMANTIC_TYPE_MAP[option.schemaElementType] ||
+                    {SEMANTIC_TYPE_MAP[option.schemaElementType as SemanticTypeEnum] ||
                       option.schemaElementType ||
                       '维度'}
                   </Tag>

@@ -10,6 +10,7 @@ import com.tencent.supersonic.chat.api.pojo.request.ChatQueryDataReq;
 import com.tencent.supersonic.chat.api.pojo.response.ChatPaseAndExecuteResp;
 import com.tencent.supersonic.chat.api.pojo.response.ChatParseResp;
 import com.tencent.supersonic.chat.api.pojo.response.QueryResult;
+import com.tencent.supersonic.chat.server.agent.Agent;
 import com.tencent.supersonic.chat.server.persistence.dataobject.DictDO;
 import com.tencent.supersonic.chat.server.persistence.dataobject.ChatQueryDO;
 import com.tencent.supersonic.chat.server.persistence.mapper.ChatQueryDOMapper;
@@ -17,10 +18,12 @@ import com.tencent.supersonic.chat.server.persistence.repository.impl.ChatQueryR
 import com.tencent.supersonic.chat.server.pojo.ChatContext;
 import com.tencent.supersonic.chat.server.pojo.ParseContext;
 import com.tencent.supersonic.chat.server.processor.parse.QueryRecommendProcessor;
+import com.tencent.supersonic.chat.server.service.AgentService;
 import com.tencent.supersonic.chat.server.service.ChatContextService;
 import com.tencent.supersonic.chat.server.service.ChatManageService;
 import com.tencent.supersonic.common.pojo.User;
 import com.tencent.supersonic.common.pojo.DateConf;
+import com.tencent.supersonic.common.pojo.exception.InvalidArgumentException;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementType;
@@ -52,6 +55,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
@@ -635,6 +639,31 @@ class ChatQueryServiceImplTest {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void parseRejectsOutOfScopeDataSetIdBeforeCreatingChatQuery() {
+        ChatQueryServiceImpl parseService = new ChatQueryServiceImpl();
+        AgentService agentService = mock(AgentService.class);
+        ChatManageService manageService = mock(ChatManageService.class);
+        ReflectionTestUtils.setField(parseService, "agentService", agentService);
+        ReflectionTestUtils.setField(parseService, "chatManageService", manageService);
+
+        Agent agent = new Agent();
+        agent.setId(4);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10,20]}]}");
+        when(agentService.getAgent(4)).thenReturn(agent);
+
+        ChatParseReq req = ChatParseReq.builder()
+                .queryText("查询今年收入")
+                .chatId(3)
+                .agentId(4)
+                .dataSetId(99L)
+                .user(User.get(1L, "user"))
+                .build();
+
+        assertThrows(InvalidArgumentException.class, () -> parseService.parse(req));
+        verify(manageService, never()).createChatQuery(any(ChatParseReq.class));
     }
 
     private SubQuestion dependentQuestion() {

@@ -2,12 +2,14 @@ import { Dayjs } from 'dayjs';
 import { ChatContextTypeQueryTypeEnum } from './constants';
 
 export type SearchRecommendItem = {
-  complete: boolean;
-  modelId: number;
-  modelName: string;
+  complete?: boolean;
+  dataSetId?: number;
+  dataSetName?: string;
+  modelId?: number;
+  modelName?: string;
   recommend: string;
   subRecommend: string;
-  schemaElementType: string;
+  schemaElementType?: string;
 };
 
 export type FieldType = {

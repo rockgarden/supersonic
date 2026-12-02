@@ -171,13 +171,17 @@ public class ChatQueryServiceImpl implements ChatQueryService {
 
     @Override
     public ChatParseResp parse(ChatParseReq chatParseReq) {
+        Agent agent = agentService.getAgent(chatParseReq.getAgentId());
+        QueryReqConverter.validateRequestDataSetId(chatParseReq, agent);
+
         Long queryId = chatParseReq.getQueryId();
         if (Objects.isNull(queryId)) {
             queryId = chatManageService.createChatQuery(chatParseReq);
             chatParseReq.setQueryId(queryId);
         }
 
-        ParseContext parseContext = buildParseContext(chatParseReq, new ChatParseResp(queryId));
+        ParseContext parseContext =
+                buildParseContext(chatParseReq, new ChatParseResp(queryId), agent);
         parseContext.setAgentEnabled(isAgentEnabled);
         for (ChatQueryParser parser : chatQueryParsers) {
             if (parser.accept(parseContext)) {
@@ -846,8 +850,13 @@ public class ChatQueryServiceImpl implements ChatQueryService {
     }
 
     private ParseContext buildParseContext(ChatParseReq chatParseReq, ChatParseResp chatParseResp) {
-        ParseContext parseContext = new ParseContext(chatParseReq, chatParseResp);
         Agent agent = agentService.getAgent(chatParseReq.getAgentId());
+        return buildParseContext(chatParseReq, chatParseResp, agent);
+    }
+
+    private ParseContext buildParseContext(
+            ChatParseReq chatParseReq, ChatParseResp chatParseResp, Agent agent) {
+        ParseContext parseContext = new ParseContext(chatParseReq, chatParseResp);
         parseContext.setAgent(agent);
         return parseContext;
     }
