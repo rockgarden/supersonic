@@ -202,8 +202,12 @@ public class ChatQueryServiceImpl implements ChatQueryService {
             chatManageService.updateParseCostTime(parseContext.getResponse());
         }
 
+        ChatParseResp parseResponse = parseContext.getResponse();
+        if (isBusinessRejection(parseResponse.getBizStatus())) {
+            persistBlockedResult(chatParseReq, buildBlockedResult(parseResponse));
+        }
 
-        return parseContext.getResponse();
+        return parseResponse;
     }
 
     @Override
@@ -420,19 +424,8 @@ public class ChatQueryServiceImpl implements ChatQueryService {
         ChatParseResp parseResp = parse(chatParseReq);
         // INTENT_ANALYSIS 业务拒答：非数据查询或完全超出数据范围时直接返回简介，不走解析/执行
         IntentDecision.BizStatus bizStatus = parseResp.getBizStatus();
-        if (bizStatus == IntentDecision.BizStatus.NON_DATA_QUERY
-                || bizStatus == IntentDecision.BizStatus.OUT_OF_SCOPE) {
-            QueryResult blocked = new QueryResult();
-            blocked.setQueryId(parseResp.getQueryId());
-            blocked.setQueryState(QueryState.INVALID);
-            blocked.setBizStatus(bizStatus);
-            blocked.setAgentIntro(parseResp.getAgentIntro());
-            blocked.setDataScopeIntro(parseResp.getDataScopeIntro());
-            blocked.setDecompositionWarning(parseResp.getDecompositionWarning());
-            if (bizStatus == IntentDecision.BizStatus.OUT_OF_SCOPE
-                    && StringUtils.isNotBlank(parseResp.getErrorMsg())) {
-                blocked.setErrorMsg(parseResp.getErrorMsg());
-            }
+        if (isBusinessRejection(bizStatus)) {
+            QueryResult blocked = buildBlockedResult(parseResp);
             log.info("chatId:{}, agentId:{}, queryText:{}, intent analysis blocked with {}",
                     chatParseReq.getChatId(), chatParseReq.getAgentId(),
                     chatParseReq.getQueryText(), bizStatus);
@@ -483,6 +476,58 @@ public class ChatQueryServiceImpl implements ChatQueryService {
             }
         }
         return result;
+    }
+
+    private boolean isBusinessRejection(IntentDecision.BizStatus bizStatus) {
+        return bizStatus == IntentDecision.BizStatus.NON_DATA_QUERY
+                || bizStatus == IntentDecision.BizStatus.OUT_OF_SCOPE;
+    }
+
+    private QueryResult buildBlockedResult(ChatParseResp parseResp) {
+        QueryResult blocked = new QueryResult();
+        blocked.setQueryId(parseResp.getQueryId());
+        blocked.setQueryState(QueryState.INVALID);
+        blocked.setBizStatus(parseResp.getBizStatus());
+        blocked.setAgentIntro(parseResp.getAgentIntro());
+        blocked.setDataScopeIntro(parseResp.getDataScopeIntro());
+        blocked.setDecompositionWarning(parseResp.getDecompositionWarning());
+        if (parseResp.getBizStatus() == IntentDecision.BizStatus.OUT_OF_SCOPE
+                && StringUtils.isNotBlank(parseResp.getErrorMsg())) {
+            blocked.setErrorMsg(parseResp.getErrorMsg());
+        }
+        return blocked;
+    }
+
+    /**
+     * 将业务拒答结果保存到问答历史，供重新加载时展示。拆解子问题或缺少查询标识时不保存；
+     * 保存失败时记录警告，不影响返回拒答结果。
+     *
+     * @param chatParseReq 问答解析请求
+     * @param blocked 包含业务状态和简介的拒答结果
+     */
+    private void persistBlockedResult(ChatParseReq chatParseReq, QueryResult blocked) {
+        if (chatParseReq.isDecompositionChild() || blocked.getQueryId() == null) {
+            return;
+        }
+        ChatExecuteReq saveReq = new ChatExecuteReq();
+        saveReq.setQueryId(blocked.getQueryId());
+        saveReq.setParseId(1);
+        saveReq.setQueryText(chatParseReq.getQueryText());
+        saveReq.setChatId(chatParseReq.getChatId());
+        saveReq.setAgentId(chatParseReq.getAgentId());
+        saveReq.setUser(chatParseReq.getUser() == null
+                ? User.getDefaultUser() : chatParseReq.getUser());
+        saveReq.setSaveAnswer(chatParseReq.isSaveAnswer());
+        saveReq.setDecompositionChild(false);
+        try {
+            saveQueryResult(saveReq, blocked);
+            log.info("chatId:{}, agentId:{}, queryText:{}, blocked result persisted, bizStatus:{}",
+                    chatParseReq.getChatId(), chatParseReq.getAgentId(),
+                    chatParseReq.getQueryText(), blocked.getBizStatus());
+        } catch (Exception e) {
+            log.warn("chatId:{}, queryText:{}, persist blocked result failed",
+                    chatParseReq.getChatId(), chatParseReq.getQueryText(), e);
+        }
     }
 
     private QueryResult executeSubQuestionGroups(ChatParseReq chatParseReq,

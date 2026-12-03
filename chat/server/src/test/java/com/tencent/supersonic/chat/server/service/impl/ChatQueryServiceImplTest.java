@@ -17,6 +17,7 @@ import com.tencent.supersonic.chat.server.persistence.mapper.ChatQueryDOMapper;
 import com.tencent.supersonic.chat.server.persistence.repository.impl.ChatQueryRepositoryImpl;
 import com.tencent.supersonic.chat.server.pojo.ChatContext;
 import com.tencent.supersonic.chat.server.pojo.ParseContext;
+import com.tencent.supersonic.chat.server.parser.ChatQueryParser;
 import com.tencent.supersonic.chat.server.processor.parse.QueryRecommendProcessor;
 import com.tencent.supersonic.chat.server.service.AgentService;
 import com.tencent.supersonic.chat.server.service.ChatContextService;
@@ -413,6 +414,69 @@ class ChatQueryServiceImplTest {
         assertEquals(IntentDecision.BizStatus.OUT_OF_SCOPE, result.getBizStatus());
         assertEquals("本助手支持的数据集：数据集 10、数据集 20", result.getDataScopeIntro());
         verify(executingService, never()).execute(any(ChatExecuteReq.class));
+    }
+
+    @Test
+    void parseEndpointPersistsBlockedBusinessRejectionForHistoryReload() {
+        ChatManageService manageService = mock(ChatManageService.class);
+        AgentService agentService = mock(AgentService.class);
+        ChatQueryServiceImpl parseService = new ChatQueryServiceImpl();
+        ReflectionTestUtils.setField(parseService, "chatManageService", manageService);
+        ReflectionTestUtils.setField(parseService, "agentService", agentService);
+        ReflectionTestUtils.setField(parseService, "chatQueryParsers",
+                Collections.singletonList(rejectionParser(IntentDecision.BizStatus.OUT_OF_SCOPE)));
+        ReflectionTestUtils.setField(parseService, "parseResultProcessors", Collections.emptyList());
+        when(agentService.getAgent(4)).thenReturn(new Agent());
+
+        ChatParseResp response = parseService.parse(request());
+
+        assertEquals(IntentDecision.BizStatus.OUT_OF_SCOPE, response.getBizStatus());
+        // The frontend calls /parse and stops on a business rejection without calling /execute.
+        ArgumentCaptor<ChatExecuteReq> saveReqCaptor = ArgumentCaptor.forClass(ChatExecuteReq.class);
+        ArgumentCaptor<QueryResult> savedResultCaptor = ArgumentCaptor.forClass(QueryResult.class);
+        verify(manageService).saveQueryResult(saveReqCaptor.capture(), savedResultCaptor.capture());
+        ChatExecuteReq saveReq = saveReqCaptor.getValue();
+        assertEquals(7L, saveReq.getQueryId());
+        assertEquals(1, saveReq.getParseId());
+        assertFalse(saveReq.isDecompositionChild());
+        QueryResult saved = savedResultCaptor.getValue();
+        assertEquals(response.getQueryId(), saved.getQueryId());
+        assertEquals(QueryState.INVALID, saved.getQueryState());
+        assertEquals(IntentDecision.BizStatus.OUT_OF_SCOPE, saved.getBizStatus());
+        assertEquals("多数据集查询助手：支持跨数据集查询分析", saved.getAgentIntro());
+        assertEquals("本助手支持的数据集：数据集 10、数据集 20", saved.getDataScopeIntro());
+    }
+
+    @Test
+    void parseEndpointDoesNotPersistChildBusinessRejectionOverParentHistory() {
+        ChatManageService manageService = mock(ChatManageService.class);
+        AgentService agentService = mock(AgentService.class);
+        ChatQueryServiceImpl parseService = new ChatQueryServiceImpl();
+        ReflectionTestUtils.setField(parseService, "chatManageService", manageService);
+        ReflectionTestUtils.setField(parseService, "agentService", agentService);
+        ReflectionTestUtils.setField(parseService, "chatQueryParsers",
+                Collections.singletonList(rejectionParser(IntentDecision.BizStatus.OUT_OF_SCOPE)));
+        ReflectionTestUtils.setField(parseService, "parseResultProcessors", Collections.emptyList());
+        when(agentService.getAgent(4)).thenReturn(new Agent());
+
+        ChatParseReq childRequest = request();
+        childRequest.setDecompositionChild(true);
+        parseService.parse(childRequest);
+
+        verify(manageService, never()).saveQueryResult(any(ChatExecuteReq.class), any(QueryResult.class));
+    }
+
+    private ChatQueryParser rejectionParser(IntentDecision.BizStatus bizStatus) {
+        ChatQueryParser parser = mock(ChatQueryParser.class);
+        when(parser.accept(any(ParseContext.class))).thenReturn(true);
+        doAnswer(invocation -> {
+            ParseContext context = invocation.getArgument(0);
+            context.getResponse().setBizStatus(bizStatus);
+            context.getResponse().setAgentIntro("多数据集查询助手：支持跨数据集查询分析");
+            context.getResponse().setDataScopeIntro("本助手支持的数据集：数据集 10、数据集 20");
+            return null;
+        }).when(parser).parse(any(ParseContext.class));
+        return parser;
     }
 
     @Test
