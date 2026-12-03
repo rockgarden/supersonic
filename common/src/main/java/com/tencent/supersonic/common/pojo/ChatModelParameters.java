@@ -36,7 +36,9 @@ public class ChatModelParameters {
             new Parameter("timeOut", "60", "超时时间(秒)", "", "number", MODULE_NAME);
 
     public static final Parameter CHAT_MODEL_ENABLE_THINKING =
-            new Parameter("enableThinking", "false", "开启Thinking思考模式", "", "bool", MODULE_NAME);
+            new Parameter("enableThinking", "false", "开启Thinking思考模式",
+                    "开启后将允许对话模型启用 Thinking 思考模式；是否生效取决于模型支持。", "bool",
+                    MODULE_NAME);
 
     public static final Parameter CHAT_MODEL_REASONING_EFFORT =
             new Parameter("reasoningEffort", "", "思考强度(reasoning_effort)", "", "string", MODULE_NAME);

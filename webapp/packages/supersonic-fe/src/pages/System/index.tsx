@@ -213,6 +213,7 @@ const System: React.FC = () => {
         <Row>
           <Col span={18}>
             <ProCard
+              className={styles.mainCard}
               title="系统设置"
               extra={
                 <Space>
@@ -260,7 +261,16 @@ const System: React.FC = () => {
               </Form>
             </ProCard>
           </Col>
-          <Col span={6} style={{ background: '#fff' }}>
+          <Col
+            span={6}
+            style={{
+              background: '#fff',
+              position: 'sticky',
+              top: 16,
+              alignSelf: 'flex-start',
+              boxShadow: '0 2px 8px rgba(0, 0, 0, 0.08)',
+            }}
+          >
             <div style={{ marginTop: 20 }}>
               <Anchor items={anchorItems} />
             </div>

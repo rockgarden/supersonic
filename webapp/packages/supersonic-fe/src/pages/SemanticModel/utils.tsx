@@ -1,8 +1,7 @@
 import type { API } from '@/services/API';
 import { ISemantic } from './data';
 import type { DataNode } from 'antd/lib/tree';
-import { Form, Input, InputNumber, Switch, Select, Slider } from 'antd';
-import FormItemTitle from '@/components/FormHelper/FormItemTitle';
+import { Form, Input, InputNumber, Switch, Select, Slider, Tag } from 'antd';
 import DisabledWheelNumberInput from '@/components/DisabledWheelNumberInput';
 import { ConfigParametersItem } from '../System/types';
 import { TransType } from './enum';
@@ -191,8 +190,20 @@ export const genneratorFormItemList = (itemList: ConfigParametersItem[]) => {
         itemList.push(
           <FormItem
             name={name}
-            label={comment}
+            label={
+              name === 's2.mapper.agent.top1-fallback.enable' ? (
+                <span>
+                  {comment}
+                  <Tag color="warning" style={{ marginLeft: 8, marginRight: 0 }}>
+                    历史遗留，一般不建议启用
+                  </Tag>
+                </span>
+              ) : (
+                comment
+              )
+            }
             key={name}
+            tooltip={description}
             valuePropName="checked"
             getValueFromEvent={(value) => {
               return value === true ? 'true' : 'false';
@@ -233,7 +244,8 @@ export const genneratorFormItemList = (itemList: ConfigParametersItem[]) => {
         name={name}
         key={name}
         rules={[{ required: !!require, message: `请输入${comment}` }]}
-        label={<FormItemTitle title={comment} subTitle={description} />}
+        label={comment}
+        tooltip={description}
       >
         {defaultItem}
       </FormItem>,

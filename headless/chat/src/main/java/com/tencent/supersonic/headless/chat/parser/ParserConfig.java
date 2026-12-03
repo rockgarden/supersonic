@@ -73,7 +73,7 @@ public class ParserConfig extends ParameterConfig {
 
     public static final Parameter AGENT_TOP1_FALLBACK_ENABLE = new Parameter(
             "s2.mapper.agent.top1-fallback.enable", "false", "是否启用Agent数据集路由代码级top-1兜底",
-            "false=默认关闭代码级伪造top-1候选；true=紧急回滚开关，多数据集召回失败时恢复回退至首个可用数据集",
+            "历史遗留功能，默认关闭，一般不建议启用；仅在紧急回滚时临时启用，以便多数据集召回失败时回退至首个可用数据集。",
             "bool", "语义解析配置");
 
     public static final Parameter NO_MATCH_DATASET_REJECT_ENABLE = new Parameter(
@@ -86,7 +86,7 @@ public class ParserConfig extends ParameterConfig {
         return Lists.newArrayList(PARSER_LINKING_VALUE_ENABLE, PARSER_RULE_CORRECTOR_ENABLE,
                 PARSER_FEW_SHOT_NUMBER, PARSER_SELF_CONSISTENCY_NUMBER, PARSER_SHOW_COUNT,
                 PARSER_FIELDS_COUNT_THRESHOLD, INTENT_ANALYSIS_INTERCEPT,
-                PARSER_SCHEMA_VALIDATE_RETRY_ENABLE, AGENT_TOP1_FALLBACK_ENABLE,
-                NO_MATCH_DATASET_REJECT_ENABLE);
+        PARSER_SCHEMA_VALIDATE_RETRY_ENABLE, NO_MATCH_DATASET_REJECT_ENABLE,
+        AGENT_TOP1_FALLBACK_ENABLE);
     }
 }

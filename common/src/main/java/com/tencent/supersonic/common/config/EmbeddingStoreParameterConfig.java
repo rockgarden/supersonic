@@ -36,7 +36,9 @@ public class EmbeddingStoreParameterConfig extends ParameterConfig {
                     MODULE_NAME, null, getPathDependency());
 
     public static final Parameter EMBEDDING_STORE_TIMEOUT =
-            new Parameter("s2.embedding.store.timeout", "60", "超时时间(秒)", "", "number", MODULE_NAME);
+            new Parameter("s2.embedding.store.timeout", "60", "超时时间(秒)",
+                    "向量数据库请求超时时间，单位为秒；具体是否生效取决于所选向量数据库实现。",
+                    "number", MODULE_NAME);
 
     public static final Parameter EMBEDDING_STORE_DIMENSION =
             new Parameter("s2.embedding.store.dimension", "", "向量维度", "", "number", MODULE_NAME,
@@ -49,8 +51,9 @@ public class EmbeddingStoreParameterConfig extends ParameterConfig {
             "", "端口", "", "number", MODULE_NAME, null, getPortDependency());
 
     public static final Parameter EMBEDDING_STORE_USE_TLS =
-            new Parameter("s2.embedding.store.useTls", "false", "使用TLS", "", "bool", MODULE_NAME,
-                    null, getUseTlsDependency());
+            new Parameter("s2.embedding.store.useTls", "false", "使用TLS",
+                    "连接 Qdrant 向量数据库时启用 TLS 加密。", "bool", MODULE_NAME, null,
+                    getUseTlsDependency());
 
     public static final Parameter EMBEDDING_STORE_USER = new Parameter("s2.embedding.store.user",
             "", "用户名", "", "string", MODULE_NAME, null, getUserDependency());

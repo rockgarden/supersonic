@@ -20,8 +20,9 @@ public class EmbeddingModelParameterConfig extends ParameterConfig {
     private static final String MODULE_NAME = "嵌入模型配置";
 
     public static final Parameter EMBEDDING_MODEL_PROVIDER =
-            new Parameter("s2.embedding.model.provider", InMemoryModelFactory.PROVIDER, "接口协议", "",
-                    "list", MODULE_NAME, getCandidateValues());
+            new Parameter("s2.embedding.model.provider", InMemoryModelFactory.PROVIDER, "接口协议",
+                    "选择嵌入模型的接入方式：内置本地模型、OpenAI 接口或 Ollama 服务。", "list",
+                    MODULE_NAME, getCandidateValues());
     public static final Parameter EMBEDDING_MODEL_BASE_URL =
             new Parameter("s2.embedding.model.base.url", "", "BaseUrl", "", "string", MODULE_NAME,
                     null, getBaseUrlDependency());
@@ -36,13 +37,15 @@ public class EmbeddingModelParameterConfig extends ParameterConfig {
 
     public static final Parameter EMBEDDING_MODEL_NAME =
             new Parameter("s2.embedding.model.name", EmbeddingModelConstant.BGE_SMALL_ZH,
-                    "ModelName", "", "string", MODULE_NAME, null, getModelNameDependency());
-
+                    "ModelName", "填写当前嵌入模型提供方使用的模型名称。", "string", MODULE_NAME, null,
+                    getModelNameDependency());
     public static final Parameter EMBEDDING_MODEL_PATH = new Parameter("s2.embedding.model.path",
-            "", "模型路径", "", "string", MODULE_NAME, null, getModelPathDependency());
+            "", "模型路径", "使用内置本地模型并加载自定义模型时，填写模型文件路径；需同时配置词汇表路径。",
+            "string", MODULE_NAME, null, getModelPathDependency());
     public static final Parameter EMBEDDING_MODEL_VOCABULARY_PATH =
-            new Parameter("s2.embedding.model.vocabulary.path", "", "词汇表路径", "", "string",
-                    MODULE_NAME, null, getModelPathDependency());
+            new Parameter("s2.embedding.model.vocabulary.path", "", "词汇表路径",
+                    "使用内置本地模型并加载自定义模型时，填写词汇表文件路径；需同时配置模型路径。",
+                    "string", MODULE_NAME, null, getModelPathDependency());
 
     @Override
     public List<Parameter> getSysParameters() {
