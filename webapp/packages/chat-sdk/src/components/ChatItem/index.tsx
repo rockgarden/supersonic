@@ -277,7 +277,9 @@ const ChatItem: React.FC<Props> = ({
       setParseTimeCost(parseTimeCost);
       setParseInfoOptions([]);
       setPreParseInfoOptions([]);
-      const firstCandidate = subQuestionGroups[0].candidateParses?.[0];
+      const firstCandidate = subQuestionGroups.find(
+        group => group.candidateParses?.length
+      )?.candidateParses?.[0];
       setParseInfo(firstCandidate ? { ...firstCandidate, queryId } : undefined);
       setExecuteMode(true);
       setExecuteLoading(true);

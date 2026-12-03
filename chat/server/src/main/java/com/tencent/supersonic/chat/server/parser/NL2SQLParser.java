@@ -30,6 +30,7 @@ import com.tencent.supersonic.headless.api.pojo.DataSetCandidateInfo;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementMatch;
 import com.tencent.supersonic.headless.api.pojo.SchemaElementType;
+import com.tencent.supersonic.headless.api.pojo.SchemaMapInfo;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
 import com.tencent.supersonic.headless.api.pojo.SubQuestion;
 import com.tencent.supersonic.headless.api.pojo.enums.MapModeEnum;
@@ -296,13 +297,24 @@ public class NL2SQLParser implements ChatQueryParser {
       attachPendingSubQuestions(parseContext);
       if (StringUtils.isNotBlank(parseContext.getDecompositionWarning())) {
           parseContext.getResponse().setDecompositionWarning(parseContext.getDecompositionWarning());
+      }
+      IntentDecision.BizStatus responseBizStatus = parseContext.getResponse().getBizStatus();
+      boolean hasBizStatus = responseBizStatus != null
+              && responseBizStatus != IntentDecision.BizStatus.NONE;
+      if (StringUtils.isNotBlank(parseContext.getDecompositionWarning()) || hasBizStatus) {
           for (SemanticParseInfo parse : parseContext.getResponse().getSelectedParses()) {
               if (parse.getProperties() == null) {
                   parse.setProperties(new HashMap<>());
               }
-              parse.getProperties().put("decompositionWarning", parseContext.getDecompositionWarning());
+              if (StringUtils.isNotBlank(parseContext.getDecompositionWarning())) {
+                  parse.getProperties().put("decompositionWarning",
+                          parseContext.getDecompositionWarning());
+              }
               if (parseContext.getResponse().isDecompositionUncertain()) {
                   parse.getProperties().put("decompositionUncertain", true);
+              }
+              if (hasBizStatus) {
+                  parse.getProperties().put("bizStatus", responseBizStatus.name());
               }
           }
       }
@@ -586,7 +598,15 @@ public class NL2SQLParser implements ChatQueryParser {
             }
 
             ChatLayerService chatLayerService = ContextUtils.getBean(ChatLayerService.class);
-            MapResp mapResp = chatLayerService.map(queryNLReq);
+            MapResp mapResp;
+            if (parseContext.getIntentMapResp() != null
+                    && StringUtils.equals(parseContext.getIntentMapQueryText(),
+                            queryNLReq.getQueryText())) {
+                mapResp = parseContext.getIntentMapResp();
+                log.info("QUERY_DECOMPOSE reusing INTENT_ANALYSIS mapping result");
+            } else {
+                mapResp = chatLayerService.map(queryNLReq);
+            }
             List<DataSetCandidateInfo> rawCandidates = mapResp.getDataSetCandidates() == null
                     ? Collections.emptyList() : mapResp.getDataSetCandidates();
             boolean genuinelyNoMatch = !mapResp.isDataSetRecallFailed()
@@ -616,7 +636,17 @@ public class NL2SQLParser implements ChatQueryParser {
                     candidates.stream().map(DataSetCandidateInfo::getDataSetId)
                             .collect(Collectors.toList()),
                     allowedDataSetIds);
+            boolean partialUnsupportedIntent = hasPartialUnsupportedIntent(parseContext);
             if (candidates.size() < 2) {
+                if (candidates.size() == 1 && !candidates.get(0).isFallback()
+                        && partialUnsupportedIntent) {
+                    log.info("QUERY_DECOMPOSE proceeding with single-dataset partial intent "
+                            + "decomposition (dataSetId={})", candidates.get(0).getDataSetId());
+                    if (decomposePartialSingleCandidate(parseContext, queryNLReq,
+                            candidates.get(0), chatLayerService)) {
+                        return true;
+                    }
+                }
                 log.info("QUERY_DECOMPOSE skipped: candidate count {} is outside supported range",
                         candidates.size());
                 if (!candidates.isEmpty() && !candidates.get(0).isFallback()) {
@@ -648,8 +678,9 @@ public class NL2SQLParser implements ChatQueryParser {
             }
 
             // 第一步：判断必要性。仅在确实跨数据集 / 多步推理时才放行进入拆解计划，避免简单问题白走一轮 LLM。
-            if (!checkDecomposeNecessity(parseContext, decomposeApp, modelConfig,
-                    queryNLReq.getQueryText(), candidates)) {
+            if (!partialUnsupportedIntent
+                    && !checkDecomposeNecessity(parseContext, decomposeApp, modelConfig,
+                            queryNLReq.getQueryText(), candidates)) {
                 // 必要性判定明确“无需拆解”，属干净回退，清除“拆解未完成”提示以免误导用户
                 parseContext.setDecompositionWarning(null);
                 return false;
@@ -658,9 +689,11 @@ public class NL2SQLParser implements ChatQueryParser {
             String candidateSummary = buildCandidateSummary(candidates);
             String requirementCoverageSummary = buildRequirementCoverageSummary(
                     parseContext.getIntentResult());
+            String unsupportedRequirementSummary = buildUnsupportedRequirementSummary(
+                    parseContext.getIntentResult());
             Prompt prompt = buildDecomposePrompt(decomposeApp.getPrompt(),
                     queryNLReq.getQueryText(), candidateSummary,
-                    requirementCoverageSummary);
+                    requirementCoverageSummary, unsupportedRequirementSummary);
             if (prompt.text().length() > MAX_DECOMPOSE_PROMPT_LENGTH) {
                 log.warn("QUERY_DECOMPOSE skipped: prompt exceeds the input limit");
                 return false;
@@ -704,14 +737,24 @@ public class NL2SQLParser implements ChatQueryParser {
                 }
             }
             linkDependentSubQuestions(subQuestions);
+            boolean appendedUnsupported = partialUnsupportedIntent
+                    && appendUnsupportedSubQuestions(subQuestions, parseContext.getIntentResult());
 
             boolean parsed = parseSubQuestions(parseContext, queryNLReq, subQuestions, chatLayerService);
             if (parsed) {
-                boolean uncertain = subQuestions.size() == 1;
-                parseContext.getResponse().setDecompositionUncertain(uncertain);
-                parseContext.setDecompositionWarning(uncertain
-                        ? "仅识别出一个子问题，无法确认是否覆盖完整问题，请核对结果。"
-                        : null);
+                if (appendedUnsupported) {
+                    boolean uncertain = parseContext.getIntentResult() != null
+                            && parseContext.getIntentResult().isUncertain();
+                    parseContext.getResponse().setDecompositionUncertain(uncertain);
+                    parseContext.setDecompositionWarning(
+                            "部分需求超出当前数据范围，已拆解并仅查询可覆盖部分，未覆盖需求见下方说明。");
+                } else {
+                    boolean uncertain = subQuestions.size() == 1;
+                    parseContext.getResponse().setDecompositionUncertain(uncertain);
+                    parseContext.setDecompositionWarning(uncertain
+                            ? "仅识别出一个子问题，无法确认是否覆盖完整问题，请核对结果。"
+                            : null);
+                }
             }
             return parsed;
         } catch (Exception e) {
@@ -798,12 +841,23 @@ public class NL2SQLParser implements ChatQueryParser {
                     parseContext.getRequest().getQueryText(), output);
             if (result.getIntent() != IntentDecision.IntentType.NON_DATA_QUERY) {
                 ChatLayerService chatLayerService = ContextUtils.getBean(ChatLayerService.class);
-                MapResp mapResp = chatLayerService.map(queryNLReq);
-                List<DataSetCandidateInfo> candidates =
-                        filterCoverageCandidates(mapResp.getDataSetCandidates(),
-                                allowedDataSetIds, mapResp.isDataSetRecallFailed(), result);
-                result.setCoverages(judgeCoverage(result.getRequirements(),
-                        candidates, mapResp.isDataSetRecallFailed(), allowedDataSetIds));
+                List<IntentDecision.Requirement> requirements = result.getRequirements();
+                if (requirements.size() > 1 && requirements.size() <= MAX_DECOMPOSE_SUBQUESTIONS) {
+                    evaluateMultiRequirementCoverage(parseContext, queryNLReq,
+                            allowedDataSetIds, result, chatLayerService);
+                } else {
+                    if (requirements.size() > MAX_DECOMPOSE_SUBQUESTIONS) {
+                        result.setUncertain(true);
+                    }
+                    MapResp mapResp = chatLayerService.map(queryNLReq);
+                    parseContext.setIntentMapResp(mapResp);
+                    parseContext.setIntentMapQueryText(queryNLReq.getQueryText());
+                    List<DataSetCandidateInfo> candidates =
+                            filterCoverageCandidates(mapResp.getDataSetCandidates(),
+                                    allowedDataSetIds, mapResp.isDataSetRecallFailed(), result);
+                    result.setCoverages(judgeCoverage(requirements,
+                            candidates, mapResp.isDataSetRecallFailed(), allowedDataSetIds));
+                }
                 result.setUncertain(result.isUncertain()
                         || result.getCoverages().stream()
                                 .anyMatch(coverage -> coverage.getState()
@@ -1082,77 +1136,367 @@ public class NL2SQLParser implements ChatQueryParser {
         if (CollectionUtils.isEmpty(requirements)) {
             return coverages;
         }
+        boolean multiDataSetScope = candidates != null && candidates.size() > 1;
+        for (IntentDecision.Requirement requirement : requirements) {
+            coverages.add(judgeSingleRequirementCoverage(
+                    requirement, candidates, recallFailed, multiDataSetScope));
+        }
+        return coverages;
+    }
+
+    /** 对单条原子需求做三态覆盖判定（SUPPORTED / UNSUPPORTED / UNCERTAIN）。 */
+    IntentDecision.RequirementCoverage judgeSingleRequirementCoverage(
+            IntentDecision.Requirement requirement,
+            List<DataSetCandidateInfo> candidates, boolean recallFailed,
+            boolean multiDataSetScope) {
+        IntentDecision.RequirementCoverage coverage =
+                new IntentDecision.RequirementCoverage();
+        coverage.setRequirementId(requirement.getId());
+        coverage.setSource(requirement.getSource());
+        coverage.setDescription(requirement.getDescription());
         if (CollectionUtils.isEmpty(candidates)) {
             boolean genuinelyNoMatch = !recallFailed;
-            IntentDecision.CoverageState state = genuinelyNoMatch
+            coverage.setState(genuinelyNoMatch
                     ? IntentDecision.CoverageState.UNSUPPORTED
-                    : IntentDecision.CoverageState.UNCERTAIN;
-            String evidence = genuinelyNoMatch
+                    : IntentDecision.CoverageState.UNCERTAIN);
+            coverage.setEvidence(genuinelyNoMatch
                     ? "数据集召回无任何匹配结果，判定为数据范围外"
-                    : "数据集召回失败（无候选），无法确认覆盖";
-            for (IntentDecision.Requirement requirement : requirements) {
-                IntentDecision.RequirementCoverage coverage =
-                        new IntentDecision.RequirementCoverage();
-                coverage.setRequirementId(requirement.getId());
-                coverage.setState(state);
-                coverage.setEvidence(evidence);
-                coverages.add(coverage);
-            }
-            return coverages;
+                    : "数据集召回失败（无候选），无法确认覆盖");
+            return coverage;
+        }
+        boolean crossDataSet = multiDataSetScope
+                && hasCrossDataSetRequirement(requirement.getDescription());
+        if (crossDataSet) {
+            coverage.setState(IntentDecision.CoverageState.UNSUPPORTED);
+            coverage.setEvidence("需求需要跨数据集关联计算，当前执行器不支持，无法在一次请求内完成");
+            return coverage;
         }
         boolean anyFallback = candidates.stream()
                 .anyMatch(DataSetCandidateInfo::isFallback);
         List<DataSetCandidateInfo> normalCandidates = candidates.stream()
                 .filter(candidate -> !candidate.isFallback())
                 .collect(Collectors.toList());
-        for (IntentDecision.Requirement requirement : requirements) {
-            IntentDecision.RequirementCoverage coverage =
-                    new IntentDecision.RequirementCoverage();
-            coverage.setRequirementId(requirement.getId());
-            boolean crossDataSet = candidates.size() > 1
-                    && hasCrossDataSetRequirement(requirement.getDescription());
-            if (crossDataSet) {
-                coverage.setState(IntentDecision.CoverageState.UNSUPPORTED);
-                coverage.setEvidence("需求需要跨数据集关联计算，当前执行器不支持，无法在一次请求内完成");
-                coverages.add(coverage);
-                continue;
-            }
-            // 无明确匹配依据带：所有真实候选（非 fallback）都低于"没有明确相关依据"上限时，
-            // 判定为授权范围内无可用数据集；伪造的兜底候选不能算作匹配证据。
-            if (CollectionUtils.isNotEmpty(normalCandidates)
-                    && normalCandidates.stream()
-                            .mapToDouble(DataSetCandidateInfo::getScore)
-                            .max().orElse(0.0) <= INTENT_NO_MATCH_SCORE_THRESHOLD) {
-                coverage.setState(IntentDecision.CoverageState.UNSUPPORTED);
-                coverage.setEvidence("候选数据集最高分不高于"
-                        + INTENT_NO_MATCH_SCORE_THRESHOLD + "，无明确匹配依据，判定为数据范围外");
-                coverages.add(coverage);
-                continue;
-            }
-            List<DataSetCandidateInfo> strongCandidates = normalCandidates.stream()
-                    .filter(candidate -> candidate.getScore()
-                            >= INTENT_LOW_SCORE_THRESHOLD)
-                    .collect(Collectors.toList());
-            if (!strongCandidates.isEmpty()) {
-                coverage.setState(IntentDecision.CoverageState.SUPPORTED);
-                coverage.setSupportedDataSetIds(strongCandidates.stream()
-                        .map(DataSetCandidateInfo::getDataSetId)
-                        .collect(Collectors.toList()));
-                coverage.setEvidence("候选数据集满足需求（score="
-                        + strongCandidates.get(0).getScore() + "）");
-            } else if (anyFallback) {
-                coverage.setState(IntentDecision.CoverageState.UNCERTAIN);
-                coverage.setFallback(true);
-                coverage.setEvidence(CollectionUtils.isEmpty(normalCandidates)
-                        ? "仅命中代码层兜底候选（fallback），无法确认真实覆盖"
-                        : "包含代码层兜底候选（fallback）或低分候选，无法确认真实覆盖");
-            } else {
-                coverage.setState(IntentDecision.CoverageState.UNCERTAIN);
-                coverage.setEvidence("候选分数低于阈值，无法确认覆盖");
-            }
-            coverages.add(coverage);
+        // 无明确匹配依据带：所有真实候选（非 fallback）都低于"没有明确相关依据"上限时，
+        // 判定为授权范围内无可用数据集；伪造的兜底候选不能算作匹配证据。
+        if (CollectionUtils.isNotEmpty(normalCandidates)
+                && normalCandidates.stream()
+                        .mapToDouble(DataSetCandidateInfo::getScore)
+                        .max().orElse(0.0) <= INTENT_NO_MATCH_SCORE_THRESHOLD) {
+            coverage.setState(IntentDecision.CoverageState.UNSUPPORTED);
+            coverage.setEvidence("候选数据集最高分不高于"
+                    + INTENT_NO_MATCH_SCORE_THRESHOLD + "，无明确匹配依据，判定为数据范围外");
+            return coverage;
         }
-        return coverages;
+        List<DataSetCandidateInfo> strongCandidates = normalCandidates.stream()
+                .filter(candidate -> candidate.getScore()
+                        >= INTENT_LOW_SCORE_THRESHOLD)
+                .collect(Collectors.toList());
+        if (!strongCandidates.isEmpty()) {
+            coverage.setState(IntentDecision.CoverageState.SUPPORTED);
+            coverage.setSupportedDataSetIds(strongCandidates.stream()
+                    .map(DataSetCandidateInfo::getDataSetId)
+                    .collect(Collectors.toList()));
+            coverage.setEvidence("候选数据集满足需求（score="
+                    + strongCandidates.get(0).getScore() + "）");
+        } else if (anyFallback) {
+            coverage.setState(IntentDecision.CoverageState.UNCERTAIN);
+            coverage.setFallback(true);
+            coverage.setEvidence(CollectionUtils.isEmpty(normalCandidates)
+                    ? "仅命中代码层兜底候选（fallback），无法确认真实覆盖"
+                    : "包含代码层兜底候选（fallback）或低分候选，无法确认真实覆盖");
+        } else {
+            coverage.setState(IntentDecision.CoverageState.UNCERTAIN);
+            coverage.setEvidence("候选分数低于阈值，无法确认覆盖");
+        }
+        return coverage;
+    }
+
+    /**
+     * 多原子需求逐项召回与覆盖判定：避免用整句召回的单一命中数据集误把缺失指标的其他需求也判为 SUPPORTED，
+     * 同时将各需求召回候选合并缓存到 ParseContext 供后续 tryDecompose 直接复用。
+     */
+    private void evaluateMultiRequirementCoverage(ParseContext parseContext, QueryNLReq queryNLReq,
+            Set<Long> allowedDataSetIds, IntentDecision.IntentAnalysisResult result,
+            ChatLayerService chatLayerService) {
+        List<IntentDecision.Requirement> requirements = result.getRequirements();
+        List<List<DataSetCandidateInfo>> perReqCandidates = new ArrayList<>(requirements.size());
+        List<Boolean> perReqRecallFailed = new ArrayList<>(requirements.size());
+        Map<Long, DataSetCandidateInfo> mergedCandidatesById = new LinkedHashMap<>();
+        SchemaMapInfo mergedMapInfo = new SchemaMapInfo();
+        boolean anyRecallFailed = false;
+        boolean allNoMatch = true;
+
+        for (IntentDecision.Requirement requirement : requirements) {
+            String reqQueryText = resolveRequirementQueryText(requirement);
+            QueryNLReq reqQuery = copyQueryRequest(queryNLReq);
+            reqQuery.setQueryText(reqQueryText);
+            MapResp reqMapResp = chatLayerService.map(reqQuery);
+            List<DataSetCandidateInfo> rawCandidates =
+                    reqMapResp == null || reqMapResp.getDataSetCandidates() == null
+                            ? Collections.emptyList()
+                            : reqMapResp.getDataSetCandidates();
+            boolean reqRecallFailed = reqMapResp == null || reqMapResp.isDataSetRecallFailed();
+            boolean reqNoMatch = !reqRecallFailed
+                    && (reqMapResp.isNoMatchingDataSet() || rawCandidates.isEmpty());
+            List<DataSetCandidateInfo> filtered = rawCandidates.stream()
+                    .filter(candidate -> candidate != null && candidate.getDataSetId() != null
+                            && (CollectionUtils.isEmpty(allowedDataSetIds)
+                                    || allowedDataSetIds.contains(candidate.getDataSetId()))
+                            && candidate.getDataSetSchema() != null
+                            && candidate.getDataSetSchema().getDataSet() != null)
+                    .sorted(Comparator.comparingDouble(DataSetCandidateInfo::getScore).reversed()
+                            .thenComparing(DataSetCandidateInfo::getDataSetId))
+                    .collect(Collectors.toList());
+            if (!rawCandidates.isEmpty() && filtered.isEmpty()) {
+                // 召回结果全部位于授权范围外：不得据此判为 OUT_OF_SCOPE，按不确定处理
+                reqRecallFailed = true;
+                reqNoMatch = false;
+            }
+            perReqCandidates.add(filtered);
+            perReqRecallFailed.add(reqRecallFailed);
+            anyRecallFailed |= reqRecallFailed;
+            allNoMatch &= reqNoMatch;
+
+            for (DataSetCandidateInfo candidate : filtered) {
+                mergeCandidateSnapshot(mergedCandidatesById, candidate);
+                if (reqMapResp != null && reqMapResp.getMapInfo() != null) {
+                    List<SchemaElementMatch> mapped = reqMapResp.getMapInfo()
+                            .getMatchedElements(candidate.getDataSetId());
+                    if (CollectionUtils.isNotEmpty(mapped)) {
+                        mergeMatchedElements(mergedMapInfo, candidate.getDataSetId(), mapped);
+                    }
+                }
+            }
+        }
+
+        List<DataSetCandidateInfo> mergedCandidates = mergedCandidatesById.values().stream()
+                .sorted(Comparator.comparingDouble(DataSetCandidateInfo::getScore).reversed()
+                        .thenComparing(DataSetCandidateInfo::getDataSetId))
+                .collect(Collectors.toList());
+        MapResp mergedMapResp = new MapResp(
+                queryNLReq.getQueryText(), mergedMapInfo, mergedCandidates);
+        mergedMapResp.setDataSetRecallFailed(mergedCandidates.isEmpty() && anyRecallFailed);
+        mergedMapResp.setNoMatchingDataSet(
+                mergedCandidates.isEmpty() && !anyRecallFailed && allNoMatch);
+        parseContext.setIntentMapResp(mergedMapResp);
+        parseContext.setIntentMapQueryText(queryNLReq.getQueryText());
+
+        boolean multiDataSetScope = mergedCandidates.size() > 1;
+        List<IntentDecision.RequirementCoverage> coverages = new ArrayList<>(requirements.size());
+        for (int i = 0; i < requirements.size(); i++) {
+            coverages.add(judgeSingleRequirementCoverage(
+                    requirements.get(i), perReqCandidates.get(i),
+                    perReqRecallFailed.get(i), multiDataSetScope));
+        }
+        result.setCoverages(coverages);
+    }
+
+    private void mergeCandidateSnapshot(Map<Long, DataSetCandidateInfo> target,
+            DataSetCandidateInfo incoming) {
+        DataSetCandidateInfo existing = target.get(incoming.getDataSetId());
+        if (existing == null) {
+            DataSetCandidateInfo copy = new DataSetCandidateInfo();
+            copy.setDataSetId(incoming.getDataSetId());
+            copy.setDataSetName(incoming.getDataSetName());
+            copy.setScore(incoming.getScore());
+            copy.setFallback(incoming.isFallback());
+            copy.setDataSetSchema(incoming.getDataSetSchema());
+            if (CollectionUtils.isNotEmpty(incoming.getElementMatches())) {
+                copy.setElementMatches(new ArrayList<>(incoming.getElementMatches()));
+            }
+            target.put(incoming.getDataSetId(), copy);
+            return;
+        }
+        boolean incomingBetter = (existing.isFallback() && !incoming.isFallback())
+                || (existing.isFallback() == incoming.isFallback()
+                        && incoming.getScore() > existing.getScore());
+        if (incomingBetter) {
+            existing.setScore(incoming.getScore());
+            existing.setFallback(incoming.isFallback());
+            if (StringUtils.isNotBlank(incoming.getDataSetName())) {
+                existing.setDataSetName(incoming.getDataSetName());
+            }
+            if (incoming.getDataSetSchema() != null) {
+                existing.setDataSetSchema(incoming.getDataSetSchema());
+            }
+        }
+        if (CollectionUtils.isNotEmpty(incoming.getElementMatches())) {
+            List<SchemaElementMatch> merged = new ArrayList<>(existing.getElementMatches());
+            appendUniqueMatches(merged, incoming.getElementMatches());
+            existing.setElementMatches(merged);
+        }
+    }
+
+    private void mergeMatchedElements(SchemaMapInfo target, Long dataSetId,
+            List<SchemaElementMatch> incoming) {
+        List<SchemaElementMatch> current = target.getMatchedElements(dataSetId);
+        List<SchemaElementMatch> merged = CollectionUtils.isEmpty(current)
+                ? new ArrayList<>() : new ArrayList<>(current);
+        appendUniqueMatches(merged, incoming);
+        target.setMatchedElements(dataSetId, merged);
+    }
+
+    private void appendUniqueMatches(List<SchemaElementMatch> target,
+            List<SchemaElementMatch> incoming) {
+        Set<String> seen = target.stream()
+                .map(this::matchKey)
+                .collect(Collectors.toSet());
+        for (SchemaElementMatch match : incoming) {
+            if (match != null && seen.add(matchKey(match))) {
+                target.add(match);
+            }
+        }
+    }
+
+    private String matchKey(SchemaElementMatch match) {
+        if (match == null || match.getElement() == null) {
+            return String.valueOf(match);
+        }
+        return match.getElement().getType() + ":" + match.getElement().getId()
+                + ":" + StringUtils.defaultString(match.getWord());
+    }
+
+    /** 意图分析已确认“部分需求可支持 + 部分需求明确不支持（超范围或不支持跨库计算）”。 */
+    private boolean hasPartialUnsupportedIntent(ParseContext parseContext) {
+        IntentDecision.IntentAnalysisResult intentResult = parseContext.getIntentResult();
+        if (intentResult == null || CollectionUtils.isEmpty(intentResult.getRequirements())
+                || CollectionUtils.isEmpty(intentResult.getCoverages())) {
+            return false;
+        }
+        boolean hasSupported = intentResult.getCoverages().stream()
+                .anyMatch(c -> c.getState() == IntentDecision.CoverageState.SUPPORTED);
+        boolean hasUnsupported = intentResult.getCoverages().stream()
+                .anyMatch(c -> c.getState() == IntentDecision.CoverageState.UNSUPPORTED);
+        return hasSupported && hasUnsupported;
+    }
+
+    /**
+     * 单数据集命中但意图分析存在明确超出范围需求时，将原问题按原子需求拆解为：
+     * - 可支持需求：绑定该数据集独立解析；
+     * - 不支持需求：生成显式不可回答子问题分组，供前端逐项展示。
+     */
+    private boolean decomposePartialSingleCandidate(ParseContext parseContext,
+            QueryNLReq queryNLReq, DataSetCandidateInfo singleCandidate,
+            ChatLayerService chatLayerService) {
+        IntentDecision.IntentAnalysisResult intentResult = parseContext.getIntentResult();
+        if (intentResult == null || singleCandidate == null) {
+            return false;
+        }
+        Map<Integer, IntentDecision.RequirementCoverage> coverageById = new HashMap<>();
+        for (IntentDecision.RequirementCoverage coverage : intentResult.getCoverages()) {
+            coverageById.put(coverage.getRequirementId(), coverage);
+        }
+        List<SubQuestion> subQuestions = new ArrayList<>();
+        int nextId = 1;
+        boolean hasExecutable = false;
+        for (IntentDecision.Requirement requirement : intentResult.getRequirements()) {
+            String reqQuestion = resolveRequirementQueryText(requirement);
+            if (StringUtils.isBlank(reqQuestion)
+                    || reqQuestion.length() > MAX_DECOMPOSE_QUESTION_LENGTH) {
+                return false;
+            }
+            IntentDecision.RequirementCoverage coverage = coverageById.get(requirement.getId());
+            SubQuestion subQuestion = new SubQuestion();
+            subQuestion.setId(nextId++);
+            subQuestion.setRewrittenQuestion(reqQuestion);
+            subQuestion.setPendingSubQuestions(new ArrayList<>());
+            subQuestion.setQueryFilters(queryNLReq.getQueryFilters());
+            if (coverage != null
+                    && coverage.getState() == IntentDecision.CoverageState.SUPPORTED
+                    && coverage.getSupportedDataSetIds() != null
+                    && coverage.getSupportedDataSetIds().contains(singleCandidate.getDataSetId())) {
+                subQuestion.setDataSetId(singleCandidate.getDataSetId());
+                String filterError = validateChildFilters(
+                        queryNLReq.getQueryFilters(), singleCandidate.getDataSetSchema());
+                if (filterError != null) {
+                    subQuestion.setCannotAnswerReason(filterError);
+                } else {
+                    hasExecutable = true;
+                }
+            } else {
+                subQuestion.setDataSetId(null);
+                subQuestion.setCannotAnswerReason(buildUnsupportedReason(requirement, coverage));
+            }
+            subQuestions.add(subQuestion);
+        }
+        if (!hasExecutable || subQuestions.size() < 2
+                || subQuestions.size() > MAX_DECOMPOSE_SUBQUESTIONS) {
+            return false;
+        }
+        boolean parsed = parseSubQuestions(
+                parseContext, queryNLReq, subQuestions, chatLayerService);
+        if (parsed) {
+            parseContext.getResponse().setDecompositionUncertain(intentResult.isUncertain());
+            parseContext.setDecompositionWarning(
+                    "部分需求超出当前数据范围，已拆解并仅查询可覆盖部分，未覆盖需求见下方说明。");
+        }
+        return parsed;
+    }
+
+    /** 将意图分析确认不支持（UNSUPPORTED）的需求追加为显式不可回答子问题。 */
+    private boolean appendUnsupportedSubQuestions(List<SubQuestion> subQuestions,
+            IntentDecision.IntentAnalysisResult intentResult) {
+        if (subQuestions == null || intentResult == null
+                || CollectionUtils.isEmpty(intentResult.getCoverages())) {
+            return false;
+        }
+        Map<Integer, IntentDecision.Requirement> reqById = new HashMap<>();
+        for (IntentDecision.Requirement req : intentResult.getRequirements()) {
+            reqById.put(req.getId(), req);
+        }
+        boolean appended = false;
+        int nextId = subQuestions.size() + 1;
+        for (IntentDecision.RequirementCoverage coverage : intentResult.getCoverages()) {
+            if (coverage.getState() != IntentDecision.CoverageState.UNSUPPORTED) {
+                continue;
+            }
+            if (subQuestions.size() >= MAX_DECOMPOSE_SUBQUESTIONS) {
+                break;
+            }
+            IntentDecision.Requirement req = reqById.get(coverage.getRequirementId());
+            String reqQuestion = req != null ? resolveRequirementQueryText(req)
+                    : StringUtils.defaultIfBlank(coverage.getDescription(),
+                            StringUtils.defaultString(coverage.getSource()));
+            if (StringUtils.isBlank(reqQuestion)) {
+                continue;
+            }
+            SubQuestion unsupported = new SubQuestion();
+            unsupported.setId(nextId++);
+            unsupported.setDataSetId(null);
+            unsupported.setRewrittenQuestion(reqQuestion);
+            unsupported.setPendingSubQuestions(new ArrayList<>());
+            unsupported.setCannotAnswerReason(buildUnsupportedReason(req, coverage));
+            subQuestions.add(unsupported);
+            appended = true;
+        }
+        return appended;
+    }
+
+    private String resolveRequirementQueryText(IntentDecision.Requirement requirement) {
+        if (requirement == null) {
+            return "";
+        }
+        return StringUtils.defaultIfBlank(requirement.getDescription(),
+                StringUtils.defaultString(requirement.getSource())).trim();
+    }
+
+    private String buildUnsupportedReason(IntentDecision.Requirement requirement,
+            IntentDecision.RequirementCoverage coverage) {
+        if (coverage != null && StringUtils.isNotBlank(coverage.getEvidence())
+                && coverage.getEvidence().contains("跨数据集关联计算")) {
+            return coverage.getEvidence();
+        }
+        String label = requirement == null ? ""
+                : StringUtils.defaultIfBlank(requirement.getSource(),
+                        StringUtils.defaultString(requirement.getDescription()));
+        if (coverage != null && coverage.getState() == IntentDecision.CoverageState.UNCERTAIN) {
+            return StringUtils.defaultIfBlank(coverage.getEvidence(),
+                    "无法确认当前数据集是否支持「" + label + "」");
+        }
+        if (StringUtils.isNotBlank(label)) {
+            return "超出数据范围：当前助手的数据集中未找到与「" + label + "」相关的数据，无法查询该部分。";
+        }
+        return "超出数据范围：当前助手的数据集中未找到相关数据，无法查询该部分。";
     }
 
     /** 命中跨数据集关联计算模式（对比/比例/交叉/关联/JOIN 等）时，视为执行能力不支持。 */
@@ -1503,6 +1847,13 @@ public class NL2SQLParser implements ChatQueryParser {
      */
     Prompt buildDecomposePrompt(String instruction, String question,
             String candidateSummary, String requirementCoverageSummary) {
+        return buildDecomposePrompt(instruction, question, candidateSummary,
+                requirementCoverageSummary, null);
+    }
+
+    Prompt buildDecomposePrompt(String instruction, String question,
+            String candidateSummary, String requirementCoverageSummary,
+            String unsupportedRequirementSummary) {
         Map<String, Object> variables = new HashMap<>();
         variables.put("question", question);
         variables.put("candidate_datasets", candidateSummary);
@@ -1517,7 +1868,37 @@ public class NL2SQLParser implements ChatQueryParser {
                     + "\n以下为已确认可覆盖的需求清单，拆解结果必须完整覆盖这些需求：\n"
                     + requirementCoverageSummary;
         }
+        if (StringUtils.isNotBlank(unsupportedRequirementSummary)) {
+            effectiveInstruction = effectiveInstruction
+                    + "\n以下需求已确认超出当前数据范围，无需为其生成子问题，系统将单独向用户说明：\n"
+                    + unsupportedRequirementSummary;
+        }
         return PromptTemplate.from(effectiveInstruction).apply(variables);
+    }
+
+    /** 汇总意图分析中 UNSUPPORTED 的需求清单文本，避免拆解模型把超范围需求强行塞进现有数据集。 */
+    String buildUnsupportedRequirementSummary(
+            IntentDecision.IntentAnalysisResult intentResult) {
+        if (intentResult == null || CollectionUtils.isEmpty(intentResult.getCoverages())) {
+            return "";
+        }
+        Map<Integer, IntentDecision.Requirement> byId = new HashMap<>();
+        for (IntentDecision.Requirement requirement : intentResult.getRequirements()) {
+            byId.put(requirement.getId(), requirement);
+        }
+        StringBuilder summary = new StringBuilder();
+        for (IntentDecision.RequirementCoverage coverage : intentResult.getCoverages()) {
+            if (coverage.getState() != IntentDecision.CoverageState.UNSUPPORTED) {
+                continue;
+            }
+            IntentDecision.Requirement requirement = byId.get(coverage.getRequirementId());
+            String description = requirement == null
+                    ? String.valueOf(coverage.getRequirementId())
+                    : resolveRequirementQueryText(requirement);
+            summary.append("- ").append(coverage.getRequirementId())
+                    .append(": ").append(description).append("\n");
+        }
+        return summary.toString();
     }
 
     /** 汇总意图分析中 SUPPORTED 的需求为覆盖清单文本，供拆解 prompt 校验需求覆盖率。 */

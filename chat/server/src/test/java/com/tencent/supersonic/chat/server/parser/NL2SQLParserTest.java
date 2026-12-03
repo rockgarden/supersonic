@@ -47,7 +47,9 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -772,6 +774,14 @@ class NL2SQLParserTest {
         subQuestion.setDataSetId(dataSetId);
         subQuestion.setRewrittenQuestion(question);
         return subQuestion;
+    }
+
+    private SemanticParseInfo executableParse(long dataSetId, double score) {
+        SemanticParseInfo parse = new SemanticParseInfo();
+        parse.setDataSet(SchemaElement.builder().id(dataSetId).dataSetId(dataSetId).build());
+        parse.setScore(score);
+        parse.getSqlInfo().setQuerySQL("SELECT 1 FROM t_" + dataSetId);
+        return parse;
     }
 
     // ---------- INTENT_ANALYSIS ----------
@@ -1723,6 +1733,402 @@ class NL2SQLParserTest {
             assertEquals(1L, stage2Req.getSelectedParseInfo().getDataSetId());
             assertEquals(1, stage2Req.getSelectedParseInfo().getElementMatches().size());
             assertEquals(Collections.singleton(1L), stage2Req.getDataSetIds());
+        }
+    }
+
+    /**
+     * 复现并验证：开启 INTENT_ANALYSIS + QUERY_DECOMPOSE 后，
+     * 针对“利润同比增长，顺便查一下用户留存率？”这类“单数据集命中部分需求 + 其余需求超范围”的混合问题：
+     * 1. INTENT_ANALYSIS 逐原子需求做数据集召回，避免用整句单候选把缺失指标的需求误判为 SUPPORTED；
+     * 2. bizStatus 准确判为 PARTIAL，并记录逐需求覆盖明细（id=1 SUPPORTED，id=2 UNSUPPORTED）；
+     * 3. tryDecompose 复用意图阶段召回结果（不再重复召回），且在单数据集部分覆盖场景下拆解为 2 组子问题：
+     *    - 子问题 1：绑定企业数据集（id=2）独立解析“查询利润指标的同比增长率数据”；
+     *    - 子问题 2：标记 FAILED 且 dataSetId=null，明确提示“用户留存率”超出数据范围。
+     */
+    @Test
+    void decomposesSingleDatasetPartialIntentQueryIntoSupportedAndOutOfScopeGroups() {
+        ChatModelConfig config = modelConfig(10L);
+        Agent agent = new Agent();
+        agent.setId(4);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[1,2,3]}]}");
+        Map<String, ChatApp> apps = new HashMap<>();
+        apps.put(NL2SQLParser.APP_KEY_INTENT_ANALYSIS,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build());
+        apps.put(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build());
+        agent.setChatAppConfig(apps);
+
+        DataSetCandidateInfo corpCandidate = candidate(2L);
+        corpCandidate.setDataSetName("企业数据集");
+        corpCandidate.setScore(90.0);
+        corpCandidate.setFallback(false);
+        DataSetSchema corpSchema = new DataSetSchema();
+        corpSchema.setDataSet(SchemaElement.builder().id(2L).dataSetId(2L)
+                .name("企业数据集").bizName("CorporateData").type(SchemaElementType.DATASET).build());
+        corpCandidate.setDataSetSchema(corpSchema);
+        SchemaElementMatch profitMatch = SchemaElementMatch.builder()
+                .element(SchemaElement.builder().id(11L).dataSetId(2L).name("利润同比增长")
+                        .bizName("profit_growth_year_on_year").type(SchemaElementType.METRIC).build())
+                .word("利润同比增长").detectWord("利润同比增长").similarity(1.0).build();
+        corpCandidate.setElementMatches(Collections.singletonList(profitMatch));
+
+        SchemaMapInfo profitMapInfo = new SchemaMapInfo();
+        profitMapInfo.setMatchedElements(2L, Collections.singletonList(profitMatch));
+        MapResp profitMapResp = new MapResp("查询利润指标的同比增长率数据",
+                profitMapInfo, Collections.singletonList(corpCandidate));
+
+        MapResp noMatchResp = new MapResp("查询用户留存率指标数据",
+                new SchemaMapInfo(), Collections.emptyList());
+        noMatchResp.setNoMatchingDataSet(true);
+        noMatchResp.setDataSetRecallFailed(false);
+
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class))).thenAnswer(invocation -> {
+            QueryNLReq req = invocation.getArgument(0);
+            if (req.getQueryText().contains("利润")) {
+                return profitMapResp;
+            }
+            return noMatchResp;
+        });
+
+        ArgumentCaptor<QueryNLReq> childParseCaptor = ArgumentCaptor.forClass(QueryNLReq.class);
+        when(service.parse(childParseCaptor.capture())).thenAnswer(invocation -> {
+            QueryNLReq req = invocation.getArgument(0);
+            ParseResp resp = new ParseResp(req.getQueryText());
+            resp.setState(ParseResp.ParseState.COMPLETED);
+            SemanticParseInfo parse = executableParse(2L, 1.0);
+            parse.setDataSet(corpSchema.getDataSet());
+            resp.setSelectedParses(Collections.singletonList(parse));
+            return resp;
+        });
+
+        String intentOutput = "{\"intent\":\"DATA_QUERY\",\"requirements\":["
+                + "{\"id\":1,\"source\":\"利润同比增长\",\"description\":\"查询利润指标的同比增长率数据\"},"
+                + "{\"id\":2,\"source\":\"用户留存率\",\"description\":\"查询用户留存率指标数据\"}"
+                + "],\"reason\":\"包含两个独立指标查询\"}";
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class)))
+                .thenReturn(Response.from(AiMessage.from(intentOutput)));
+
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_SHOW_COUNT)).thenReturn("3");
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_EXEMPLAR_RECALL_NUMBER))
+                .thenReturn("0");
+        when(parserConfig.getParameterValue(ParserConfig.INTENT_ANALYSIS_INTERCEPT))
+                .thenReturn("true");
+        ExemplarServiceImpl exemplarService = mock(ExemplarServiceImpl.class);
+        EmbeddingConfig embeddingConfig = mock(EmbeddingConfig.class);
+        when(embeddingConfig.getMemoryCollectionName(any())).thenReturn("mem");
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            beans.when(() -> ContextUtils.getBean(ExemplarServiceImpl.class))
+                    .thenReturn(exemplarService);
+            beans.when(() -> ContextUtils.getBean(EmbeddingConfig.class))
+                    .thenReturn(embeddingConfig);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+
+            String question = "利润同比增长，顺便查一下用户留存率？";
+            ChatParseResp response = new ChatParseResp(501L);
+            ParseContext context = new ParseContext(
+                    ChatParseReq.builder().queryText(question).queryId(501L).build(), response);
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+
+            parser.parse(context);
+
+            assertEquals(ParseResp.ParseState.COMPLETED, response.getState());
+            assertEquals(IntentDecision.BizStatus.PARTIAL, response.getBizStatus());
+            assertEquals("PARTIAL", response.getDecompositionStatus());
+            assertEquals(2, response.getRequirementCoverages().size());
+            assertEquals(IntentDecision.CoverageState.SUPPORTED,
+                    response.getRequirementCoverages().get(0).getState());
+            assertEquals(Collections.singletonList(2L),
+                    response.getRequirementCoverages().get(0).getSupportedDataSetIds());
+            assertEquals(IntentDecision.CoverageState.UNSUPPORTED,
+                    response.getRequirementCoverages().get(1).getState());
+
+            assertEquals(2, response.getSubQuestionGroups().size());
+            SubQuestionGroup group1 = response.getSubQuestionGroups().get(0);
+            assertEquals(1, group1.getSubQuestionId());
+            assertEquals(2L, group1.getDataSetId());
+            assertEquals(SubQuestionGroup.GroupStatus.SUCCEEDED, group1.getStatus());
+            assertEquals("查询利润指标的同比增长率数据", group1.getRewrittenQuestion());
+
+            SubQuestionGroup group2 = response.getSubQuestionGroups().get(1);
+            assertEquals(2, group2.getSubQuestionId());
+            assertNull(group2.getDataSetId());
+            assertEquals(SubQuestionGroup.GroupStatus.FAILED, group2.getStatus());
+            assertEquals("查询用户留存率指标数据", group2.getRewrittenQuestion());
+            assertTrue(group2.getErrorMsg().contains("超出数据范围"));
+            assertTrue(group2.getErrorMsg().contains("用户留存率"));
+
+            assertNotNull(response.getDecompositionWarning());
+            assertEquals("PARTIAL",
+                    response.getSelectedParses().get(0).getProperties().get("bizStatus"));
+            assertEquals(response.getDecompositionWarning(),
+                    response.getSelectedParses().get(0).getProperties().get("decompositionWarning"));
+
+            // 仅在意图阶段逐需求调用 2 次 map，tryDecompose 直接复用不再重复调用
+            verify(service, times(2)).map(any(QueryNLReq.class));
+            // 仅对可支持的子问题 1 发起一次子解析，且查询文本不含“用户留存率”噪音
+            verify(service, times(1)).parse(any(QueryNLReq.class));
+            assertEquals("查询利润指标的同比增长率数据", childParseCaptor.getValue().getQueryText());
+            assertTrue(childParseCaptor.getValue().isDecompositionChild());
+            assertEquals(Collections.singleton(2L), childParseCaptor.getValue().getDataSetIds());
+        }
+    }
+
+    /**
+     * 验证多数据集命中 + 存在超范围需求时，QUERY_DECOMPOSE 拆解可覆盖子问题并追加超范围子问题分组。
+     */
+    @Test
+    void decomposesMultiDatasetPartialIntentQueryAndAppendsUnsupportedGroup() {
+        ChatModelConfig config = modelConfig(10L);
+        Agent agent = new Agent();
+        agent.setId(4);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[1,2,3]}]}");
+        Map<String, ChatApp> apps = new HashMap<>();
+        apps.put(NL2SQLParser.APP_KEY_INTENT_ANALYSIS,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build());
+        apps.put(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build());
+        agent.setChatAppConfig(apps);
+
+        DataSetCandidateInfo corpCandidate = candidate(2L);
+        corpCandidate.setDataSetName("企业数据集");
+        corpCandidate.setScore(90.0);
+        DataSetSchema corpSchema = new DataSetSchema();
+        corpSchema.setDataSet(SchemaElement.builder().id(2L).dataSetId(2L)
+                .name("企业数据集").type(SchemaElementType.DATASET).build());
+        corpCandidate.setDataSetSchema(corpSchema);
+
+        DataSetCandidateInfo singerCandidate = candidate(3L);
+        singerCandidate.setDataSetName("歌手数据集");
+        singerCandidate.setScore(88.0);
+        DataSetSchema singerSchema = new DataSetSchema();
+        singerSchema.setDataSet(SchemaElement.builder().id(3L).dataSetId(3L)
+                .name("歌手数据集").type(SchemaElementType.DATASET).build());
+        singerCandidate.setDataSetSchema(singerSchema);
+
+        MapResp noMatchResp = new MapResp("查询用户留存率", new SchemaMapInfo(), Collections.emptyList());
+        noMatchResp.setNoMatchingDataSet(true);
+
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class))).thenAnswer(invocation -> {
+            QueryNLReq req = invocation.getArgument(0);
+            if (req.getQueryText().contains("利润")) {
+                return new MapResp(req.getQueryText(), new SchemaMapInfo(),
+                        Collections.singletonList(corpCandidate));
+            }
+            if (req.getQueryText().contains("歌手")) {
+                return new MapResp(req.getQueryText(), new SchemaMapInfo(),
+                        Collections.singletonList(singerCandidate));
+            }
+            return noMatchResp;
+        });
+        when(service.parse(any(QueryNLReq.class))).thenAnswer(invocation -> {
+            QueryNLReq req = invocation.getArgument(0);
+            ParseResp resp = new ParseResp(req.getQueryText());
+            resp.setState(ParseResp.ParseState.COMPLETED);
+            resp.setSelectedParses(Collections.singletonList(
+                    executableParse(req.getDataSetId(), 1.0)));
+            return resp;
+        });
+
+        String intentOutput = "{\"intent\":\"DATA_QUERY\",\"requirements\":["
+                + "{\"id\":1,\"source\":\"利润同比增长\",\"description\":\"查询利润同比增长\"},"
+                + "{\"id\":2,\"source\":\"统计歌手数量\",\"description\":\"统计歌手数量\"},"
+                + "{\"id\":3,\"source\":\"用户留存率\",\"description\":\"查询用户留存率\"}"
+                + "],\"reason\":\"三个独立查询\"}";
+        String decomposeOutput = "["
+                + "{\"id\":1,\"dataSetId\":2,\"rewrittenQuestion\":\"查询利润同比增长\"},"
+                + "{\"id\":2,\"dataSetId\":3,\"rewrittenQuestion\":\"统计歌手数量\"}"
+                + "]";
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class)))
+                .thenReturn(Response.from(AiMessage.from(intentOutput)))
+                .thenReturn(Response.from(AiMessage.from(decomposeOutput)));
+
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_SHOW_COUNT)).thenReturn("3");
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_EXEMPLAR_RECALL_NUMBER))
+                .thenReturn("0");
+        ExemplarServiceImpl exemplarService = mock(ExemplarServiceImpl.class);
+        EmbeddingConfig embeddingConfig = mock(EmbeddingConfig.class);
+        when(embeddingConfig.getMemoryCollectionName(any())).thenReturn("mem");
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            beans.when(() -> ContextUtils.getBean(ExemplarServiceImpl.class))
+                    .thenReturn(exemplarService);
+            beans.when(() -> ContextUtils.getBean(EmbeddingConfig.class))
+                    .thenReturn(embeddingConfig);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+
+            String question = "利润同比增长，统计歌手数量，顺便查一下用户留存率？";
+            ChatParseResp response = new ChatParseResp(502L);
+            ParseContext context = new ParseContext(
+                    ChatParseReq.builder().queryText(question).queryId(502L).build(), response);
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+
+            parser.parse(context);
+
+            assertEquals(ParseResp.ParseState.COMPLETED, response.getState());
+            assertEquals(IntentDecision.BizStatus.PARTIAL, response.getBizStatus());
+            assertEquals("PARTIAL", response.getDecompositionStatus());
+            assertEquals(3, response.getSubQuestionGroups().size());
+            assertEquals(SubQuestionGroup.GroupStatus.SUCCEEDED,
+                    response.getSubQuestionGroups().get(0).getStatus());
+            assertEquals(SubQuestionGroup.GroupStatus.SUCCEEDED,
+                    response.getSubQuestionGroups().get(1).getStatus());
+            SubQuestionGroup outOfScopeGroup = response.getSubQuestionGroups().get(2);
+            assertEquals(3, outOfScopeGroup.getSubQuestionId());
+            assertNull(outOfScopeGroup.getDataSetId());
+            assertEquals(SubQuestionGroup.GroupStatus.FAILED, outOfScopeGroup.getStatus());
+            assertTrue(outOfScopeGroup.getErrorMsg().contains("超出数据范围"));
+            verify(service, times(3)).map(any(QueryNLReq.class));
+        }
+    }
+
+    /**
+     * 验证多原子需求均命中同一数据集（全部 SUPPORTED）时，不误触发部分拆解，
+     * 经必要性判定为 false 后干净跳过拆解并走单数据集解析。
+     */
+    @Test
+    void skipsDecompositionWhenAllMultiRequirementsHitSingleDatasetAndNecessityIsFalse() {
+        ChatModelConfig config = modelConfig(10L);
+        Agent agent = new Agent();
+        agent.setId(4);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[1,2,3]}]}");
+        Map<String, ChatApp> apps = new HashMap<>();
+        apps.put(NL2SQLParser.APP_KEY_INTENT_ANALYSIS,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build());
+        apps.put(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build());
+        agent.setChatAppConfig(apps);
+
+        DataSetCandidateInfo corpCandidate = candidate(2L);
+        corpCandidate.setDataSetName("企业数据集");
+        corpCandidate.setScore(92.0);
+        DataSetSchema corpSchema = new DataSetSchema();
+        corpSchema.setDataSet(SchemaElement.builder().id(2L).dataSetId(2L)
+                .name("企业数据集").type(SchemaElementType.DATASET).build());
+        corpCandidate.setDataSetSchema(corpSchema);
+        SchemaElementMatch revenueMatch = SchemaElementMatch.builder()
+                .element(SchemaElement.builder().id(8L).dataSetId(2L).name("营收")
+                        .bizName("revenue").type(SchemaElementType.METRIC).build())
+                .word("营收").detectWord("营收").similarity(1.0).build();
+        corpCandidate.setElementMatches(Collections.singletonList(revenueMatch));
+
+        SchemaMapInfo mapInfo = new SchemaMapInfo();
+        mapInfo.setMatchedElements(2L, Collections.singletonList(revenueMatch));
+        MapResp singleDatasetResp = new MapResp("查询营收", mapInfo,
+                Collections.singletonList(corpCandidate));
+
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class))).thenReturn(singleDatasetResp);
+        ParseResp completedResp = new ParseResp("查询营收和利润");
+        completedResp.setState(ParseResp.ParseState.COMPLETED);
+        completedResp.setSelectedParses(Collections.singletonList(executableParse(2L, 1.0)));
+        when(service.parse(any(QueryNLReq.class))).thenReturn(completedResp);
+
+        String intentOutput = "{\"intent\":\"DATA_QUERY\",\"requirements\":["
+                + "{\"id\":1,\"source\":\"营收\",\"description\":\"查询营收\"},"
+                + "{\"id\":2,\"source\":\"利润\",\"description\":\"查询利润\"}"
+                + "],\"reason\":\"同数据集双指标\"}";
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class)))
+                .thenReturn(Response.from(AiMessage.from(intentOutput)))
+                .thenReturn(Response.from(AiMessage.from(
+                        "{\"needs_decompose\":false,\"reason\":\"同数据集一次查询即可\"}")));
+
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_EXEMPLAR_RECALL_NUMBER))
+                .thenReturn("0");
+        ExemplarServiceImpl exemplarService = mock(ExemplarServiceImpl.class);
+        EmbeddingConfig embeddingConfig = mock(EmbeddingConfig.class);
+        when(embeddingConfig.getMemoryCollectionName(any())).thenReturn("mem");
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            beans.when(() -> ContextUtils.getBean(ExemplarServiceImpl.class))
+                    .thenReturn(exemplarService);
+            beans.when(() -> ContextUtils.getBean(EmbeddingConfig.class))
+                    .thenReturn(embeddingConfig);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+
+            ChatParseResp response = new ChatParseResp(503L);
+            ParseContext context = new ParseContext(
+                    ChatParseReq.builder().queryText("查询营收和利润").queryId(503L).build(), response);
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+
+            parser.parse(context);
+
+            assertEquals(IntentDecision.BizStatus.NONE, response.getBizStatus());
+            assertTrue(response.getSubQuestionGroups().isEmpty());
+            assertNull(response.getDecompositionWarning());
+            assertEquals(1, response.getSelectedParses().size());
+            verify(service, times(2)).map(any(QueryNLReq.class));
+            verify(service, times(1)).parse(any(QueryNLReq.class));
+        }
+    }
+
+    /**
+     * 验证多原子需求全部无匹配时，准确判为 OUT_OF_SCOPE 并在拦截开启时短路拒答。
+     */
+    @Test
+    void interceptsOutOfScopeWhenAllMultiRequirementsHaveNoMatch() {
+        ChatModelConfig config = modelConfig(10L);
+        Agent agent = intentAgent(ChatApp.builder().enable(true).chatModelId(1)
+                .chatModelConfig(config).intercept(true).build());
+        String intentOutput = "{\"intent\":\"DATA_QUERY\",\"requirements\":["
+                + "{\"id\":1,\"source\":\"员工工资\",\"description\":\"查询员工工资\"},"
+                + "{\"id\":2,\"source\":\"杭州天气\",\"description\":\"查询杭州天气\"}"
+                + "],\"reason\":\"两个需求\"}";
+        MapResp noMatch = new MapResp("none", new SchemaMapInfo(), Collections.emptyList());
+        noMatch.setNoMatchingDataSet(true);
+
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class)))
+                .thenReturn(Response.from(AiMessage.from(intentOutput)));
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class))).thenReturn(noMatch);
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+
+            ChatParseResp response = new ChatParseResp(504L);
+            ParseContext context = new ParseContext(
+                    ChatParseReq.builder().queryText("查询员工工资和杭州天气").queryId(504L).build(),
+                    response);
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+
+            assertEquals(Boolean.TRUE,
+                    ReflectionTestUtils.invokeMethod(parser, "tryIntentAnalysis", context));
+            assertEquals(IntentDecision.BizStatus.OUT_OF_SCOPE, response.getBizStatus());
+            assertEquals(2, response.getRequirementCoverages().size());
+            assertTrue(response.getRequirementCoverages().stream()
+                    .allMatch(c -> c.getState() == IntentDecision.CoverageState.UNSUPPORTED));
         }
     }
 }

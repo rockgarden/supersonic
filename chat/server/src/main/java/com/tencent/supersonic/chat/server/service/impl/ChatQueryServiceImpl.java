@@ -410,11 +410,23 @@ public class ChatQueryServiceImpl implements ChatQueryService {
         parseResponse.setSubQuestionGroups(groups);
         parseInfos.stream().map(SemanticParseInfo::getProperties).filter(Objects::nonNull)
                 .filter(properties -> Boolean.TRUE.equals(properties.get("decompositionUncertain")))
-                .findFirst().ifPresent(properties -> {
-                    parseResponse.setDecompositionUncertain(true);
-                    Object warning = properties.get("decompositionWarning");
-                    if (warning instanceof String) {
-                        parseResponse.setDecompositionWarning((String) warning);
+                .findFirst().ifPresent(properties -> parseResponse.setDecompositionUncertain(true));
+        parseInfos.stream().map(SemanticParseInfo::getProperties).filter(Objects::nonNull)
+                .map(properties -> properties.get("decompositionWarning"))
+                .filter(String.class::isInstance)
+                .map(String.class::cast)
+                .filter(StringUtils::isNotBlank)
+                .findFirst().ifPresent(parseResponse::setDecompositionWarning);
+        parseInfos.stream().map(SemanticParseInfo::getProperties).filter(Objects::nonNull)
+                .map(properties -> properties.get("bizStatus"))
+                .filter(String.class::isInstance)
+                .map(String.class::cast)
+                .filter(StringUtils::isNotBlank)
+                .findFirst().ifPresent(status -> {
+                    try {
+                        parseResponse.setBizStatus(IntentDecision.BizStatus.valueOf(status));
+                    } catch (IllegalArgumentException ignored) {
+                        log.debug("Ignoring unrecognized persisted bizStatus: {}", status);
                     }
                 });
         return executeSubQuestionGroups(request, parseResponse, 0);
@@ -601,6 +613,9 @@ public class ChatQueryServiceImpl implements ChatQueryService {
         primary.setRelatedResults(relatedResults);
         primary.setDecompositionStatus(complete ? "SUCCEEDED" : "PARTIAL");
         primary.setDecompositionWarning(parseResp.getDecompositionWarning());
+        if (parseResp.getBizStatus() != null) {
+            primary.setBizStatus(parseResp.getBizStatus());
+        }
 
         if (dependencyDepth == 0 && chatContextService != null && chatParseReq.getChatId() != null
                 && QueryState.SUCCESS.equals(primary.getQueryState())

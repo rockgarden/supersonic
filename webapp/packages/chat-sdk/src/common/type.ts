@@ -181,6 +181,8 @@ export enum BizStatusEnum {
 
 export type RequirementCoverageType = {
   requirementId: number;
+  source?: string;
+  description?: string;
   state: 'SUPPORTED' | 'UNSUPPORTED' | 'UNCERTAIN';
   supportedDataSetIds?: number[];
   evidence?: string;
@@ -207,7 +209,7 @@ export type ParseDataType = {
 export type SubQuestionGroupType = {
   subQuestionId: number;
   rewrittenQuestion: string;
-  dataSetId: number;
+  dataSetId?: number | null;
   dependsOn?: number;
   dependencySlot?: string;
   status: 'PENDING' | 'SUCCEEDED' | 'FAILED';

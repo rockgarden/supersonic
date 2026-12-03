@@ -101,4 +101,50 @@ describe('DecompositionResults', () => {
 
     expect(await screen.findByText('拆解未完成，请核对问题覆盖范围')).toBeInTheDocument();
   });
+
+  it('renders out-of-scope subquestion cleanly alongside succeeded subquestion', () => {
+    const groups: SubQuestionGroupType[] = [
+      {
+        subQuestionId: 1,
+        rewrittenQuestion: '查询利润指标的同比增长率数据',
+        dataSetId: 2,
+        status: 'SUCCEEDED',
+        candidateParses: [{ dataSet: { name: '企业数据集' } } as any],
+      },
+      {
+        subQuestionId: 2,
+        rewrittenQuestion: '查询用户留存率指标数据',
+        dataSetId: null,
+        status: 'FAILED',
+        errorMsg: '超出数据范围：当前助手的数据集中未找到与「用户留存率」相关的数据，无法查询该部分。',
+        candidateParses: [],
+      },
+    ];
+    const data = {
+      decompositionStatus: 'PARTIAL',
+      subQuestionId: 1,
+      subQuestionText: '查询利润指标的同比增长率数据',
+      subQuestionDataSetId: 2,
+      queryState: 'SUCCESS',
+      relatedResults: [
+        {
+          subQuestionId: 2,
+          subQuestionText: '查询用户留存率指标数据',
+          queryState: 'INVALID',
+          errorMsg: '超出数据范围：当前助手的数据集中未找到与「用户留存率」相关的数据，无法查询该部分。',
+        },
+      ],
+    } as MsgDataType;
+
+    render(<DecompositionResults groups={groups} data={data} />);
+
+    expect(screen.getByText('多数据集查询部分完成')).toBeInTheDocument();
+    expect(screen.getByText('查询利润指标的同比增长率数据')).toBeInTheDocument();
+    expect(screen.getByText('查询用户留存率指标数据')).toBeInTheDocument();
+    expect(screen.getByText('超出数据范围')).toBeInTheDocument();
+    expect(screen.getByText('数据集：无匹配数据集')).toBeInTheDocument();
+    expect(
+      screen.getByText('超出数据范围：当前助手的数据集中未找到与「用户留存率」相关的数据，无法查询该部分。')
+    ).toBeInTheDocument();
+  });
 });

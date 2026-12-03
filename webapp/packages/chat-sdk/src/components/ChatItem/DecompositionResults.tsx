@@ -49,7 +49,9 @@ const DecompositionResults: React.FC<Props> = ({
     return null;
   }
 
-  const isPartial = data?.decompositionStatus === 'PARTIAL';
+  const isPartial =
+    data?.decompositionStatus === 'PARTIAL' ||
+    visibleGroups.some(group => group.status === 'FAILED');
   return (
     <div className="ss-chat-decomposition">
       <Alert
@@ -69,7 +71,8 @@ const DecompositionResults: React.FC<Props> = ({
       )}
       {visibleGroups.map((group, index) => {
         const result = results.get(group.subQuestionId);
-        const isExecuting = loading && !result;
+        const isOutOfScope = !group.dataSetId && group.status === 'FAILED';
+        const isExecuting = loading && !result && group.status !== 'FAILED';
         const isSucceeded = result?.queryState === 'SUCCESS';
         const isSkipped = result?.queryState === 'EMPTY';
         const status = isExecuting
@@ -78,6 +81,8 @@ const DecompositionResults: React.FC<Props> = ({
           ? result?.decompositionStatus === 'PARTIAL'
             ? '依赖问题部分完成'
             : '已完成'
+          : isOutOfScope
+          ? '超出数据范围'
           : isSkipped
           ? '等待依赖结果'
           : group.status === 'PENDING'
@@ -89,6 +94,8 @@ const DecompositionResults: React.FC<Props> = ({
           ? result?.decompositionStatus === 'PARTIAL'
             ? 'warning'
             : 'success'
+          : isOutOfScope
+          ? 'warning'
           : isSkipped
           ? 'default'
           : 'error';
@@ -113,7 +120,7 @@ const DecompositionResults: React.FC<Props> = ({
           >
             <div className="ss-chat-decomposition-question">{group.rewrittenQuestion}</div>
             <div className="ss-chat-decomposition-meta">
-              数据集：{dataSetName || `#${group.dataSetId}`}
+              数据集：{dataSetName || (group.dataSetId ? `#${group.dataSetId}` : '无匹配数据集')}
               {group.dependsOn != null && (
                 <span> · 依赖子问题 {group.dependsOn}</span>
               )}
@@ -122,7 +129,7 @@ const DecompositionResults: React.FC<Props> = ({
             {!isExecuting && !isSucceeded && errorMessage && (
               <Alert
                 className="ss-chat-decomposition-error"
-                type={isSkipped ? 'warning' : 'error'}
+                type={isSkipped || isOutOfScope ? 'warning' : 'error'}
                 showIcon
                 message={errorMessage}
               />

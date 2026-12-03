@@ -62,6 +62,10 @@ public class IntentDecision {
     @Data
     public static class RequirementCoverage implements Serializable {
         private Integer requirementId;
+        /** 原文锚点子串（透传自 Requirement，便于排查与展示） */
+        private String source;
+        /** 原子需求描述（透传自 Requirement，便于排查与展示） */
+        private String description;
         private CoverageState state;
         /** 支持该项需求的数据集 ID（UNCERTAIN / UNSUPPORTED 时可为空） */
         private List<Long> supportedDataSetIds = new ArrayList<>();

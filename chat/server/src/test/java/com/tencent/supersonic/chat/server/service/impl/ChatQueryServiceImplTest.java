@@ -730,6 +730,63 @@ class ChatQueryServiceImplTest {
         verify(manageService, never()).createChatQuery(any(ChatParseReq.class));
     }
 
+    @Test
+    void executeDecomposedReturnsPartialResultWithOutOfScopeGroupAndPreservesWarning() {
+        ThreadPoolExecutor executor = executor();
+        try {
+            ChatQueryServiceImpl executingService = spy(new ChatQueryServiceImpl());
+            ChatManageService manageService = mock(ChatManageService.class);
+            ChatContextService contextService = mock(ChatContextService.class);
+            ReflectionTestUtils.setField(executingService, "chatManageService", manageService);
+            ReflectionTestUtils.setField(executingService, "chatContextService", contextService);
+            ReflectionTestUtils.setField(executingService, "chatExecutor", executor);
+
+            ChatParseReq request = request();
+            storedQuery(manageService, request);
+
+            SubQuestionGroup supportedGroup = group(1, 2L, SubQuestionGroup.GroupStatus.SUCCEEDED);
+            supportedGroup.setRewrittenQuestion("查询利润指标的同比增长率数据");
+            SubQuestionGroup outOfScopeGroup = new SubQuestionGroup();
+            outOfScopeGroup.setSubQuestionId(2);
+            outOfScopeGroup.setDataSetId(null);
+            outOfScopeGroup.setRewrittenQuestion("查询用户留存率指标数据");
+            outOfScopeGroup.setStatus(SubQuestionGroup.GroupStatus.FAILED);
+            outOfScopeGroup.setErrorMsg("超出数据范围：当前助手的数据集中未找到与「用户留存率」相关的数据，无法查询该部分。");
+
+            SemanticParseInfo parse1 = parse(1, 1, 2L);
+            parse1.getProperties().put("subQuestionGroups",
+                    Arrays.asList(supportedGroup, outOfScopeGroup));
+            parse1.getProperties().put("decompositionWarning",
+                    "部分需求超出当前数据范围，已拆解并仅查询可覆盖部分，未覆盖需求见下方说明。");
+            parse1.getProperties().put("bizStatus", "PARTIAL");
+            when(manageService.getParseInfos(7L)).thenReturn(Collections.singletonList(parse1));
+            ChatContext chatContext = new ChatContext();
+            when(contextService.getOrCreateContext(3)).thenReturn(chatContext);
+
+            QueryResult ok = new QueryResult();
+            ok.setQueryState(QueryState.SUCCESS);
+            ok.setChatContext(parse1);
+            doAnswer(invocation -> ok).when(executingService).execute(any(ChatExecuteReq.class));
+
+            QueryResult result = executingService.executeDecomposed(request);
+
+            assertEquals("PARTIAL", result.getDecompositionStatus());
+            assertEquals(IntentDecision.BizStatus.PARTIAL, result.getBizStatus());
+            assertEquals("部分需求超出当前数据范围，已拆解并仅查询可覆盖部分，未覆盖需求见下方说明。",
+                    result.getDecompositionWarning());
+            assertEquals(1, result.getSubQuestionId());
+            assertEquals(QueryState.SUCCESS, result.getQueryState());
+            assertEquals(1, result.getRelatedResults().size());
+            QueryResult outOfScopeResult = result.getRelatedResults().get(0);
+            assertEquals(2, outOfScopeResult.getSubQuestionId());
+            assertNull(outOfScopeResult.getSubQuestionDataSetId());
+            assertEquals(QueryState.INVALID, outOfScopeResult.getQueryState());
+            assertTrue(outOfScopeResult.getErrorMsg().contains("超出数据范围"));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
     private SubQuestion dependentQuestion() {
         SubQuestion subQuestion = new SubQuestion();
         subQuestion.setId(2);
