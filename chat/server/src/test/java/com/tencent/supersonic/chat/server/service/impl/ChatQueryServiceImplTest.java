@@ -9,6 +9,7 @@ import com.tencent.supersonic.chat.api.pojo.request.ChatPaseAndExecuteReq;
 import com.tencent.supersonic.chat.api.pojo.request.ChatQueryDataReq;
 import com.tencent.supersonic.chat.api.pojo.response.ChatPaseAndExecuteResp;
 import com.tencent.supersonic.chat.api.pojo.response.ChatParseResp;
+import com.tencent.supersonic.headless.api.pojo.response.ParseResp;
 import com.tencent.supersonic.chat.api.pojo.response.QueryResult;
 import com.tencent.supersonic.chat.server.agent.Agent;
 import com.tencent.supersonic.chat.server.persistence.dataobject.DictDO;
@@ -381,6 +382,23 @@ class ChatQueryServiceImplTest {
 
         assertEquals(QueryState.INVALID, result.getQueryState());
         assertEquals("筛选条件无法应用于该数据集", result.getErrorMsg());
+        verify(executingService, never()).execute(any(ChatExecuteReq.class));
+    }
+
+    @Test
+    void parseAndExecuteReturnsOrdinaryFailureForBypassedNoMatch() {
+        ChatQueryServiceImpl executingService = spy(new ChatQueryServiceImpl());
+        ChatParseResp parseResponse = new ChatParseResp(7L);
+        parseResponse.setState(ParseResp.ParseState.FAILED);
+        parseResponse.setBizStatus(IntentDecision.BizStatus.NONE);
+        parseResponse.setErrorMsg("未找到与问题相关的数据集");
+        doAnswer(invocation -> parseResponse).when(executingService).parse(any(ChatParseReq.class));
+
+        QueryResult result = executingService.parseAndExecute(request());
+
+        assertEquals(QueryState.INVALID, result.getQueryState());
+        assertEquals(IntentDecision.BizStatus.NONE, result.getBizStatus());
+        assertEquals("未找到与问题相关的数据集", result.getErrorMsg());
         verify(executingService, never()).execute(any(ChatExecuteReq.class));
     }
 

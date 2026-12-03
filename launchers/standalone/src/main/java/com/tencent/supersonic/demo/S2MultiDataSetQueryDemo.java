@@ -60,8 +60,10 @@ public class S2MultiDataSetQueryDemo extends S2BaseDemo {
         chatAppConfig.values().forEach(app -> app.setChatModelId(demoChatModel.getId()));
         chatAppConfig.get(PlainTextExecutor.APP_KEY).setEnable(false);
         chatAppConfig.get(OnePassSCSqlGenStrategy.APP_KEY).setEnable(true);
-        chatAppConfig.get(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE).setEnable(true);
-        chatAppConfig.get(NL2SQLParser.APP_KEY_DECOMPOSE_NECESSITY).setEnable(true);
+        chatAppConfig.get(NL2SQLParser.APP_KEY_QUERY_PLANNER).setEnable(true);
+        chatAppConfig.get(NL2SQLParser.APP_KEY_QUERY_PLANNER).setIntercept(true);
+        chatAppConfig.get(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE).setEnable(false);
+        chatAppConfig.get(NL2SQLParser.APP_KEY_DECOMPOSE_NECESSITY).setEnable(false);
         agent.setChatAppConfig(chatAppConfig);
         agent.setAdmins(Lists.newArrayList("jack"));
         agent.setViewers(Lists.newArrayList("alice", "tom"));

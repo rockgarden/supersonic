@@ -4,8 +4,11 @@ import com.alibaba.fastjson.JSON;
 import com.tencent.supersonic.chat.api.pojo.IntentDecision;
 import com.tencent.supersonic.chat.api.pojo.request.ChatParseReq;
 import com.tencent.supersonic.chat.api.pojo.response.ChatParseResp;
+import com.tencent.supersonic.chat.api.pojo.response.QueryResp;
+import com.tencent.supersonic.chat.api.pojo.response.QueryResult;
 import com.tencent.supersonic.chat.server.agent.Agent;
 import com.tencent.supersonic.chat.server.pojo.ParseContext;
+import com.tencent.supersonic.chat.server.service.ChatManageService;
 import com.tencent.supersonic.chat.server.util.QueryReqConverter;
 import com.tencent.supersonic.common.config.EmbeddingConfig;
 import com.tencent.supersonic.common.langchain4j.provider.ModelProvider;
@@ -28,6 +31,7 @@ import com.tencent.supersonic.headless.api.pojo.request.QueryFilter;
 import com.tencent.supersonic.headless.api.pojo.request.QueryFilters;
 import com.tencent.supersonic.headless.api.pojo.response.MapResp;
 import com.tencent.supersonic.headless.api.pojo.response.ParseResp;
+import com.tencent.supersonic.headless.api.pojo.response.QueryState;
 import com.tencent.supersonic.headless.api.pojo.response.DataSetResp;
 import com.tencent.supersonic.headless.api.pojo.response.SubQuestionGroup;
 import com.tencent.supersonic.headless.chat.parser.ParserConfig;
@@ -59,6 +63,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -422,10 +427,10 @@ class NL2SQLParserTest {
             ArgumentCaptor<UserMessage> prompt = ArgumentCaptor.forClass(UserMessage.class);
             // 必要性判定 + 拆解计划共两次模型调用，最后一次为拆解计划
             verify(model, times(2)).generate(prompt.capture());
-            pipeline.verify(() -> KeyPipelineLogUtils.logModelCall(any(Logger.class),
+            pipeline.verify(() -> KeyPipelineLogUtils.logTimedCall(any(Logger.class),
                     eq("QUERY_DECOMPOSE"), eq(question), eq(prompt.getValue().singleText()),
                     eq("[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"过去30天访问次数最高的部门top3\"},"
-                            + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"周杰伦风格\"}]")));
+                            + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"周杰伦风格\"}]"), anyLong()));
             ChatParseResp singleResponse = new ChatParseResp(2L);
             ParseContext singleContext = new ParseContext(request, singleResponse);
             singleContext.setAgent(agent);
@@ -545,14 +550,14 @@ class NL2SQLParserTest {
                     ReflectionTestUtils.invokeMethod(parser, "tryDecompose", context));
 
             // 三次拆解尝试各记录一次必要性；非法 JSON 与 null 各记录一次拆解
-            pipeline.verify(() -> KeyPipelineLogUtils.logModelCall(any(Logger.class),
+            pipeline.verify(() -> KeyPipelineLogUtils.logTimedCall(any(Logger.class),
                     eq("QUERY_DECOMPOSE_NECESSITY"), eq(question), anyString(),
-                    eq("{\"needs_decompose\": true}")), times(3));
-            pipeline.verify(() -> KeyPipelineLogUtils.logModelCall(any(Logger.class),
+                    eq("{\"needs_decompose\": true}"), anyLong()), times(3));
+            pipeline.verify(() -> KeyPipelineLogUtils.logTimedCall(any(Logger.class),
                     eq("QUERY_DECOMPOSE"), eq(question), anyString(),
-                    eq("invalid json")));
-            pipeline.verify(() -> KeyPipelineLogUtils.logModelCall(any(Logger.class),
-                    eq("QUERY_DECOMPOSE"), eq(question), anyString(), isNull()));
+                    eq("invalid json"), anyLong()));
+            pipeline.verify(() -> KeyPipelineLogUtils.logTimedCall(any(Logger.class),
+                    eq("QUERY_DECOMPOSE"), eq(question), anyString(), isNull(), anyLong()));
             pipeline.verifyNoMoreInteractions();
         }
     }
@@ -820,6 +825,303 @@ class NL2SQLParserTest {
     private ChatApp intentAppWithIntercept(Boolean intercept) {
         return ChatApp.builder().enable(true).chatModelId(1)
                 .chatModelConfig(modelConfig(10L)).intercept(intercept).build();
+    }
+
+    @Test
+    void plannerInterceptsGreetingBeforeAnySchemaRecall() {
+        Agent agent = intentAgent(null);
+        Map<String, ChatApp> apps = new HashMap<>();
+        apps.put(NL2SQLParser.APP_KEY_QUERY_PLANNER, intentAppWithIntercept(true));
+        apps.put(NL2SQLParser.APP_KEY_MULTI_TURN, ChatApp.builder().enable(true).build());
+        agent.setChatAppConfig(apps);
+        ParseContext context = new ParseContext(ChatParseReq.builder()
+                .queryText("你好").chatId(1).queryId(12L).build(), new ChatParseResp(12L));
+        context.setAgent(agent);
+        context.setAgentEnabled(true);
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class))).thenReturn(Response.from(AiMessage.from(
+                "{\"intent\":\"NON_DATA_QUERY\",\"reason\":\"问候\"}")));
+        ChatLayerService service = mock(ChatLayerService.class);
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            parser.parse(context);
+            assertEquals(IntentDecision.BizStatus.NON_DATA_QUERY,
+                    context.getResponse().getBizStatus());
+            verify(service, times(0)).map(any(QueryNLReq.class));
+            verify(model, times(1)).generate(any(UserMessage.class));
+        }
+    }
+
+    @Test
+    void disabledPlannerDoesNotOverrideLegacyNoMatchPolicy() {
+        Agent agent = intentAgent(null);
+        Map<String, ChatApp> apps = new HashMap<>();
+        apps.put(NL2SQLParser.APP_KEY_QUERY_PLANNER,
+                ChatApp.builder().enable(false).intercept(false).build());
+        apps.put(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE,
+                ChatApp.builder().enable(true).intercept(true).build());
+        agent.setChatAppConfig(apps);
+        assertTrue(parser.shouldRejectNoMatchingDataset(agent));
+    }
+
+    @Test
+    void plannerBypassDoesNotUseTheIndependentNoMatchRejectDefault() {
+        Agent agent = intentAgent(null);
+        agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_QUERY_PLANNER,
+                intentAppWithIntercept(false)));
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class))).thenReturn(Response.from(AiMessage.from(
+                "{\"intent\":\"DATA_QUERY\",\"requirements\":["
+                + "{\"id\":1,\"source\":\"查天气\",\"description\":\"查天气\"}]}")));
+        MapResp noMatch = new MapResp("查天气", new SchemaMapInfo(), Collections.emptyList());
+        noMatch.setNoMatchingDataSet(true);
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class))).thenReturn(noMatch);
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            ParseContext context = new ParseContext(ChatParseReq.builder()
+                    .queryText("查天气").queryId(13L).build(), new ChatParseResp(13L));
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+            parser.parse(context);
+            assertEquals(IntentDecision.BizStatus.NONE, context.getResponse().getBizStatus());
+            assertEquals(ParseResp.ParseState.FAILED, context.getResponse().getState());
+            verify(service, times(1)).map(any(QueryNLReq.class));
+            verify(service, times(0)).parse(any(QueryNLReq.class));
+        }
+    }
+
+    @Test
+    void plannerRechecksRewrittenFollowupWithoutChangingTheOriginalQuestion() {
+        Agent agent = intentAgent(null);
+        Map<String, ChatApp> apps = new HashMap<>();
+        apps.put(NL2SQLParser.APP_KEY_QUERY_PLANNER, intentAppWithIntercept(true));
+        apps.put(NL2SQLParser.APP_KEY_MULTI_TURN, ChatApp.builder().enable(true).chatModelId(1)
+                .chatModelConfig(modelConfig(10L)).prompt("{{current_question}} {{history_question}}")
+                .build());
+        agent.setChatAppConfig(apps);
+        SemanticParseInfo lastParse = new SemanticParseInfo();
+        lastParse.setDataSet(SchemaElement.builder().id(10L).dataSetId(10L).build());
+        lastParse.getSqlInfo().setCorrectedS2SQL("select 营收 from 企业");
+        lastParse.setElementMatches(Collections.emptyList());
+        QueryResult lastResult = new QueryResult();
+        lastResult.setQueryState(QueryState.SUCCESS);
+        QueryResp history = new QueryResp();
+        history.setQueryText("去年营收");
+        history.setQueryResult(lastResult);
+        history.setParseInfos(Collections.singletonList(lastParse));
+        ChatManageService historyService = mock(ChatManageService.class);
+        when(historyService.getChatQueries(7)).thenReturn(Collections.singletonList(history));
+        DataSetCandidateInfo candidate = candidate(10L);
+        candidate.setScore(90);
+        DataSetSchema schema = new DataSetSchema();
+        schema.setDataSet(SchemaElement.builder().id(10L).dataSetId(10L).name("企业").build());
+        candidate.setDataSetSchema(schema);
+        ChatLayerService service = mock(ChatLayerService.class);
+        List<String> mappedQuestions = new java.util.ArrayList<>();
+        when(service.map(any(QueryNLReq.class))).thenAnswer(invocation -> {
+            QueryNLReq req = invocation.getArgument(0);
+            mappedQuestions.add(req.getQueryText());
+            SchemaMapInfo matches = new SchemaMapInfo();
+            matches.setMatchedElements(10L, Collections.emptyList());
+            return new MapResp(req.getQueryText(), matches, Collections.singletonList(candidate));
+        });
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class)))
+                .thenReturn(Response.from(AiMessage.from("{\"intent\":\"UNCERTAIN\"}")))
+                .thenReturn(Response.from(AiMessage.from("查询去年营收按部门")))
+                .thenReturn(Response.from(AiMessage.from(
+                        "{\"intent\":\"DATA_QUERY\",\"requirements\":["
+                        + "{\"id\":1,\"source\":\"去年营收\",\"description\":\"查询去年营收按部门\"}]}")));
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<com.tencent.supersonic.headless.server.utils.ModelConfigHelper> configs =
+                        mockStatic(com.tencent.supersonic.headless.server.utils.ModelConfigHelper.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatManageService.class)).thenReturn(historyService);
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class))).thenReturn(model);
+            configs.when(() -> com.tencent.supersonic.headless.server.utils.ModelConfigHelper
+                    .getChatModelConfig(any(ChatApp.class))).thenReturn(modelConfig(10L));
+            ParseContext context = new ParseContext(ChatParseReq.builder()
+                    .queryText("按部门呢？").chatId(7).queryId(14L).build(), new ChatParseResp(14L));
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+            assertFalse(parser.tryIntentAnalysis(context));
+            assertEquals("按部门呢？", context.getRequest().getQueryText());
+            assertEquals("查询去年营收按部门", context.resolveEffectiveQueryText());
+            assertTrue(context.isSkipRewriteMultiTurn());
+            assertFalse(context.isPlanUncertain());
+            verify(service, times(2)).map(any(QueryNLReq.class));
+            assertEquals(Arrays.asList("按部门呢？", "查询去年营收按部门"), mappedQuestions);
+        }
+    }
+
+    @Test
+    void recallFailureRemainsUncertainEvenWhenSomeCandidatesExist() {
+        IntentDecision.Requirement requirement = new IntentDecision.Requirement();
+        requirement.setId(1);
+        requirement.setSource("利润");
+        requirement.setDescription("利润");
+        DataSetCandidateInfo candidate = candidate(10L);
+        candidate.setScore(90);
+        assertEquals(IntentDecision.CoverageState.UNCERTAIN,
+                parser.judgeSingleRequirementCoverage(requirement,
+                        Collections.singletonList(candidate), true, false).getState());
+    }
+
+    @Test
+    void refusesToSilentlyDropUnsupportedRequirementsAtTheSubquestionLimit() {
+        List<SubQuestion> subQuestions = new java.util.ArrayList<>();
+        for (int id = 1; id <= 8; id++) {
+            subQuestions.add(subQuestion(id, 10L, "问题" + id));
+        }
+        IntentDecision.IntentAnalysisResult result = new IntentDecision.IntentAnalysisResult();
+        IntentDecision.RequirementCoverage unsupported = new IntentDecision.RequirementCoverage();
+        unsupported.setRequirementId(9);
+        unsupported.setDescription("超出范围的问题");
+        unsupported.setState(IntentDecision.CoverageState.UNSUPPORTED);
+        result.setCoverages(Collections.singletonList(unsupported));
+        assertThrows(IllegalStateException.class, () -> ReflectionTestUtils.invokeMethod(parser,
+                "appendUnsupportedSubQuestions", subQuestions, result));
+        assertEquals(8, subQuestions.size());
+    }
+
+    @Test
+    void plannerSplitsSupportedAndUnsupportedRequirementsForOneConfiguredDataset() {
+        Agent agent = intentAgent(null);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10]}]}");
+        agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_QUERY_PLANNER,
+                intentAppWithIntercept(true)));
+        DataSetCandidateInfo candidate = candidate(10L);
+        candidate.setScore(90);
+        DataSetSchema schema = new DataSetSchema();
+        schema.setDataSet(SchemaElement.builder().id(10L).dataSetId(10L).name("企业").build());
+        candidate.setDataSetSchema(schema);
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class))).thenAnswer(invocation -> {
+            QueryNLReq req = invocation.getArgument(0);
+            MapResp response = new MapResp(req.getQueryText(), new SchemaMapInfo(),
+                    req.getQueryText().contains("利润") ? Collections.singletonList(candidate)
+                            : Collections.emptyList());
+            if (response.getDataSetCandidates().isEmpty()) {
+                response.setNoMatchingDataSet(true);
+            }
+            return response;
+        });
+        when(service.parse(any(QueryNLReq.class))).thenAnswer(invocation -> {
+            ParseResp response = new ParseResp("利润");
+            response.setState(ParseResp.ParseState.COMPLETED);
+            response.setSelectedParses(Collections.singletonList(executableParse(10L, 1.0)));
+            return response;
+        });
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class))).thenReturn(Response.from(AiMessage.from(
+                "{\"intent\":\"DATA_QUERY\",\"requirements\":["
+                + "{\"id\":1,\"source\":\"利润\",\"description\":\"查询利润\"},"
+                + "{\"id\":2,\"source\":\"天气\",\"description\":\"查询天气\"}]}")));
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_SHOW_COUNT)).thenReturn("3");
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_EXEMPLAR_RECALL_NUMBER)).thenReturn("0");
+        ExemplarServiceImpl exemplars = mock(ExemplarServiceImpl.class);
+        when(exemplars.recallExemplars(any(), any(), anyInt())).thenReturn(Collections.emptyList());
+        EmbeddingConfig embedding = mock(EmbeddingConfig.class);
+        when(embedding.getMemoryCollectionName(any())).thenReturn("test");
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            beans.when(() -> ContextUtils.getBean(ExemplarServiceImpl.class)).thenReturn(exemplars);
+            beans.when(() -> ContextUtils.getBean(EmbeddingConfig.class)).thenReturn(embedding);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            ParseContext context = new ParseContext(ChatParseReq.builder()
+                    .queryText("利润和天气").queryId(22L).build(), new ChatParseResp(22L));
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+            parser.parse(context);
+            assertEquals(IntentDecision.BizStatus.PARTIAL, context.getResponse().getBizStatus());
+            assertEquals(2, context.getResponse().getSubQuestionGroups().size());
+            assertEquals(SubQuestionGroup.GroupStatus.SUCCEEDED,
+                    context.getResponse().getSubQuestionGroups().get(0).getStatus());
+            assertEquals(SubQuestionGroup.GroupStatus.FAILED,
+                    context.getResponse().getSubQuestionGroups().get(1).getStatus());
+            verify(service, times(2)).map(any(QueryNLReq.class));
+
+            QueryFilter missingFilter = new QueryFilter();
+            missingFilter.setName("不存在的维度");
+            QueryFilters filters = new QueryFilters();
+            filters.setFilters(Collections.singletonList(missingFilter));
+            ParseContext filtered = new ParseContext(ChatParseReq.builder().queryText("利润和天气")
+                    .queryId(23L).queryFilters(filters).build(), new ChatParseResp(23L));
+            filtered.setAgent(agent);
+            filtered.setAgentEnabled(true);
+            parser.parse(filtered);
+            assertEquals(ParseResp.ParseState.FAILED, filtered.getResponse().getState());
+            assertEquals("FAILED", filtered.getResponse().getDecompositionStatus());
+            verify(service, times(1)).parse(any(QueryNLReq.class));
+        }
+    }
+
+    @Test
+    void plannerCanExecuteMultipleStepsOnOneDataset() {
+        Agent agent = intentAgent(null);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10]}]}");
+        agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_QUERY_PLANNER,
+                intentAppWithIntercept(true)));
+        DataSetCandidateInfo candidate = candidate(10L);
+        candidate.setScore(90);
+        DataSetSchema schema = new DataSetSchema();
+        schema.setDataSet(SchemaElement.builder().id(10L).dataSetId(10L).name("企业").build());
+        candidate.setDataSetSchema(schema);
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class))).thenReturn(new MapResp("查利润再查营收",
+                new SchemaMapInfo(), Collections.singletonList(candidate)));
+        when(service.parse(any(QueryNLReq.class))).thenAnswer(invocation -> {
+            ParseResp response = new ParseResp("子问题");
+            response.setState(ParseResp.ParseState.COMPLETED);
+            response.setSelectedParses(Collections.singletonList(executableParse(10L, 1.0)));
+            return response;
+        });
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class)))
+                .thenReturn(Response.from(AiMessage.from("{\"intent\":\"DATA_QUERY\","
+                        + "\"requirements\":[{\"id\":1,\"source\":\"查利润再查营收\","
+                        + "\"description\":\"查利润再查营收\"}]}")))
+                .thenReturn(Response.from(AiMessage.from("{\"needs_decompose\":true}")))
+                .thenReturn(Response.from(AiMessage.from("[{\"id\":1,\"dataSetId\":10,"
+                        + "\"rewrittenQuestion\":\"查利润\"},{\"id\":2,\"dataSetId\":10,"
+                        + "\"rewrittenQuestion\":\"查营收\"}]")));
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_SHOW_COUNT)).thenReturn("3");
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_EXEMPLAR_RECALL_NUMBER)).thenReturn("0");
+        ExemplarServiceImpl exemplars = mock(ExemplarServiceImpl.class);
+        when(exemplars.recallExemplars(any(), any(), anyInt())).thenReturn(Collections.emptyList());
+        EmbeddingConfig embedding = mock(EmbeddingConfig.class);
+        when(embedding.getMemoryCollectionName(any())).thenReturn("test");
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            beans.when(() -> ContextUtils.getBean(ExemplarServiceImpl.class)).thenReturn(exemplars);
+            beans.when(() -> ContextUtils.getBean(EmbeddingConfig.class)).thenReturn(embedding);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class))).thenReturn(model);
+            ParseContext context = new ParseContext(ChatParseReq.builder()
+                    .queryText("查利润再查营收").queryId(24L).build(), new ChatParseResp(24L));
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+            parser.parse(context);
+            assertEquals("SUCCEEDED", context.getResponse().getDecompositionStatus());
+            assertEquals(2, context.getResponse().getSubQuestionGroups().size());
+            verify(service, times(1)).map(any(QueryNLReq.class));
+            verify(service, times(2)).parse(any(QueryNLReq.class));
+            verify(model, times(3)).generate(any(UserMessage.class));
+        }
     }
 
     @Test
@@ -1107,7 +1409,7 @@ class NL2SQLParserTest {
                     .thenReturn(model);
             assertEquals(Boolean.FALSE,
                     ReflectionTestUtils.invokeMethod(parser, "tryIntentAnalysis", context));
-            assertEquals(IntentDecision.BizStatus.NON_DATA_QUERY,
+            assertEquals(IntentDecision.BizStatus.NONE,
                     response.getBizStatus());
             assertNotNull(response.getAgentIntro());
             assertEquals(0, response.getRequirementCoverages().size());
@@ -1264,7 +1566,7 @@ class NL2SQLParserTest {
                     .thenReturn(model);
             assertEquals(Boolean.FALSE,
                     ReflectionTestUtils.invokeMethod(parser, "tryIntentAnalysis", context));
-            assertEquals(IntentDecision.BizStatus.NON_DATA_QUERY,
+            assertEquals(IntentDecision.BizStatus.NONE,
                     context.getResponse().getBizStatus());
         }
     }
@@ -1291,7 +1593,7 @@ class NL2SQLParserTest {
                     .thenReturn(model);
             assertEquals(Boolean.FALSE,
                     ReflectionTestUtils.invokeMethod(parser, "tryIntentAnalysis", context));
-            assertEquals(IntentDecision.BizStatus.NON_DATA_QUERY,
+            assertEquals(IntentDecision.BizStatus.NONE,
                     context.getResponse().getBizStatus());
         }
     }
@@ -1630,7 +1932,7 @@ class NL2SQLParserTest {
             context.setAgent(agent);
             context.setAgentEnabled(true);
 
-            parser.parseAgent(context);
+            parser.parse(context);
 
             assertEquals(ParseResp.ParseState.FAILED, context.getResponse().getState());
             assertEquals(IntentDecision.BizStatus.NONE, context.getResponse().getBizStatus());

@@ -46,13 +46,13 @@ const { TextArea } = Input;
 const CHAT_APP_PIPELINE_GROUPS: { title: string; description: string; appKeys: string[] }[] = [
   {
     title: '问题理解',
-    description: '补全上下文，识别问题意图与需求',
-    appKeys: ['REWRITE_MULTI_TURN', 'INTENT_ANALYSIS'],
+    description: '按需补全多轮对话上下文',
+    appKeys: ['REWRITE_MULTI_TURN'],
   },
   {
-    title: '数据集规划',
-    description: '启用后自动判断是否需要拆解，仅必要时生成子问题',
-    appKeys: ['QUERY_DECOMPOSE_NECESSITY', 'QUERY_DECOMPOSE'],
+    title: '意图与问题规划',
+    description: '识别查询意图、判断数据范围并按需拆解',
+    appKeys: ['QUERY_PLANNER', 'INTENT_ANALYSIS', 'QUERY_DECOMPOSE_NECESSITY', 'QUERY_DECOMPOSE'],
   },
   {
     title: 'SQL 生成与修正',
@@ -467,6 +467,10 @@ const AgentForm: React.FC<Props> = ({
       key={item.value}
       className={`${styles.pipelineScene} ${
         currentChatModel === item.value ||
+        (item.value === 'QUERY_PLANNER' &&
+          ['INTENT_ANALYSIS', 'QUERY_DECOMPOSE_NECESSITY', 'QUERY_DECOMPOSE'].includes(
+            currentChatModel,
+          )) ||
         (item.value === 'QUERY_DECOMPOSE' && currentChatModel === 'QUERY_DECOMPOSE_NECESSITY')
           ? styles.pipelineSceneActive
           : ''
@@ -630,6 +634,7 @@ const AgentForm: React.FC<Props> = ({
                 const necessityScene = scenes.find(
                   (item) => item.value === 'QUERY_DECOMPOSE_NECESSITY',
                 );
+                const plannerScene = scenes.find((item) => item.value === 'QUERY_PLANNER');
                 return (
                   <section className={styles.pipelineStage} key={group.title}>
                     <div className={styles.pipelineStageHeader}>
@@ -639,7 +644,29 @@ const AgentForm: React.FC<Props> = ({
                         <div className={styles.pipelineStageDescription}>{group.description}</div>
                       </div>
                     </div>
-                    {hasDecompositionDependency && decompositionScene && necessityScene ? (
+                    {plannerScene ? (
+                      <div className={styles.pipelineDependencyFlow}>
+                        <div className={styles.pipelineDependencyItem}>
+                          {renderChatAppScene(plannerScene)}
+                          <div className={`${styles.pipelineDependencyAdvanced} ${styles.pipelinePlannerAdvanced}`}>
+                            <span>主开关关闭时，仍遵循旧场景配置。</span>
+                            {scenes
+                              .filter((item) => item.value !== 'QUERY_PLANNER')
+                              .map((item) => (
+                                <Button
+                                  key={item.value}
+                                  type="link"
+                                  size="small"
+                                  className={styles.pipelineAdvancedButton}
+                                  onClick={() => setCurrentChatModel(String(item.value))}
+                                >
+                                  {item.label}配置
+                                </Button>
+                              ))}
+                          </div>
+                        </div>
+                      </div>
+                    ) : hasDecompositionDependency && decompositionScene && necessityScene ? (
                       <div className={styles.pipelineDependencyFlow}>
                         <div className={styles.pipelineDependencyItem}>
                           {renderChatAppScene(decompositionScene)}
@@ -712,12 +739,21 @@ const AgentForm: React.FC<Props> = ({
                       display: currentChatModel === item.value ? 'block' : 'none',
                     }}
                   >
-                    {item.value === 'INTENT_ANALYSIS' && (
+                    {(item.value === 'INTENT_ANALYSIS' || item.value === 'QUERY_PLANNER') && (
                       <FormItem
                         name={['chatAppConfig', item.value, 'intercept']}
-                        label="拦截非数据查询"
+                        label="拦截非数据查询与超范围问题"
                         valuePropName="checked"
-                        tooltip="开启后，该助理检测到非数据查询或超出数据范围的问题时直接拦截并给出简介，而不再生成 SQL。未设置时回退到全局参数 s2.parser.intent-analysis.intercept。"
+                        tooltip="开启后直接拦截非数据查询或超出数据范围的问题。未设置时按旧意图场景和全局参数回退。"
+                      >
+                        <Switch />
+                      </FormItem>
+                    )}
+                    {(item.value === 'INTENT_ANALYSIS' || item.value === 'QUERY_DECOMPOSE') && (
+                      <FormItem
+                        name={['chatAppConfig', item.value, 'enable']}
+                        label="启用场景 / 高级覆盖"
+                        valuePropName="checked"
                       >
                         <Switch />
                       </FormItem>
@@ -732,39 +768,39 @@ const AgentForm: React.FC<Props> = ({
                         <Switch />
                       </FormItem>
                     )}
-                    {item.value !== 'QUERY_DECOMPOSE_NECESSITY' && (
+                    <FormItem
+                      name={['chatAppConfig', item.value, 'chatModelId']}
+                      label="应用模型"
+                      tooltip={item.description}
+                    >
+                      <Select placeholder="" options={llmConfigListOptions} />
+                    </FormItem>
+                    {item.value !== 'QUERY_PLANNER' && (
                       <FormItem
-                        name={['chatAppConfig', item.value, 'chatModelId']}
-                        label="应用模型"
-                        tooltip={item.description}
+                        name={['chatAppConfig', item.value, 'prompt']}
+                        label={
+                          <>
+                            <Space>
+                              提示词模板
+                              <Tooltip
+                                overlayInnerStyle={{ width: 400 }}
+                                title={
+                                  <>
+                                    {tips.map((tip) => (
+                                      <div key={tip}>{tip}</div>
+                                    ))}
+                                  </>
+                                }
+                              >
+                                <QuestionCircleOutlined />
+                              </Tooltip>
+                            </Space>
+                          </>
+                        }
                       >
-                        <Select placeholder="" options={llmConfigListOptions} />
+                        <Input.TextArea style={{ minHeight: 600 }} />
                       </FormItem>
                     )}
-                    <FormItem
-                      name={['chatAppConfig', item.value, 'prompt']}
-                      label={
-                        <>
-                          <Space>
-                            提示词模板
-                            <Tooltip
-                              overlayInnerStyle={{ width: 400 }}
-                              title={
-                                <>
-                                  {tips.map((tip) => (
-                                    <div>{tip}</div>
-                                  ))}
-                                </>
-                              }
-                            >
-                              <QuestionCircleOutlined />
-                            </Tooltip>
-                          </Space>
-                        </>
-                      }
-                    >
-                      <Input.TextArea style={{ minHeight: 600 }} />
-                    </FormItem>
                   </div>
                 );
               })}

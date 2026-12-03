@@ -49,6 +49,7 @@ import com.tencent.supersonic.headless.api.pojo.request.QueryFilter;
 import com.tencent.supersonic.headless.api.pojo.request.QueryNLReq;
 import com.tencent.supersonic.headless.api.pojo.request.SemanticQueryReq;
 import com.tencent.supersonic.headless.api.pojo.response.QueryState;
+import com.tencent.supersonic.headless.api.pojo.response.ParseResp;
 import com.tencent.supersonic.headless.api.pojo.response.SearchResult;
 import com.tencent.supersonic.headless.api.pojo.response.SubQuestionGroup;
 import com.tencent.supersonic.headless.api.pojo.response.SemanticQueryResp;
@@ -172,7 +173,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
     @Override
     public ChatParseResp parse(ChatParseReq chatParseReq) {
         Agent agent = agentService.getAgent(chatParseReq.getAgentId());
-        QueryReqConverter.validateRequestDataSetId(chatParseReq, agent);
+        QueryReqConverter.validateRequestDataSetId(chatParseReq, agent, isAgentEnabled);
 
         Long queryId = chatParseReq.getQueryId();
         if (Objects.isNull(queryId)) {
@@ -444,12 +445,14 @@ public class ChatQueryServiceImpl implements ChatQueryService {
             return blocked;
         }
         if (CollectionUtils.isEmpty(parseResp.getSelectedParses())) {
-            if ("FAILED".equals(parseResp.getDecompositionStatus())
+            if (("FAILED".equals(parseResp.getDecompositionStatus())
+                    || parseResp.getState() == ParseResp.ParseState.FAILED)
                     && StringUtils.isNotBlank(parseResp.getErrorMsg())) {
                 QueryResult failed = new QueryResult();
                 failed.setQueryId(parseResp.getQueryId());
                 failed.setQueryState(QueryState.INVALID);
-                failed.setDecompositionStatus("FAILED");
+                failed.setDecompositionStatus(parseResp.getDecompositionStatus());
+                failed.setBizStatus(parseResp.getBizStatus());
                 failed.setDecompositionWarning(parseResp.getDecompositionWarning());
                 failed.setErrorMsg(parseResp.getErrorMsg());
                 return failed;

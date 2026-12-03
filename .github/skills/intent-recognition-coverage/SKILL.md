@@ -1,7 +1,7 @@
----  
-name: intent-recognition-coverage  
-description: 为 SuperSonic 数据查询 Agent 新增前置意图识别与需求级覆盖判断。用于区分非数据查询、识别原子需求、按需求判定数据集覆盖三态（支持/不支持/不确定）、生成拒答与简介响应；复用现有 QUERY_DECOMPOSE 拆解与 REWRITE_MULTI_TURN 改写，不新建独立重写节点，不实现跨数据集 JOIN 或结果聚合。  
----  
+---
+name: intent-recognition-coverage
+description: 为 SuperSonic 数据查询 Agent 维护意图识别与需求级覆盖判断。支持 QUERY_PLANNER 和旧场景，区分非数据查询、识别原子需求并按需求判断覆盖；不实现跨数据集 JOIN 或结果聚合。
+---
   
 # 意图识别与需求覆盖判断  
   
@@ -9,9 +9,9 @@ description: 为 SuperSonic 数据查询 Agent 新增前置意图识别与需求
   
 ### 目标  
   
-在 `NL2SQLParser` 解析链路前置一个**意图与需求分析**节点（新 ChatApp 场景 `INTENT_ANALYSIS`，默认关闭）：  
+在 `NL2SQLParser` 解析链路通过默认关闭的 `QUERY_PLANNER` 或旧 `INTENT_ANALYSIS` 执行意图与需求分析：
   
-1. **意图分类**：判断（经多轮改写补全后的）用户输入是否为数据查询；非数据查询返回 `NON_DATA_QUERY` 拒答 + Agent 自我简介；  
+1. **意图分类**：先无 Schema 快筛；数据查询或不确定追问可经多轮改写后重新识别；仅启用拦截时对非数据查询返回 `NON_DATA_QUERY` 和 Agent 自我简介；
 2. **需求识别**：将数据查询拆解为原子需求清单（`requirements`），每项携带原文连续子串 `source` 作为防编造锚点；  
 3. **覆盖判断**：结合召回候选对每项需求判定 `SUPPORTED / UNSUPPORTED / UNCERTAIN`；全部不支持返回 `OUT_OF_SCOPE` 拒答 + 数据范围简介；含不确定项走原路径并带警告；  
 4. **衔接现有链路**：可执行子问题仍由 `QUERY_DECOMPOSE` 生成，本节点不产出最终子问题。  
@@ -31,9 +31,9 @@ description: 为 SuperSonic 数据查询 Agent 新增前置意图识别与需求
   
 ## 实现前核对  
   
-1. 阅读 `chat/server/.../parser/NL2SQLParser.java` 的 `parse()`/`parseAgent()`（254/275 行）、`tryDecompose`（442 行起）、`decomposeSkipReason`（678 行起）、`rewriteMultiTurn`（387 行起）、`checkDecomposeNecessity`（585 行起）。插入点位于 `parse()` 的 agent 分支（254 行），先于 `parseAgent`；但 `rewriteMultiTurn` 分别在 `parseAgent`（345 行）与 `tryDecompose`（471 行）两处被调用——追问必须先补全上下文再判意图，因此 `tryIntentAnalysis` 内部先调用 `rewriteMultiTurn`（复用现有方法），并在 `ParseContext` 新增 `skipRewriteMultiTurn` 标志，两处既有调用点检查该标志，避免重复模型调用与语义漂移；不能无条件继承历史条件。  
+1. 阅读 `QueryPlanner`、`NL2SQLParser.parse`、意图分析、拆解和改写链路。先无 Schema 快筛，随后仅对数据查询或不确定追问进行多轮改写；改写后重新提取需求，通过 `ParseContext.rewrittenQueryText` 传递有效文本，避免覆盖原文和重复改写。
 2. 阅读 `headless/chat/.../mapper/AgentDataSetMapper.java`：Prompt 层与代码层均已去除多数据集强制 top-1 伪造兜底（仅单数据集召回异常或开启紧急回滚开关 `s2.mapper.agent.top1-fallback.enable=true` 时允许代码级回退）；真实无匹配（`[]` 或全部候选 `<= 20`）统一置 `noMatchingDataSet=true` 并清空/阻断同链路非 Agent Mapper 污染，经 `ParseResp`/`MapResp` 透传至 `NL2SQLParser`。**"有候选"≠"有支持"**：兜底/低分候选归入 `UNCERTAIN`；候选为空也≠数据不存在（召回可能失败，仍归 `UNCERTAIN`）。
-3. 核对 `Agent.getDataSetIds()` 空集合语义——可能表示"全部数据集"，必须先解析为当前请求和用户实际可用的范围，再用于覆盖校验和简介生成；简介不得暴露无权限的数据集、字段或样例。  
+3. 核对 `Agent.getDataSetIds()` 空集合语义——区分 `-1` 全模型与无数据集配置；在任何召回前校验 Agent 绑定范围及显式选择。Schema 元数据加载目前不做用户级过滤，执行阶段另做数据权限检查。
 4. 核对 `ChatParseResp`（`chat/api/.../ChatParseResp.java`：15-28 行）、`ChatQueryServiceImpl.parseAndExecute` 空候选 FAILED 分支（413-427 行，即短路模板）、`QueryState` 枚举（`headless/api/.../QueryState.java` 已有 `INVALID`，**复用、不新增枚举值**）、前端 `ChatItem/index.tsx` 解析失败判断（312-321 行）与 `ParseTip.tsx`——拒答若复用 FAILED 会被前端展示成系统错误，需要独立 `bizStatus` 通道；短路逻辑置于现有 FAILED 分支之前，返回 `QueryState.INVALID` + `bizStatus` + 简介。
 5. **`INTENT_ANALYSIS` 启用判断独立于 `QUERY_DECOMPOSE`**：`decomposeSkipReason` 的末尾"app 未启用"分支是针对 `QUERY_DECOMPOSE` 的，不可整体复用；应在 `parse()` 入口单独读 `chatAppConfig.get(APP_KEY_INTENT_ANALYSIS)` 判断启用，再叠加 agent/LLM/子请求/显式指定等前置条件，否则"仅开启意图分析而未开启拆解"的 Agent 无法生效。  
 6. 模型安全闸门与 `multi-dataset-query-decomposition` Skill 一致：`chatModelConfig` 为 null 或 provider/baseUrl 不完整时不得调用 `ModelProvider.getChatModel`（会静默回退 `DEMO_CHAT_MODEL` 预设端点），记录原因并回退。  
@@ -41,8 +41,8 @@ description: 为 SuperSonic 数据查询 Agent 新增前置意图识别与需求
 ## 推荐流程  
   
 ```text  
-请求 -> 意图节点内部先走 REWRITE_MULTI_TURN（已有，仅当 skipRewriteMultiTurn=false，追问补全）  
-  -> INTENT_ANALYSIS（新增）：意图分类 + 原子需求提取（source 锚定原文）  
+请求 -> 校验 Agent 数据集范围 -> QUERY_PLANNER 或 INTENT_ANALYSIS 无 Schema 快筛
+  -> 数据查询/不确定追问可执行 REWRITE_MULTI_TURN，文本变化时重新提取需求
   -> 非数据查询 -> bizStatus=NON_DATA_QUERY + agentIntro，直接返回  
   -> 数据查询 -> 数据集召回（已有 AgentDataSetMapper）  
   -> 逐需求覆盖判定：SUPPORTED / UNSUPPORTED / UNCERTAIN  
@@ -55,13 +55,13 @@ description: 为 SuperSonic 数据查询 Agent 新增前置意图识别与需求
   
 - 注册 `APP_KEY_INTENT_ANALYSIS = "INTENT_ANALYSIS"`，在 `NL2SQLParser` 构造函数中 `ChatAppManager.register` 默认 `enable(false)`，与 `APP_KEY_DECOMPOSE_NECESSITY` 同模式（114-125 行）；老 Agent 缺 key 时 `chatAppConfig.get(...)` 返回 null，保持关闭。  
 - Prompt 输出结构化 JSON：`{"intent": "DATA_QUERY|NON_DATA_QUERY|UNCERTAIN", "requirements": [{"id","source","description"}], "reason"}`；`source` 必须为原文非重复连续子串。  
-- 跳过判断：`INTENT_ANALYSIS` 场景未启用、agent 未启用、LLM 禁用、`decompositionChild`、显式 `dataSetId`、`selectedParse` 时走原路径，**不得调用模型**；模型输出非法、超时、异常一律按 `UNCERTAIN` 处理并记录，不得当作安全的拒答或通过。  
-- 调用顺序：`tryIntentAnalysis` 内部先执行 `rewriteMultiTurn`，成功后置 `ParseContext.skipRewriteMultiTurn=true`，防 `parseAgent`/`tryDecompose` 内重复改写。
+- 跳过判断：主规划和旧意图场景均未启用、agent 未启用、LLM 禁用、`decompositionChild`、显式 `dataSetId`、`selectedParse` 时走原路径，规划器不调用模型；模型输出非法、超时、异常一律按 `UNCERTAIN` 处理并记录。
+- 调用顺序：意图快筛先于 `rewriteMultiTurn`；尝试改写后置 `skipRewriteMultiTurn=true`，变化的文本保存在 `rewrittenQueryText` 而非原始请求。
 - `source` 锚点只能防编造，**不能证明需求完整**；追问补全、共享时间条件、重复措辞难以准确表示，校验时不得把 source 命中当作覆盖完整证据。  
   
 ### 2. 需求级覆盖判断（三态）  
   
-- 对每项 requirement 独立判定，结果写入 `ParseContext.requirementCoverages`；分数档位：候选最高分 ≥60 → `SUPPORTED`；最高分 ≤19 且存在非兜底候选 → `UNSUPPORTED`（"无明确匹配依据"）；20–59 或仅兜底候选 → `UNCERTAIN`；需跨数据集 JOIN/计算 → `UNSUPPORTED(执行能力)`。
+- 对每项 requirement 独立判定；分数档位：候选最高分 ≥60 → `SUPPORTED`；最高分 ≤20 且存在非兜底候选 → `UNSUPPORTED`（"无明确匹配依据"）；大于 20 且小于 60 或仅兜底候选 → `UNCERTAIN`；需跨数据集 JOIN/计算 → `UNSUPPORTED(执行能力)`。
   - **候选为空的"空态"按召回是否失败拆分为两种，而不是一律 `UNCERTAIN`**：`AgentDataSetMapper.matchDataSets` 新增标志 `dataSetRecallFailed`（经 `ChatQueryContext` → `MapResp` 透传到 `NL2SQLParser.judgeCoverage`），用于区分 `[]`（真实无匹配）与召回失败：
     - LLM 明确返回 `[]`（数组初始即为空）→ `recallFailed=false` → 该项判 `UNSUPPORTED`（"数据集召回无任何匹配结果，判定为数据范围外"），使"完全没有匹配数据集"（如"杭州的出租车有多少"）能走 `OUT_OF_SCOPE` 拦截，不再落到代码级 top-1 兜底生成假答案；
     - LLM 空白响应 / 输出非法 / 数组非空但全部候选无法解析 / 异常 → `recallFailed=true` → 该项判 `UNCERTAIN`（"数据集召回失败（无候选），无法确认覆盖"，召回失败 ≠ 数据不存在），走原路径 + 警告，不直接拒答。
@@ -69,7 +69,7 @@ description: 为 SuperSonic 数据查询 Agent 新增前置意图识别与需求
   - `UNSUPPORTED`：真实无匹配、或以已检查授权范围内的证据确认无法满足；需跨数据集 JOIN/计算的需求单独标记为执行能力不支持；
   - `UNCERTAIN`：fallback 候选、低分候选、召回失败致候选为空、元数据不足、模型失败或歧义。
 - 全部 `UNSUPPORTED` 才拒答；部分支持时区分"可回答部分"与"无法确认/不支持部分"，不得静默丢弃需求。  
-- **全路径的无匹配数据集守卫**：无论 `INTENT_ANALYSIS`/`QUERY_DECOMPOSE` 是否启用，只要 `AgentDataSetMapper` 确认真实无匹配（`noMatchingDataSet=true` 且 `!dataSetRecallFailed`），`tryDecompose` 与 `parseAgent` 均将其分流至 `OUT_OF_SCOPE` 拒答通道（填 `agentIntro`/`dataScopeIntro`/`errorMsg`、清拆解警告、跳过 `MapModeEnum.ALL` 重试），受 `shouldRejectNoMatchingDataset` 控制（优先读 per-agent `INTENT_ANALYSIS`/`QUERY_DECOMPOSE` 的显式 `intercept`，未配置时读 `s2.parser.no-match-dataset.reject.enable`，默认 `true`）；仅当当前 `bizStatus` 为 `NONE`/`NEED_CLARIFICATION` 时覆盖，对已有 `PARTIAL` 不覆盖且不短路返回 `true`。
+- **无匹配守卫**：真实无匹配不得触发 `MapModeEnum.ALL` 重试；按有效拦截配置拒答或返回普通 FAILED。若前置规划不确定或显式旁路，后续不得覆盖为 `OUT_OF_SCOPE`。
 - `ErrorMsgRewriteProcessor.accept` 增加守卫：`bizStatus` 为 `NON_DATA_QUERY` 或 `OUT_OF_SCOPE` 时返回 `false`（不再用 LLM 改写拒答类错误），避免把中文"无匹配数据集"改写成误导性的英文引导语。
 - 将 `SUPPORTED` 需求清单注入 `QUERY_DECOMPOSE` prompt 作为覆盖校验清单，检查拆解结果是否遗漏需求；不要在本节点和拆解节点各自独立生成最终子问题。  
   
@@ -84,7 +84,7 @@ description: 为 SuperSonic 数据查询 Agent 新增前置意图识别与需求
   
 拦截是否为可调参数：`isIntentIntercept(intentApp)` 以 **agent 优先、全局兜底** 解析——  
   
-- 该 agent 的 `INTENT_ANALYSIS` ChatApp 显式设置了 `intercept`（数据库 `s2_chat_app_config.intercept` 非空，来自 `ChatAppVersionDraft.intercept` / `ChatApp.intercept`）时，直接采用 agent 值（true=拦截 / false=放行）；  
+- 已启用的 `QUERY_PLANNER.intercept` 显式非空时优先；否则读取该 agent 的 `INTENT_ANALYSIS.intercept`（true=拦截 / false=放行）；旁路不得向响应写入拒答状态。
 - 未显式设置（null/老 agent）时，回退到全局参数 `s2.parser.intent-analysis.intercept`（`ParserConfig.INTENT_ANALYSIS_INTERCEPT`，默认 false=旁路）；  
 - 两者都无法解析时保守放行（false）。  
   
@@ -95,7 +95,7 @@ description: 为 SuperSonic 数据查询 Agent 新增前置意图识别与需求
 1. **旁路观测**：意图分析与覆盖判断只记录 `keyPipelineLog`，与原流程结果对照，不拦截；  
 2. **接入拒答通道**：bizStatus 贯通后端 → 前端 → 历史记录；  
 3. **覆盖清单注入拆解 prompt**，校验需求覆盖率；  
-4. **灰度启用拦截**：用预先标注的案例评估非查询误拦率、候选缺失率、需求覆盖率、延迟与成本后逐步放开。单数据集多步（`allowedDataSetIds.size() < 2` 跳过，464-468 行）暂不放开，列为后续项。  
+4. **灰度启用拦截**：用预先标注的案例评估非查询误拦率、候选缺失率、需求覆盖率、延迟与成本；新 `QUERY_PLANNER` 支持单数据集多步，旧拆解配置保留兼容跳过。
   
 ## 验证与交付  
   

@@ -998,8 +998,7 @@ public class AgentDataSetMapper extends BaseMapper {
             ChatQueryContext context) {
         Prompt prompt = PromptTemplate.from(promptTemplate).apply(variables);
         QueryNLReq request = context.getRequest();
-        ChatApp app = request.getChatAppConfig() == null ? null
-                : request.getChatAppConfig().get(QueryNLReq.APP_KEY_QUERY_DECOMPOSE);
+        ChatApp app = resolveRoutingApp(request.getChatAppConfig());
         ChatLanguageModel chatLanguageModel;
         if (request.isPreserveDataSetCandidates() || request.isDecompositionChild()
                 || (app != null && app.isEnable())) {
@@ -1022,6 +1021,20 @@ public class AgentDataSetMapper extends BaseMapper {
                 request.getQueryText(), prompt.text(),
                 () -> chatLanguageModel.generate(prompt.toUserMessage().singleText()));
         return response;
+    }
+
+    private ChatApp resolveRoutingApp(Map<String, ChatApp> config) {
+        if (config == null) {
+            return null;
+        }
+        for (String key : Arrays.asList(QueryNLReq.APP_KEY_QUERY_PLANNER,
+                QueryNLReq.APP_KEY_QUERY_DECOMPOSE, QueryNLReq.APP_KEY_INTENT_ANALYSIS)) {
+            ChatApp app = config.get(key);
+            if (app != null && app.isEnable()) {
+                return app;
+            }
+        }
+        return null;
     }
 
     // ==================== Inner class ====================

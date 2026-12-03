@@ -733,6 +733,8 @@ def main():
     parser.add_argument("--scope", default="all",
                         choices=["necessity", "plan", "intent", "all"],
                         help="评估范围")
+    parser.add_argument("--mode", default="legacy", choices=["legacy", "planner"],
+                        help="旧拆解路径或支持单候选的 QUERY_PLANNER 路径")
     parser.add_argument("--outdir", default="outputs", help="输出目录")
     parser.add_argument("--dry-run", action="store_true",
                         help="使用内置确定性桩模型，不调用外部端点")
@@ -804,8 +806,9 @@ def main():
         if need_plan:
             for entry in necessity_results:
                 case = cases_by_id[entry["caseId"]]
+                minimum_candidates = 1 if args.mode == "planner" else 2
                 if entry["decision"] and not entry["error"] \
-                        and 2 <= entry["candidateCount"] <= MAX_DECOMPOSE_DATASETS:
+                        and minimum_candidates <= entry["candidateCount"] <= MAX_DECOMPOSE_DATASETS:
                     plan_results[entry["caseId"]] = run_plan(client, datasets, case)
                 else:
                     reason = None
@@ -814,8 +817,8 @@ def main():
                     elif entry["error"] is not None:
                         reason = "skipped: necessity model error (%s)" % entry["error"]
                     else:
-                        reason = "skipped: candidate count %d out of [2, %d]" % (
-                            entry["candidateCount"], MAX_DECOMPOSE_DATASETS)
+                        reason = "skipped: candidate count %d out of [%d, %d]" % (
+                            entry["candidateCount"], minimum_candidates, MAX_DECOMPOSE_DATASETS)
                     plan_results[entry["caseId"]] = {
                         "caseId": entry["caseId"], "raw": None, "plan": None,
                         "validationError": None, "error": reason,
@@ -833,6 +836,7 @@ def main():
 
     raw_output = {
         "config": sanitize(config),
+        "mode": args.mode,
         "dryRun": args.dry_run,
         "promptSyncCheck": sync,
         "necessity": necessity_results if need_necessity else None,

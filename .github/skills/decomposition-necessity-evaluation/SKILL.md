@@ -9,7 +9,7 @@ description: 分析和优化 SuperSonic 多数据集拆解的必要性判断、�
 
 检查完整用户请求是否需要独立查询或依赖查询，并识别候选不足、模型输出不可解析和结果覆盖不确定的情况。不能把候选数量、标点、数据集 ID 合法性、子问题数量或 mock 测试当作完整覆盖的证明。
 
-本功能仅为启用 `QUERY_DECOMPOSE` 的 Agent 工作；显式单数据集、已选解析、子请求、LLM 禁用等跳过条件以代码为准。拆解计划不能实现跨数据集 JOIN、结果聚合或计算对比结论。不要扩张请求及用户授权的数据集范围，也不要将不支持的能力描述为已完成。
+本功能面向启用 `QUERY_PLANNER` 或旧 `QUERY_DECOMPOSE` 的 Agent；显式指定数据集、已选解析、子请求和 LLM 禁用时跳过规划但仍须校验 Agent 范围。拆解计划不能实现跨数据集 JOIN、结果聚合或计算对比结论。
 
 ## 召回与拆解的关系
 
@@ -21,7 +21,7 @@ description: 分析和优化 SuperSonic 多数据集拆解的必要性判断、�
 
 1. 阅读 `chat/server/src/main/java/com/tencent/supersonic/chat/server/parser/NL2SQLParser.java` 的 `tryDecompose`、`checkDecomposeNecessity`、`parseNecessityDecision`、`hasMultipleQuestions`、`validateSubQuestions`、`parseSubQuestions`，核对候选过滤、模型配置、安全回退及 warning 的传递。`QueryReqConverter` 决定有效数据集范围；`AgentDataSetMapper` 保存收敛前候选。
 2. 必要性默认提示词检查全部要求、一次查询覆盖、独立查询、依赖查询、候选缺失及不支持 JOIN。启用且非空的自定义必要性 prompt 优先，使用前确认它是否包含同等约束；必要性判断使用拆解应用的模型配置。
-3. 非空允许范围不足两个时当前提前跳过且不映射或调用必要性模型；这只代表限定范围不足，**不能证明问题完整覆盖**。候选为零或映射失败后使用兜底候选时保留回退 warning；正常候选仅一个时，仅模型明确判定无需拆解且未触发问号兜底才清除 warning。模型输出无效、调用失败或超限时保守处理。显式单数据集锁定语义不变。
+3. 旧 `QUERY_DECOMPOSE` 路径在非空允许范围不足两个时提前跳过；`QUERY_PLANNER` 支持单候选必要性判断与多步拆解。候选不足不证明完整覆盖；仅模型明确判定无需拆解且未触发问号兜底才可清除 warning。模型输出无效、调用失败或超限时保守处理。显式单数据集锁定语义不变。
 4. `hasMultipleQuestions` 只是对问号分段的保守兜底，会忽略 HTTP(S) URL 中的问号，但其他含问号的单意图仍可能误判，也无法识别没有问号的多个要求。不得宣称它是语义覆盖验证。计划校验检查结构和授权，不证明任意两个或更多子问题语义完整；单个子问题才有现有的专门不确定标记。
 5. 确认现有警告、分组状态、子问题执行结果与客户端展示，区分“回退”“计划生成”“子问题执行成功”和“最终答案覆盖完整”。模型自评不是独立覆盖证据。
 

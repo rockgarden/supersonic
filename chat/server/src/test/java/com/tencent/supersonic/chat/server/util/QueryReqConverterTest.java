@@ -6,6 +6,8 @@ import com.tencent.supersonic.chat.server.agent.Agent;
 import com.tencent.supersonic.chat.server.pojo.ParseContext;
 import com.tencent.supersonic.common.pojo.exception.InvalidArgumentException;
 import com.tencent.supersonic.headless.api.pojo.request.QueryNLReq;
+import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
+import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -69,6 +71,44 @@ class QueryReqConverterTest {
         assertThrows(
                 InvalidArgumentException.class,
                 () -> QueryReqConverter.buildDecomposeQueryNLReq(context));
+    }
+
+    @Test
+    void rejectsExplicitDatasetForAnAgentWithNoConfiguredDatasets() {
+        Agent agent = agentWithDataSets();
+        ChatParseReq request = ChatParseReq.builder().dataSetId(10L).build();
+        assertThrows(InvalidArgumentException.class,
+                () -> QueryReqConverter.validateRequestDataSetId(request, agent, true));
+    }
+
+    @Test
+    void rejectsSelectedParseOutsideAgentScopeBeforePlanning() {
+        Agent agent = agentWithDataSets(10L);
+        SemanticParseInfo selected = new SemanticParseInfo();
+        selected.setDataSet(SchemaElement.builder().id(99L).dataSetId(99L).build());
+        ChatParseReq request = ChatParseReq.builder().selectedParse(selected).build();
+        assertThrows(InvalidArgumentException.class,
+                () -> QueryReqConverter.validateRequestDataSetId(request, agent, true));
+    }
+
+    @Test
+    void usesRewrittenTextWithoutChangingTheOriginalRequest() {
+        ParseContext context = parseContext(null, agentWithDataSets(10L));
+        context.setRewrittenQueryText("查询去年收入");
+        assertEquals("查询去年收入", QueryReqConverter.buildQueryNLReq(context).getQueryText());
+        assertEquals("查询今年收入", context.getRequest().getQueryText());
+    }
+
+    @Test
+    void agentScopeDoesNotIncludeIdsFromOtherToolTypes() {
+        Agent agent = new Agent();
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10]},"
+                + "{\"type\":\"PLUGIN\",\"dataSetIds\":[99]}]}");
+        ParseContext context = parseContext(null, agent);
+        context.setAgentEnabled(true);
+        assertEquals(Collections.singleton(10L), QueryReqConverter.buildQueryNLReq(context).getDataSetIds());
+        context.getRequest().setDataSetId(99L);
+        assertThrows(InvalidArgumentException.class, () -> QueryReqConverter.buildQueryNLReq(context));
     }
 
     private ParseContext parseContext(Long requestDataSetId, Agent agent) {

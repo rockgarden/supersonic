@@ -38,6 +38,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.when;
 
 class AgentDataSetMapperTest {
@@ -574,6 +575,32 @@ class AgentDataSetMapperTest {
                     .callLLM("{{question}}", Collections.singletonMap("question", "query"),
                             new ChatQueryContext(request)));
             provider.verifyNoInteractions();
+        }
+    }
+
+    @Test
+    void resolvesPlannerForChildrenAndLegacyIntentForCandidateRecall() {
+        ChatModelConfig config = ChatModelConfig.builder().provider("test")
+                .baseUrl("http://localhost").modelName("configured").timeOut(10L).build();
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(anyString())).thenReturn("response");
+        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline =
+                        mockStatic(KeyPipelineLogUtils.class, CALLS_REAL_METHODS)) {
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+            for (String key : Arrays.asList(QueryNLReq.APP_KEY_QUERY_PLANNER,
+                    QueryNLReq.APP_KEY_INTENT_ANALYSIS)) {
+                QueryNLReq request = new QueryNLReq();
+                request.setDecompositionChild(key.equals(QueryNLReq.APP_KEY_QUERY_PLANNER));
+                request.setPreserveDataSetCandidates(key.equals(QueryNLReq.APP_KEY_INTENT_ANALYSIS));
+                request.setChatAppConfig(Collections.singletonMap(key,
+                        ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+                assertEquals("response", new AgentDataSetMapper().callLLM("{{question}}",
+                        Collections.singletonMap("question", "query"), new ChatQueryContext(request)));
+            }
+            provider.verify(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)), times(2));
+            provider.verifyNoMoreInteractions();
         }
     }
 

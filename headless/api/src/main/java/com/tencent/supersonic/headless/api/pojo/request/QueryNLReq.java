@@ -22,6 +22,8 @@ import java.util.Set;
 @EqualsAndHashCode(callSuper = true)
 public class QueryNLReq extends SemanticQueryReq implements Serializable {
     public static final String APP_KEY_QUERY_DECOMPOSE = "QUERY_DECOMPOSE";
+    public static final String APP_KEY_QUERY_PLANNER = "QUERY_PLANNER";
+    public static final String APP_KEY_INTENT_ANALYSIS = "INTENT_ANALYSIS";
     private Long queryId;
     private String queryText;
     private Set<Long> dataSetIds = Sets.newHashSet();

@@ -1,7 +1,6 @@
 # 真实模型评估：多数据集拆解判断与覆盖评估
 
-离线直连 LLM API（OpenAI 兼容 `chat/completions`），用与线上 **NL2SQLParser.java 完全相同的
-prompt** 重放拆解必要性判断、拆解计划生成，并评估意图识别与需求覆盖（设计契约）。
+离线直连 LLM API（OpenAI 兼容 `chat/completions`），重放拆解必要性判断和拆解计划提示词，并评估意图识别与需求覆盖的设计契约。脚本不是线上规划器的端到端重放。
 计量口径遵循 `.github/skills/decomposition-necessity-evaluation/SKILL.md`。
 
 > 仅使用**明确授权**的测试环境、合成数据与已配置的模型；
@@ -18,6 +17,8 @@ prompt** 重放拆解必要性判断、拆解计划生成，并评估意图识�
 | `seed_cases.json`        | 冻结的拆解必要性/计划标注案例（10 例，覆盖技能全部 9 类）     |
 | `seed_intent_cases.json` | 冻结的意图识别标注案例（7 例）                                |
 | `config.example.json`    | 模型配置模板（复制为 `config.local.json` 后填写，勿提交密钥） |
+
+Agent 可使用默认关闭的 `QUERY_PLANNER` 主场景；旧 `INTENT_ANALYSIS`、`QUERY_DECOMPOSE_NECESSITY`、`QUERY_DECOMPOSE` 配置仍可独立生效。真实模型评估需记录实际启用的场景和模型，并分别报告误拦、漏拆、误拆、需求覆盖与延迟；脚本 dry-run 或 mock 不代表真实模型验收。
 
 ## 快速开始
 
@@ -46,6 +47,7 @@ python evaluate.py --final-coverage outputs/annotation_*.jsonl
 | `--intent-cases`   | 意图标注集（默认 `seed_intent_cases.json`）             |
 | `--datasets`       | 数据集 schema（默认 `datasets.json`）                   |
 | `--scope`          | `necessity` / `plan` / `intent` / `all`（默认 `all`）   |
+| `--mode`           | `legacy`（默认，至少两个候选）或 `planner`（允许单候选） |
 | `--outdir`         | 输出目录（默认 `outputs/`，已 gitignore）               |
 | `--dry-run`        | 用确定性桩模型自测，不调用外部端点                      |
 | `--skip-sync-check` | 跳过 prompts.py 与 NL2SQLParser.java 的提示词同步检查   |
@@ -76,8 +78,7 @@ python evaluate.py --final-coverage outputs/annotation_*.jsonl
   无法解析时保守进入拆解。多问号兜底复刻 `hasMultipleQuestions`（忽略 HTTP(S) URL 中的问号）。
 - 子问题校验复刻 `validateSubQuestions`（id 连续、dataSetId ∈ 候选、长度上限、
   无重复、`{{slot}}` 占位与 dependsOn 规则等）。
-- 候选数量 < 2 时直接跳过计划（与 Java 提前返回一致），并在 JSON 输出中记录原因，
-  **不**以此证明覆盖完整。
+- `--mode legacy` 下候选数量 < 2 时跳过计划；`--mode planner` 接受单候选。两者都不据此证明覆盖完整。
 
 ## 提示词更新后如何同步（重要）
 
@@ -107,8 +108,8 @@ python evaluate.py --config config.local.json --scope all
 `check_prompt_sync.py` 也支持 `--json` 输出与 `--java <path>` 指定 Java 文件路径
 （便于在流水线/CI 中做门禁）。
 
-> `INTENT_ANALYSIS_INSTRUCTION` / `REQUIREMENT_COVERAGE_INSTRUCTION` 是尚未在
-> Java 中实现的设计契约提示词，**不在**自动同步检查范围内，维护时手动对照
+> 评估脚本中的 `INTENT_ANALYSIS_INSTRUCTION` / `REQUIREMENT_COVERAGE_INSTRUCTION` 是
+> 独立设计契约提示词，**不在**自动同步检查范围内，维护时手动对照
 > `.github/skills/intent-recognition-coverage/SKILL.md`。
 
 ## 意图识别与需求覆盖（设计契约）
@@ -118,8 +119,7 @@ python evaluate.py --config config.local.json --scope all
 （`intent: DATA_QUERY|NON_DATA_QUERY|UNCERTAIN`，覆盖三态
 `SUPPORTED|UNSUPPORTED|UNCERTAIN`）。
 
-**该节点在 Java 代码中尚未实现**——评估的是预期设计行为，而非线上现状。
-后续实现该功能时，请同步维护这两个 prompt 与标注集，保持契约一致。
+Java 已有意图与覆盖判断，但脚本单独调用覆盖提示词，并不复刻线上逐需求召回、权限、分流及执行。其结果不能作为 `QUERY_PLANNER` 端到端验收。
 
 ## 安全与隐私
 

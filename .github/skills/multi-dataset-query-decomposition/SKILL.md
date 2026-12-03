@@ -9,9 +9,9 @@ description: 优化、维护或扩展 SuperSonic 的多数据集问题拆解与�
 
 ### 目标
 
-在 Agent 模式（`self-config.is-agent=true`）且显式启用 `QUERY_DECOMPOSE` 场景时，在普通 LLM 语义解析前通过拆解与分组解析链路处理多数据集/多步骤问题：
+在 Agent 模式（`self-config.is-agent=true`）且启用 `QUERY_PLANNER` 或旧 `QUERY_DECOMPOSE` 场景时，在普通 LLM 语义解析前通过拆解与分组解析链路处理多数据集/多步骤问题：
 
-1. **单数据集 / 单次查询可覆盖的问题**：**不**通过 `QUERY_DECOMPOSE` 做常规重写，而是在允许数据集数 `< 2`、候选召回数 `< 2` 或 `QUERY_DECOMPOSE_NECESSITY` 判定单数据集单次查询可覆盖时干净跳过，直接走原有单数据集语义 SQL 解析链路；
+1. **单次查询可覆盖的问题**：不进行常规拆解；旧 `QUERY_DECOMPOSE` 保持单授权数据集跳过行为，新 `QUERY_PLANNER` 对单候选也执行必要性判定，以支持同一数据集多步查询或部分超范围；
 2. **多数据集独立子问题**：将问题拆解为多个语义自包含的子问题，每个子问题绑定一个合法 `dataSetId`，在独立上下文中分别走现有单数据集解析链路生成可翻译、可执行的 S2SQL 候选；
 3. **依赖型子问题**：解析阶段不执行，通过 `dependsOn`（前序子问题 1-based `id`）和 `dependencySlot` 挂载为 `pendingSubQuestions` 到上游子问题候选的 `parseInfo.properties`，由执行层在上游返回**单行结果**后提取 slot 回填并发起二次解析执行（最大递归深度 `MAX_DEPENDENCY_DEPTH = 2`）。
 
@@ -19,7 +19,7 @@ description: 优化、维护或扩展 SuperSonic 的多数据集问题拆解与�
 
 - `REWRITE_MULTI_TURN` 只负责利用上一轮成功查询改写多轮问题，保留其现有行为和默认关闭状态；
 - `QUERY_DECOMPOSE` 不复用 `REWRITE_MULTI_TURN` 的 prompt；如需同时启用多轮改写，应在独立的 `QueryNLReq` 副本上先完成多轮改写再执行拆解，避免修改用于展示与审计的原始问题文本；
-- **已知注意事项**：当前 `NL2SQLParser.tryIntentAnalysis()` 中 `rewriteMultiTurnIfNeeded` 会在改写生效时修改 `parseContext.getRequest().setQueryText(...)` 并置 `skipRewriteMultiTurn=true`，而 `tryDecompose()` 中若多轮改写后拆解失败回退至 `parseAgent`，`parseAgent` 会再次调用 `rewriteMultiTurn`。后续优化需避免修改原始审计文本和重复改写。
+- 先进行无 Schema 意图快筛；数据查询或不确定追问才执行多轮改写。改写文本通过 `ParseContext.rewrittenQueryText` 传给下游，原始请求保持不变，且一次请求不得重复改写。
 
 ### 现有交付契约
 
@@ -31,7 +31,7 @@ description: 优化、维护或扩展 SuperSonic 的多数据集问题拆解与�
 
 - **不做跨数据集 JOIN**：每个子问题生成独立 S2SQL，不合并为单条 SQL；
 - **不做结果聚合/对比计算**：多条查询结果并列返回，不做维度对齐、指标合并或结论生成（`INTENT_ANALYSIS` 覆盖判定亦会将跨数据集对比/比例/JOIN 类需求标记为 `UNSUPPORTED`）；
-- **不改变默认行为**：`QUERY_DECOMPOSE`、`QUERY_DECOMPOSE_NECESSITY`、`INTENT_ANALYSIS` 均默认关闭；非 Agent 模式、未启用、LLM 禁用、请求显式指定 `dataSetId`、用户指定 `selectedParse` 或标记为 `decompositionChild` 时，直接走原有链路。
+- **不改变默认开关**：`QUERY_PLANNER`、`QUERY_DECOMPOSE`、`QUERY_DECOMPOSE_NECESSITY`、`INTENT_ANALYSIS` 均默认关闭；显式数据集和已选解析仍需先做 Agent 范围校验，然后才跳过规划。
 
 ### 成功判据
 
@@ -55,7 +55,7 @@ description: 优化、维护或扩展 SuperSonic 的多数据集问题拆解与�
 ## 实现前核对
 
 1. **解析主链路（`chat/server` → `headless/server`）**：核对 `chat/server/.../parser/NL2SQLParser.java`、`util/QueryReqConverter.java`、`headless/server/.../facade/service/impl/S2ChatLayerService.java` 和 `utils/ChatWorkflowEngine.java`。
-   - `NL2SQLParser.parse()` 先执行 `tryIntentAnalysis()`，再按 `parseContext.isAgentEnabled()` 分流：`true` 走 `parseAgent()`（先 `tryDecompose()`，回退时将 `requestedDatasets` 一次性传给 `doParse`）；`false` 走 `parseOriginal()`（按 `requestedDatasets` 逐个循环 `STRICT→MODERATE→LOOSE` 降级取每数据集 top-1）。`QUERY_DECOMPOSE` 仅在 `isAgentEnabled == true` 时生效。
+   - `NL2SQLParser.parse()` 校验 Agent 数据集范围后调用 `QueryPlanner` 编排意图与拆解准备，再执行子问题或按 `isAgentEnabled` 分流到普通解析；规划器不会重新进入 `parseAgent` 的拆解入口。
 2. **映射与数据集选择（`headless/chat`）**：核对 `headless/chat/.../mapper/AgentDataSetMapper.java`、`parser/llm/HeuristicDataSetResolver.java` 和 `ChatQueryContext.java`。
    - 普通模式下，多候选经 `refineBestDataset` 收敛到唯一数据集，`boostBestDataset` 仅对最佳数据集的 `SchemaElementType.DATASET` 匹配项做 `Math.min(similarity + 0.15, 1.0)`，裁剪其他数据集后写入 `agentSelectedDataSetIds`，`HeuristicDataSetResolver` 直接取 `agentSelectedDataSetIds.iterator().next()`；
    - 拆解/意图模式下，`QueryReqConverter.buildDecomposeQueryNLReq` 设置 `preserveDataSetCandidates=true`，`AgentDataSetMapper.doMap()` 切换至 `DECOMPOSE_DATASET_MATCH_PROMPT`，保存完整 `DataSetCandidateInfo` 快照到 `MapResp.dataSetCandidates`，**跳过**代码级 `allDataSets.get(0)` 兜底与 `refineBestDataset` 裁剪，并用 `dataSetRecallFailed` 区分"LLM 明确返回 `[]`（真实无匹配）"与"调用/解析异常（召回失败）"；
@@ -70,12 +70,11 @@ description: 优化、维护或扩展 SuperSonic 的多数据集问题拆解与�
 
 ```text
 ChatParseReq
-  -> [可选] INTENT_ANALYSIS（默认关闭；识别非数据查询、提取原子需求并判定覆盖；拦截模式直接返回拒答）
-  -> Agent 模式判断（parseAgent）与 decomposeSkipReason 检查
-  -> 校验 QUERY_DECOMPOSE 模型配置完整（含 timeOut > 0）且允许数据集数 >= 2（或全部模型）
-  -> 在独立 QueryNLReq 副本上执行多轮改写（若启用且未跳过）
+  -> 校验 Agent 数据集范围（包括显式数据集和已选解析）及规划跳过条件
+  -> QUERY_PLANNER 或旧 INTENT_ANALYSIS：无 Schema 意图快筛；仅数据查询/不确定追问执行一次多轮改写
+  -> 校验有效模型配置完整（含 timeOut > 0）；旧拆解路径保留单授权数据集跳过
   -> chatLayerService.map(preserveDataSetCandidates=true)：保留收敛前候选快照，不做代码兜底
-  -> 授权白名单过滤候选；候选数 < 2 或 > MAX_DECOMPOSE_DATASETS(8) 时跳过并按需保留覆盖警告
+  -> 授权白名单过滤候选；候选超限或覆盖不确定时保守回退并保留警告
   -> QUERY_DECOMPOSE_NECESSITY 必要性判定（含多问句防误杀；明确无需拆解则清除警告并干净回退）
   -> QUERY_DECOMPOSE 拆解（注入候选摘要 + 已确认需求覆盖清单）-> 规范化与严格校验
   -> 为每个无依赖子问题建立深拷贝 QueryNLReq 独立解析、翻译，按组保留 top-N（PARSER_SHOW_COUNT）
@@ -96,7 +95,7 @@ ChatParseReq
 
 ### 2. 配置、版本管理与模型安全闸门
 
-- `QUERY_DECOMPOSE`、`QUERY_DECOMPOSE_NECESSITY`、`INTENT_ANALYSIS` 在 `NL2SQLParser` 构造函数中注册到 `ChatAppManager`，均**默认关闭（`enable(false)`）**；旧 Agent 缺少对应 key 时保持关闭，表单打开/保存不得隐式开启；配置更新遵循 `ChatAppConfigDO` 版本与 `status="active"` 生效机制。
+- `QUERY_PLANNER`、`QUERY_DECOMPOSE`、`QUERY_DECOMPOSE_NECESSITY`、`INTENT_ANALYSIS` 均默认关闭；主开关启用时使用其模型，显式启用的旧场景可覆盖对应提示词/模型；关闭主开关时保留旧 Key 语义。配置更新遵循 `ChatAppConfigDO` 的 active 版本。
 - 模型安全闸门：在调用 `ModelProvider.getChatModel(...)` 前，必须同时校验 `chatModelId != null`、`chatModelConfig != null`、`provider`、`baseUrl`、`modelName` 非空以及 `timeOut != null && timeOut > 0`，并按场景裁剪超时上限（拆解/数据集映射 `<= 30s`，必要性/意图判定 `<= 15s`）。
 - 任一校验不通过时**绝不可**调用 `ModelProvider.getChatModel(...)` 或无参 `ModelProvider.getChatModel()`——`ModelProvider` 在配置缺失时会静默回退至硬编码的 `DEMO_CHAT_MODEL` 外部端点。应记录明确原因并安全回退（`AgentDataSetMapper` 在拆解路径抛异常由上游捕获回退）。公共 `ModelProvider` 移除 DEMO 回退另作独立安全改造，不作为本链路耦合项。
 - 严格限制输入与 prompt 长度（问题 `<= 2000` 字符、拆解 prompt/输出 `<= 12000` 字符、必要性/意图 prompt `<= 4000` 字符），日志复用 `KeyPipelineLogUtils`，不输出密钥或无关敏感数据。
