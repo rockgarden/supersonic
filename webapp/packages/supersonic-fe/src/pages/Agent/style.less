@@ -414,6 +414,14 @@
   background: #fff;
   border-radius: 6px;
 
+  .pipelineTitle {
+    margin: 18px 20px 0;
+  }
+
+  .toolsContent {
+    padding-top: 12px;
+  }
+
   .toolSectionTitleBar {
     display: flex;
     align-items: center;
@@ -572,15 +580,196 @@
   margin-bottom: 20px;
 }
 
-.agentChatModelCell {
+.pipelineTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-bottom: 20px;
+  font-size: 16px;
+  font-weight: 500;
+}
+
+.pipelineHint {
+  color: #8c8c8c;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.pipelineLayout {
+  display: grid;
+  grid-template-columns: minmax(290px, 360px) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+}
+
+.pipelineNavigation {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.pipelineStage,
+.pipelineBranches {
+  padding: 14px;
+  border: 1px solid #e8e8e8;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.pipelineStageHeader {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.pipelineStageNumber {
+  display: inline-flex;
+  flex: 0 0 28px;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #e6f4ff;
+  color: #1677ff;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pipelineStageTitle,
+.pipelineBranchTitle {
+  color: #262626;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.pipelineStageDescription {
+  color: #8c8c8c;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.pipelineStageScenes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pipelineDependencyFlow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pipelineDependencyItem {
+  display: flex;
+  flex-direction: column;
+}
+
+.pipelineDependencyAdvanced {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 30px;
+  padding-left: 16px;
+  color: #8c8c8c;
+  font-size: 11px;
+}
+
+.pipelineAdvancedButton {
+  flex-shrink: 0;
+  padding: 0;
+}
+
+.pipelineScene {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
   cursor: pointer;
+  transition: background-color 0.2s, border-color 0.2s;
+
   &:hover {
-    background-color: #f0f5ff;
+    background: #f5f8ff;
   }
 }
 
-.agentChatModelCellActive {
-  background-color: #f0f5ff;
+.pipelineSceneActive {
+  border-color: #91caff;
+  background: #f0f5ff;
+}
+
+.pipelineSceneName {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: #434343;
+
+  :global {
+    .anticon {
+      color: #8c8c8c;
+      font-size: 12px;
+    }
+  }
+}
+
+.pipelineBranches {
+  border-style: dashed;
+  background: #fafafa;
+}
+
+.pipelineBranchesTitle {
+  margin-bottom: 10px;
+  color: #595959;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pipelineBranchGroup + .pipelineBranchGroup {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #e8e8e8;
+}
+
+.pipelineBranchTitle {
+  margin-bottom: 3px;
+  font-size: 13px;
+}
+
+.pipelineEditor {
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid #e8e8e8;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.pipelineEditorHeader {
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.pipelineEditorTitle {
+  margin-bottom: 4px;
+  color: #262626;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+@media (max-width: 900px) {
+  .pipelineLayout {
+    grid-template-columns: 1fr;
+  }
 }
 
 .permissionSection {

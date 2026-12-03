@@ -43,6 +43,42 @@ import {
 const FormItem = Form.Item;
 const { TextArea } = Input;
 
+const CHAT_APP_PIPELINE_GROUPS: { title: string; description: string; appKeys: string[] }[] = [
+  {
+    title: '问题理解',
+    description: '补全上下文，识别问题意图与需求',
+    appKeys: ['REWRITE_MULTI_TURN', 'INTENT_ANALYSIS'],
+  },
+  {
+    title: '数据集规划',
+    description: '启用后自动判断是否需要拆解，仅必要时生成子问题',
+    appKeys: ['QUERY_DECOMPOSE_NECESSITY', 'QUERY_DECOMPOSE'],
+  },
+  {
+    title: 'SQL 生成与修正',
+    description: '生成语义 SQL，并按需修正语义或物理 SQL',
+    appKeys: ['S2SQL_PARSER', 'S2SQL_CORRECTOR', 'PHYSICAL_SQL_CORRECTOR'],
+  },
+  {
+    title: '结果与回答',
+    description: '整理查询结果并生成面向用户的回答',
+    appKeys: ['DATA_INTERPRETER', 'UNIT_COMPLETION_PARSER'],
+  },
+];
+
+const CHAT_APP_BRANCH_GROUPS: { title: string; description: string; appKeys: string[] }[] = [
+  {
+    title: '条件分支',
+    description: '只在非数据查询或解析异常时触发',
+    appKeys: ['SMALL_TALK', 'REWRITE_ERROR_MESSAGE'],
+  },
+  {
+    title: '记忆旁路',
+    description: '评估记忆内容，不属于每轮查询的必经步骤',
+    appKeys: ['MEMORY_REVIEW'],
+  },
+];
+
 type Props = {
   editAgent?: AgentType;
   onSaveAgent: (agent: AgentType) => Promise<void>;
@@ -426,6 +462,52 @@ const AgentForm: React.FC<Props> = ({
     '-{{schema}} :替换成数据语义信息，根据用户问题映射而来',
   ];
 
+  const renderChatAppScene = (item: (typeof modelTypeOptions)[number]) => (
+    <div
+      key={item.value}
+      className={`${styles.pipelineScene} ${
+        currentChatModel === item.value ||
+        (item.value === 'QUERY_DECOMPOSE' && currentChatModel === 'QUERY_DECOMPOSE_NECESSITY')
+          ? styles.pipelineSceneActive
+          : ''
+      }`}
+      onClick={() => setCurrentChatModel(String(item.value))}
+    >
+      <div className={styles.pipelineSceneName}>
+        <span>{item.label}</span>
+        <Tooltip title={item.description}>
+          <QuestionCircleOutlined />
+        </Tooltip>
+      </div>
+      <FormItem
+        name={['chatAppConfig', item.value, 'enable']}
+        valuePropName="checked"
+        style={{ marginBottom: 0 }}
+      >
+        <Switch size="small" />
+      </FormItem>
+    </div>
+  );
+
+  const getChatAppScenes = (appKeys: string[]) =>
+    appKeys.reduce<(typeof modelTypeOptions)[number][]>((scenes, appKey) => {
+      const scene = modelTypeOptions.find((item) => item.value === appKey);
+      if (scene) {
+        scenes.push(scene);
+      }
+      return scenes;
+    }, []);
+
+  const assignedAppKeys = new Set([
+    ...CHAT_APP_PIPELINE_GROUPS.flatMap((group) => group.appKeys),
+    ...CHAT_APP_BRANCH_GROUPS.flatMap((group) => group.appKeys),
+  ]);
+  const ungroupedChatApps = modelTypeOptions.filter(
+    (item) => !assignedAppKeys.has(String(item.value)),
+  );
+  const selectedChatApp = modelTypeOptions.find((item) => item.value === currentChatModel);
+  const isDecomposeNecessityConfig = currentChatModel === 'QUERY_DECOMPOSE_NECESSITY';
+
   const formTabList = [
     {
       label: '基本信息',
@@ -519,41 +601,109 @@ const AgentForm: React.FC<Props> = ({
       ),
     },
     {
-      label: '大模型配置',
+      label: '问答配置',
       key: 'modelConfig',
       children: (
-        <div className={styles.agentFormContainer} style={{ width: '1200px', marginTop: 20 }}>
-          <div className={styles.agentFormTitle}>
+        <div
+          className={styles.agentFormContainer}
+          style={{ width: '100%', maxWidth: '1200px', marginTop: 20 }}
+        >
+          <div className={styles.pipelineTitle}>
             <Space>
-              应用场景 <MainTitleMark />
+              问答处理流水线 <MainTitleMark />
             </Space>
+            <span className={styles.pipelineHint}>
+              按阶段配置，条件能力按需触发，并非每轮必经。
+            </span>
           </div>
-          <Space style={{ alignItems: 'start' }}>
-            <div style={{ width: 350 }}>
-              {modelTypeOptions.map((item) => {
+          <div className={styles.pipelineLayout}>
+            <div className={styles.pipelineNavigation}>
+              {CHAT_APP_PIPELINE_GROUPS.map((group, index) => {
+                const scenes = getChatAppScenes(group.appKeys);
+                if (!scenes.length) {
+                  return null;
+                }
+                const hasDecompositionDependency =
+                  scenes.some((item) => item.value === 'QUERY_DECOMPOSE_NECESSITY') &&
+                  scenes.some((item) => item.value === 'QUERY_DECOMPOSE');
+                const decompositionScene = scenes.find((item) => item.value === 'QUERY_DECOMPOSE');
+                const necessityScene = scenes.find(
+                  (item) => item.value === 'QUERY_DECOMPOSE_NECESSITY',
+                );
                 return (
-                  <div
-                    className={`${styles.agentChatModelCell} ${
-                      currentChatModel === item.value ? styles.agentChatModelCellActive : ''
-                    }`}
-                    onClick={() => {
-                      setCurrentChatModel(String(item.value));
-                    }}
-                  >
-                    <FormItem
-                      name={['chatAppConfig', item.value, 'enable']}
-                      label={item.label}
-                      valuePropName="checked"
-                      tooltip={item.description}
-                      htmlFor=""
-                    >
-                      <Switch />
-                    </FormItem>
-                  </div>
+                  <section className={styles.pipelineStage} key={group.title}>
+                    <div className={styles.pipelineStageHeader}>
+                      <span className={styles.pipelineStageNumber}>{`0${index + 1}`}</span>
+                      <div>
+                        <div className={styles.pipelineStageTitle}>{group.title}</div>
+                        <div className={styles.pipelineStageDescription}>{group.description}</div>
+                      </div>
+                    </div>
+                    {hasDecompositionDependency && decompositionScene && necessityScene ? (
+                      <div className={styles.pipelineDependencyFlow}>
+                        <div className={styles.pipelineDependencyItem}>
+                          {renderChatAppScene(decompositionScene)}
+                          <div className={styles.pipelineDependencyAdvanced}>
+                            <span>自动执行必要性判断，必要时再拆解</span>
+                            <Button
+                              type="link"
+                              size="small"
+                              className={styles.pipelineAdvancedButton}
+                              onClick={() => setCurrentChatModel(String(necessityScene.value))}
+                            >
+                              高级配置
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className={styles.pipelineStageScenes}>
+                        {scenes.map(renderChatAppScene)}
+                      </div>
+                    )}
+                  </section>
                 );
               })}
+              <div className={styles.pipelineBranches}>
+                <div className={styles.pipelineBranchesTitle}>分支与旁路</div>
+                {CHAT_APP_BRANCH_GROUPS.map((group) => {
+                  const scenes = getChatAppScenes(group.appKeys);
+                  if (!scenes.length) {
+                    return null;
+                  }
+                  return (
+                    <section className={styles.pipelineBranchGroup} key={group.title}>
+                      <div className={styles.pipelineBranchTitle}>{group.title}</div>
+                      <div className={styles.pipelineStageDescription}>{group.description}</div>
+                      <div className={styles.pipelineStageScenes}>
+                        {scenes.map(renderChatAppScene)}
+                      </div>
+                    </section>
+                  );
+                })}
+                {ungroupedChatApps.length > 0 && (
+                  <section className={styles.pipelineBranchGroup}>
+                    <div className={styles.pipelineBranchTitle}>其他场景</div>
+                    <div className={styles.pipelineStageScenes}>
+                      {ungroupedChatApps.map(renderChatAppScene)}
+                    </div>
+                  </section>
+                )}
+              </div>
             </div>
-            <div style={{ width: 900 }}>
+            <div className={styles.pipelineEditor}>
+              <div className={styles.pipelineEditorHeader}>
+                <div className={styles.pipelineEditorTitle}>
+                  {isDecomposeNecessityConfig
+                    ? '拆解必要性判定 · 高级配置'
+                    : selectedChatApp?.label || '场景配置'}
+                </div>
+                <div className={styles.pipelineStageDescription}>
+                  {isDecomposeNecessityConfig
+                    ? '必要性判断会随多数据集问题拆解自动执行；此处用于自定义判定提示词。'
+                    : selectedChatApp?.description || '选择左侧场景查看并编辑配置'}
+                </div>
+              </div>
               {modelTypeOptions.map((item) => {
                 return (
                   <div
@@ -572,13 +722,25 @@ const AgentForm: React.FC<Props> = ({
                         <Switch />
                       </FormItem>
                     )}
-                    <FormItem
-                      name={['chatAppConfig', item.value, 'chatModelId']}
-                      label="应用模型"
-                      tooltip={item.description}
-                    >
-                      <Select placeholder="" options={llmConfigListOptions} />
-                    </FormItem>
+                    {item.value === 'QUERY_DECOMPOSE_NECESSITY' && (
+                      <FormItem
+                        name={['chatAppConfig', item.value, 'enable']}
+                        label="使用自定义判定提示词"
+                        valuePropName="checked"
+                        tooltip="关闭后仍会执行必要性判断，但使用系统内置提示词。"
+                      >
+                        <Switch />
+                      </FormItem>
+                    )}
+                    {item.value !== 'QUERY_DECOMPOSE_NECESSITY' && (
+                      <FormItem
+                        name={['chatAppConfig', item.value, 'chatModelId']}
+                        label="应用模型"
+                        tooltip={item.description}
+                      >
+                        <Select placeholder="" options={llmConfigListOptions} />
+                      </FormItem>
+                    )}
                     <FormItem
                       name={['chatAppConfig', item.value, 'prompt']}
                       label={
@@ -607,7 +769,7 @@ const AgentForm: React.FC<Props> = ({
                 );
               })}
             </div>
-          </Space>
+          </div>
         </div>
       ),
     },

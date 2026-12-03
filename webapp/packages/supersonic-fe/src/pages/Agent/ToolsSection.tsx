@@ -1,11 +1,12 @@
 import { uuid } from '@/utils/utils';
 import { DeleteOutlined, EditOutlined, ToolOutlined } from '@ant-design/icons';
-import { Empty, Popconfirm, message } from 'antd';
+import { Empty, Popconfirm, Space, message } from 'antd';
 import { useState, useEffect } from 'react';
 import styles from './style.less';
 import ToolModal from './ToolModal';
 import { getToolTypes } from './service';
 import { AgentToolType, AgentType } from './type';
+import MainTitleMark from '@/components/MainTitleMark';
 
 type Props = {
   currentAgent?: AgentType;
@@ -79,6 +80,14 @@ const ToolsSection: React.FC<Props> = ({ currentAgent, onSaveAgent }) => {
   return (
     <>
       <div className={styles.toolSection}>
+        <div className={styles.pipelineTitle}>
+          <Space>
+            工具调用能力 <MainTitleMark />
+          </Space>
+          <span className={styles.pipelineHint}>
+            配置助理可调用的数据集、查询模式和插件，供问答按需使用。
+          </span>
+        </div>
         {toolConfig?.tools && toolConfig?.tools?.length > 0 ? (
           <div className={styles.toolsContent}>
             {toolConfig.tools.map((tool: AgentToolType) => {
