@@ -49,7 +49,8 @@ public class ParserConfig extends ParameterConfig {
 
     public static final Parameter PARSER_SELF_CONSISTENCY_NUMBER =
             new Parameter("s2.parser.self-consistency.number", "1", "self-consistency执行个数",
-                    "执行越多效果可能越好，但token消耗越大", "number", "语义解析配置");
+                    "多次并发生成S2SQL并按多数投票选出最优结果；执行越多效果可能越稳，但Token消耗成倍增加，一般建议保持默认1",
+                    "number", "语义解析配置");
 
     public static final Parameter PARSER_SHOW_COUNT =
             new Parameter("s2.parser.show.count", "3", "解析结果展示个数", "前端展示的解析个数", "number", "语义解析配置");

@@ -13,6 +13,8 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -159,6 +161,48 @@ class OnePassSCSqlGenStrategyTest {
         assertTrue(captured[0].contains("{{literal}}"));
         assertEquals("info", resp.getSideInfo());
         assertFalse(resp.getSideInfo().contains("Retry Correction Feedback"));
+    }
+
+    @Test
+    void executesAllSelfConsistencyRunsEvenWithIdenticalPromptsAndVotesByMajority() {
+        PromptHelper helper = mock(PromptHelper.class);
+        when(helper.getFewShotExemplars(any())).thenReturn(Arrays.asList(
+                Collections.emptyList(),
+                Collections.emptyList(),
+                Collections.emptyList(),
+                Collections.emptyList(),
+                Collections.emptyList()));
+        OnePassSCSqlGenStrategy strategy = strategy(helper);
+        OnePassSCSqlGenStrategy.SemanticSqlExtractor extractor =
+                mock(OnePassSCSqlGenStrategy.SemanticSqlExtractor.class);
+
+        AtomicInteger calls = new AtomicInteger(0);
+        when(extractor.generateSemanticSql(anyString())).thenAnswer(invocation -> {
+            int idx = calls.getAndIncrement();
+            OnePassSCSqlGenStrategy.SemanticSql sql = new OnePassSCSqlGenStrategy.SemanticSql();
+            sql.setSql(idx == 0 ? "SELECT bad" : "SELECT good");
+            return sql;
+        });
+
+        LLMReq request = request();
+        Text2SQLExemplar original = Text2SQLExemplar.builder().question("orig").build();
+        List<Text2SQLExemplar> originalExemplars = Collections.singletonList(original);
+        request.setDynamicExemplars(originalExemplars);
+
+        com.tencent.supersonic.headless.chat.query.llm.s2sql.LLMResp resp;
+        try (MockedStatic<AiServices> services = mockStatic(AiServices.class)) {
+            services.when(() -> AiServices.create(
+                    eq(OnePassSCSqlGenStrategy.SemanticSqlExtractor.class),
+                    any(ChatLanguageModel.class))).thenReturn(extractor);
+            resp = strategy.generate(request);
+        }
+
+        assertEquals(5, calls.get());
+        assertEquals("SELECT good", resp.getSqlOutput());
+        assertEquals(0.8, resp.getSqlRespMap().get("SELECT good").getSqlWeight(), 1e-6);
+        assertEquals(0.2, resp.getSqlRespMap().get("SELECT bad").getSqlWeight(), 1e-6);
+        assertEquals("SELECT good", resp.getSqlRespMap().keySet().iterator().next());
+        assertEquals(originalExemplars, request.getDynamicExemplars());
     }
 
     private String captureRenderedPrompt(String promptTemplate) {

@@ -83,12 +83,9 @@ public class PromptHelper {
 
 
     public List<List<Text2SQLExemplar>> getFewShotExemplars(LLMReq llmReq) {
-        int exemplarRecallNumber =
-                Integer.parseInt(parserConfig.getParameterValue(PARSER_EXEMPLAR_RECALL_NUMBER));
-        int fewShotNumber =
-                Integer.parseInt(parserConfig.getParameterValue(PARSER_FEW_SHOT_NUMBER));
-        int selfConsistencyNumber =
-                Integer.parseInt(parserConfig.getParameterValue(PARSER_SELF_CONSISTENCY_NUMBER));
+        int exemplarRecallNumber = parseIntConfig(PARSER_EXEMPLAR_RECALL_NUMBER, 10, 0);
+        int fewShotNumber = parseIntConfig(PARSER_FEW_SHOT_NUMBER, 3, 0);
+        int selfConsistencyNumber = parseIntConfig(PARSER_SELF_CONSISTENCY_NUMBER, 1, 1);
 
         String targetDataset = llmReq.getSchema() != null ? llmReq.getSchema().getDataSetName() : null;
         List<Text2SQLExemplar> exemplars = Lists.newArrayList();
@@ -122,7 +119,7 @@ public class PromptHelper {
         }
 
         List<List<Text2SQLExemplar>> results = new ArrayList<>();
-        if (CollectionUtils.isEmpty(exemplars)) {
+        if (CollectionUtils.isEmpty(exemplars) || fewShotNumber == 0) {
             for (int i = 0; i < selfConsistencyNumber; i++) {
                 results.add(Collections.emptyList());
             }
@@ -138,8 +135,11 @@ public class PromptHelper {
                     .filter(e -> e.getSimilarity() <= 0.989).collect(Collectors.toList());
             if ((noSame.size() - same.size()) > fewShotNumber) {// 去除部分最低分
                 noSame.sort(Comparator.comparingDouble(Text2SQLExemplar::getSimilarity));
-                noSame = noSame.subList((noSame.size() - fewShotNumber) / 2, noSame.size());
+                noSame = new ArrayList<>(
+                        noSame.subList((noSame.size() - fewShotNumber) / 2, noSame.size()));
             }
+            Text2SQLExemplar mostSimilar = noSame.stream()
+                    .max(Comparator.comparingDouble(Text2SQLExemplar::getSimilarity)).orElse(null);
             Collections.shuffle(noSame);
             List<Text2SQLExemplar> ts;
             if (same.size() > 0) {// 一样的话，必须作为提示语
@@ -150,9 +150,8 @@ public class PromptHelper {
                 }
                 ts.addAll(same);
             } else if (!noSame.isEmpty()) { // 至少要一个最像的
-                Text2SQLExemplar mostSimilar = noSame.get(noSame.size() - 1);
                 ts = new ArrayList<>(noSame.subList(0, Math.min(noSame.size(), fewShotNumber)));
-                if (!ts.contains(mostSimilar)) {
+                if (mostSimilar != null && !ts.contains(mostSimilar) && !ts.isEmpty()) {
                     ts.remove(ts.size() - 1);
                     ts.add(mostSimilar);
                 }
@@ -162,6 +161,19 @@ public class PromptHelper {
             results.add(ts);
         }
         return results;
+    }
+
+    private int parseIntConfig(com.tencent.supersonic.common.pojo.Parameter parameter,
+            int defaultValue, int minValue) {
+        String raw = parserConfig.getParameterValue(parameter);
+        if (StringUtils.isBlank(raw)) {
+            return Math.max(minValue, defaultValue);
+        }
+        try {
+            return Math.max(minValue, Integer.parseInt(raw.trim()));
+        } catch (NumberFormatException e) {
+            return Math.max(minValue, defaultValue);
+        }
     }
 
     public String buildSideInformation(LLMReq llmReq) {

@@ -1,6 +1,5 @@
 package com.tencent.supersonic.headless.chat.parser.llm;
 
-import com.google.common.collect.Lists;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.common.pojo.Text2SQLExemplar;
@@ -24,10 +23,13 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static com.tencent.supersonic.headless.chat.parser.ParserConfig.PARSER_FORMAT_JSON_TYPE;
 
@@ -97,16 +99,25 @@ public class OnePassSCSqlGenStrategy extends SqlGenStrategy {
         SemanticSqlExtractor extractor =
                 AiServices.create(SemanticSqlExtractor.class, chatLanguageModel);
 
-        Map<Prompt, List<Text2SQLExemplar>> prompt2Exemplar = new HashMap<>();
-        for (List<Text2SQLExemplar> exemplars : exemplarsList) {
-            llmReq.setDynamicExemplars(exemplars);
-            Prompt prompt = generatePrompt(llmReq, llmResp, chatApp);
-            prompt2Exemplar.put(prompt, exemplars);
+        List<Pair<Prompt, List<Text2SQLExemplar>>> promptTasks = new ArrayList<>();
+        List<Text2SQLExemplar> originalExemplars = llmReq.getDynamicExemplars();
+        try {
+            for (List<Text2SQLExemplar> exemplars : exemplarsList) {
+                List<Text2SQLExemplar> safeExemplars =
+                        exemplars != null ? exemplars : Collections.emptyList();
+                llmReq.setDynamicExemplars(safeExemplars);
+                Prompt prompt = generatePrompt(llmReq, llmResp, chatApp);
+                promptTasks.add(Pair.of(prompt, safeExemplars));
+            }
+        } finally {
+            llmReq.setDynamicExemplars(originalExemplars);
         }
 
         // 3.perform multiple self-consistency inferences parallelly
-        Map<String, Prompt> output2Prompt = new ConcurrentHashMap<>();
-        prompt2Exemplar.keySet().parallelStream().forEach(prompt -> {
+        List<String> outputs = new CopyOnWriteArrayList<>();
+        Map<String, List<Text2SQLExemplar>> output2Exemplars = new ConcurrentHashMap<>();
+        promptTasks.parallelStream().forEach(task -> {
+            Prompt prompt = task.getLeft();
             SemanticSql s2Sql = extractor.generateSemanticSql(prompt.toUserMessage().singleText());
             KeyPipelineLogUtils.logModelCall(keyPipelineLog, "OnePassSCSqlGenStrategy",
                     llmReq.getQueryText(), prompt.text(), s2Sql);
@@ -114,18 +125,18 @@ public class OnePassSCSqlGenStrategy extends SqlGenStrategy {
                 log.warn("SQL generation returned an empty SQL response");
                 return;
             }
-            output2Prompt.put(s2Sql.getSql(), prompt);
+            String sql = s2Sql.getSql().trim();
+            outputs.add(sql);
+            output2Exemplars.putIfAbsent(sql, task.getRight());
         });
 
         // 4.format response.
-        if (output2Prompt.isEmpty()) {
+        if (outputs.isEmpty()) {
             throw new IllegalStateException("SQL generation returned no valid SQL");
         }
-        Pair<String, Map<String, Double>> sqlMapPair =
-                ResponseHelper.selfConsistencyVote(Lists.newArrayList(output2Prompt.keySet()));
+        Pair<String, Map<String, Double>> sqlMapPair = ResponseHelper.selfConsistencyVote(outputs);
         llmResp.setSqlOutput(sqlMapPair.getLeft());
-        List<Text2SQLExemplar> usedExemplars =
-                prompt2Exemplar.get(output2Prompt.get(sqlMapPair.getLeft()));
+        List<Text2SQLExemplar> usedExemplars = output2Exemplars.get(sqlMapPair.getLeft());
         llmResp.setSqlRespMap(ResponseHelper.buildSqlRespMap(usedExemplars, sqlMapPair.getRight()));
 
         return llmResp;
