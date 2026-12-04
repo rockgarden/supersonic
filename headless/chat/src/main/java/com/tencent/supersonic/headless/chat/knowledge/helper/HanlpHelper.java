@@ -41,6 +41,7 @@ public class HanlpHelper {
 
     public static final String FILE_SPILT = File.separator;
     public static final String SPACE_SPILT = "#";
+    private static final Object RELOAD_LOCK = new Object();
     private static volatile DynamicCustomDictionary CustomDictionary;
     private static volatile Segment segment;
 
@@ -84,29 +85,31 @@ public class HanlpHelper {
 
     /** reload custom dictionary */
     public static boolean reloadCustomDictionary() throws IOException {
+        synchronized (RELOAD_LOCK) {
+            final long startTime = System.currentTimeMillis();
 
-        final long startTime = System.currentTimeMillis();
+            if (HanLP.Config.CustomDictionaryPath == null
+                    || HanLP.Config.CustomDictionaryPath.length == 0) {
+                return false;
+            }
+            DynamicCustomDictionary customDictionary = getDynamicCustomDictionary();
+            if (HanLP.Config.IOAdapter instanceof HadoopFileIOAdapter) {
+                // 1.delete hdfs file
+                HdfsFileHelper.deleteCacheFile(HanLP.Config.CustomDictionaryPath);
+                // 2.query txt files，update CustomDictionaryPath
+                HdfsFileHelper.resetCustomPath(customDictionary);
+            } else {
+                FileHelper.deleteCacheFile(HanLP.Config.CustomDictionaryPath);
+                FileHelper.resetCustomPath(customDictionary);
+            }
 
-        if (HanLP.Config.CustomDictionaryPath == null
-                || HanLP.Config.CustomDictionaryPath.length == 0) {
-            return false;
+            boolean reload = customDictionary.reload();
+            if (reload) {
+                log.info("Custom dictionary has been reloaded in {} milliseconds",
+                        System.currentTimeMillis() - startTime);
+            }
+            return reload;
         }
-        if (HanLP.Config.IOAdapter instanceof HadoopFileIOAdapter) {
-            // 1.delete hdfs file
-            HdfsFileHelper.deleteCacheFile(HanLP.Config.CustomDictionaryPath);
-            // 2.query txt files，update CustomDictionaryPath
-            HdfsFileHelper.resetCustomPath(getDynamicCustomDictionary());
-        } else {
-            FileHelper.deleteCacheFile(HanLP.Config.CustomDictionaryPath);
-            FileHelper.resetCustomPath(getDynamicCustomDictionary());
-        }
-
-        boolean reload = getDynamicCustomDictionary().reload();
-        if (reload) {
-            log.info("Custom dictionary has been reloaded in {} milliseconds",
-                    System.currentTimeMillis() - startTime);
-        }
-        return reload;
     }
 
     private static void resetHanlpConfig() throws FileNotFoundException {
@@ -191,29 +194,32 @@ public class HanlpHelper {
 
     public static void removeFromCustomDictionary(DictWord dictWord) {
         log.debug("dictWord:{}", dictWord);
-        CoreDictionary.Attribute attribute = getDynamicCustomDictionary().get(dictWord.getWord());
-        if (attribute == null) {
-            return;
-        }
-        log.info("get attribute:{}", attribute);
-        getDynamicCustomDictionary().remove(dictWord.getWord());
-        StringBuilder sb = new StringBuilder();
-        List<Nature> natureList = new ArrayList<>();
-        for (int i = 0; i < attribute.nature.length; i++) {
-            if (!attribute.nature[i].toString().equals(dictWord.getNature())) {
-                sb.append(attribute.nature[i].toString() + " ");
-                sb.append(attribute.frequency[i] + " ");
-                natureList.add((attribute.nature[i]));
+        DynamicCustomDictionary customDictionary = getDynamicCustomDictionary();
+        synchronized (customDictionary) {
+            CoreDictionary.Attribute attribute = customDictionary.get(dictWord.getWord());
+            if (attribute == null) {
+                return;
             }
+            log.info("get attribute:{}", attribute);
+            customDictionary.remove(dictWord.getWord());
+            StringBuilder sb = new StringBuilder();
+            List<Nature> natureList = new ArrayList<>();
+            for (int i = 0; i < attribute.nature.length; i++) {
+                if (!attribute.nature[i].toString().equals(dictWord.getNature())) {
+                    sb.append(attribute.nature[i].toString() + " ");
+                    sb.append(attribute.frequency[i] + " ");
+                    natureList.add((attribute.nature[i]));
+                }
+            }
+            String natureWithFrequency = sb.toString();
+            int len = natureWithFrequency.length();
+            log.info("filtered natureWithFrequency:{}", natureWithFrequency);
+            if (StringUtils.isNotBlank(natureWithFrequency)) {
+                customDictionary.add(dictWord.getWord(),
+                        natureWithFrequency.substring(0, len - 1));
+            }
+            SearchService.remove(dictWord, natureList.toArray(new Nature[0]));
         }
-        String natureWithFrequency = sb.toString();
-        int len = natureWithFrequency.length();
-        log.info("filtered natureWithFrequency:{}", natureWithFrequency);
-        if (StringUtils.isNotBlank(natureWithFrequency)) {
-            getDynamicCustomDictionary().add(dictWord.getWord(),
-                    natureWithFrequency.substring(0, len - 1));
-        }
-        SearchService.remove(dictWord, natureList.toArray(new Nature[0]));
     }
 
     public static <T extends MapResult> void transLetterOriginal(List<T> mapResults) {
@@ -324,7 +330,13 @@ public class HanlpHelper {
         for (String nature : natures) {
             S2Term s2Term = new S2Term();
             BeanUtils.copyProperties(term, s2Term);
-            s2Term.setNature(Nature.create(nature));
+            Nature apiNature = Nature.fromString(nature);
+            if (apiNature == null) {
+                synchronized (Nature.class) {
+                    apiNature = Nature.create(nature);
+                }
+            }
+            s2Term.setNature(apiNature);
             s2Term.setFrequency(term.getFrequency());
             s2Terms.add(s2Term);
         }

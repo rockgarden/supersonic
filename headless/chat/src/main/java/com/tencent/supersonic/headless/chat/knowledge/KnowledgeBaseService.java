@@ -7,6 +7,7 @@ import com.tencent.supersonic.headless.chat.knowledge.helper.HanlpHelper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -22,6 +23,7 @@ import java.util.stream.Collectors;
 public class KnowledgeBaseService {
     private static final Map<Long, List<DictWord>> dimValueAliasMap = new ConcurrentHashMap<>();
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+    private final Object reloadLock = new Object();
 
     /**
      * Get dimension value alias map (read-only).
@@ -131,36 +133,51 @@ public class KnowledgeBaseService {
      * @param natures all words to load
      */
     public void reloadAllData(List<DictWord> natures) {
-        // 1. reload custom knowledge (executed outside lock to avoid long blocking)
-        try {
-            HanlpHelper.reloadCustomDictionary();
-        } catch (Exception e) {
-            log.error("reloadCustomDictionary error", e);
-        }
+        synchronized (reloadLock) {
+            // 1. reload custom knowledge (executed outside read/write lock so queries are not
+            // blocked, while reloadLock serializes concurrent reloadAllData invocations)
+            boolean customDictReloaded = false;
+            try {
+                customDictReloaded = reloadCustomDictionary();
+            } catch (Exception e) {
+                log.error("reloadCustomDictionary error", e);
+            }
 
-        // 2. acquire write lock, clear trie and rebuild (short operation)
-        lock.writeLock().lock();
-        try {
-            SearchService.clear();
+            // 2. acquire write lock, clear stale trie entries and rebuild semantic words
+            lock.writeLock().lock();
+            try {
+                if (customDictReloaded) {
+                    // Custom dictionary reload already atomically replaced SearchService's prefix
+                    // trie; only clear suffixTrie so custom dict values are preserved.
+                    SearchService.clearSuffix();
+                } else {
+                    SearchService.clear();
+                }
 
-            // Copy caller-supplied list so appending dimValueAliasMap never mutates caller state
-            // (e.g. DictWordService.preDictWords, which would otherwise trigger reload every minute).
-            List<DictWord> allNatures =
-                    natures == null ? new ArrayList<>() : new ArrayList<>(natures);
-            if (CollectionUtils.isNotEmpty(dimValueAliasMap)) {
-                synchronized (dimValueAliasMap) {
-                    for (Long dimId : dimValueAliasMap.keySet()) {
-                        List<DictWord> aliases = dimValueAliasMap.get(dimId);
-                        if (CollectionUtils.isNotEmpty(aliases)) {
-                            allNatures.addAll(aliases);
+                // Copy caller-supplied list so appending dimValueAliasMap never mutates caller
+                // state (e.g. DictWordService.preDictWords, which would otherwise trigger reload
+                // every minute).
+                List<DictWord> allNatures =
+                        natures == null ? new ArrayList<>() : new ArrayList<>(natures);
+                if (CollectionUtils.isNotEmpty(dimValueAliasMap)) {
+                    synchronized (dimValueAliasMap) {
+                        for (Long dimId : dimValueAliasMap.keySet()) {
+                            List<DictWord> aliases = dimValueAliasMap.get(dimId);
+                            if (CollectionUtils.isNotEmpty(aliases)) {
+                                allNatures.addAll(aliases);
+                            }
                         }
                     }
                 }
+                updateSemanticKnowledgeInternal(allNatures);
+            } finally {
+                lock.writeLock().unlock();
             }
-            updateSemanticKnowledgeInternal(allNatures);
-        } finally {
-            lock.writeLock().unlock();
         }
+    }
+
+    protected boolean reloadCustomDictionary() throws IOException {
+        return HanlpHelper.reloadCustomDictionary();
     }
 
     public List<S2Term> getTerms(String text, Map<Long, List<Long>> modelIdToDataSetIds) {

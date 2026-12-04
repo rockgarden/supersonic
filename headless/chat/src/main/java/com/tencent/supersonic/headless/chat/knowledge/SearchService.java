@@ -25,12 +25,14 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.PriorityBlockingQueue;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 
 @Slf4j
 public class SearchService {
 
     public static final int SEARCH_SIZE = 200;
+    private static final ReentrantReadWriteLock LOCK = new ReentrantReadWriteLock();
     private static volatile BinTrie<List<String>> trie;
     private static volatile BinTrie<List<String>> suffixTrie;
 
@@ -47,23 +49,33 @@ public class SearchService {
      */
     public static List<HanlpMapResult> prefixSearch(String key, int limit,
             Map<Long, List<Long>> modelIdToDataSetIds, Set<Long> detectDataSetIds) {
-        return prefixSearch(key, limit, trie, modelIdToDataSetIds, detectDataSetIds);
+        LOCK.readLock().lock();
+        try {
+            return prefixSearch(key, limit, trie, modelIdToDataSetIds, detectDataSetIds);
+        } finally {
+            LOCK.readLock().unlock();
+        }
     }
 
     public static List<HanlpMapResult> prefixSearch(String key, int limit,
             BinTrie<List<String>> binTrie, Map<Long, List<Long>> modelIdToDataSetIds,
             Set<Long> detectDataSetIds) {
-        Set<Long> modelIdOrDataSetIds =
-                findModelIdOrDataSetIds(modelIdToDataSetIds, detectDataSetIds);
-        Set<Map.Entry<String, List<String>>> result = search(key, binTrie, modelIdOrDataSetIds);
-        List<HanlpMapResult> hanlpMapResults = result.stream().map(entry -> {
-            String name = entry.getKey().replace("#", " ");
-            double similarity = EditDistanceUtils.getSimilarity(name, key);
-            return new HanlpMapResult(name, entry.getValue(), key, similarity);
-        }).sorted((a, b) -> -(b.getName().length() - a.getName().length()))
-                .collect(Collectors.toList());
-        return transformAndFilterByDataSet(hanlpMapResults, modelIdToDataSetIds, detectDataSetIds,
-                limit);
+        LOCK.readLock().lock();
+        try {
+            Set<Long> modelIdOrDataSetIds =
+                    findModelIdOrDataSetIds(modelIdToDataSetIds, detectDataSetIds);
+            Set<Map.Entry<String, List<String>>> result = search(key, binTrie, modelIdOrDataSetIds);
+            List<HanlpMapResult> hanlpMapResults = result.stream().map(entry -> {
+                String name = entry.getKey().replace("#", " ");
+                double similarity = EditDistanceUtils.getSimilarity(name, key);
+                return new HanlpMapResult(name, entry.getValue(), key, similarity);
+            }).sorted((a, b) -> -(b.getName().length() - a.getName().length()))
+                    .collect(Collectors.toList());
+            return transformAndFilterByDataSet(hanlpMapResults, modelIdToDataSetIds,
+                    detectDataSetIds, limit);
+        } finally {
+            LOCK.readLock().unlock();
+        }
     }
 
     /**
@@ -74,31 +86,41 @@ public class SearchService {
      */
     public static List<HanlpMapResult> suffixSearch(String key, int limit,
             Map<Long, List<Long>> modelIdToDataSetIds, Set<Long> detectDataSetIds) {
-        return suffixSearch(key, limit, suffixTrie, modelIdToDataSetIds, detectDataSetIds);
+        LOCK.readLock().lock();
+        try {
+            return suffixSearch(key, limit, suffixTrie, modelIdToDataSetIds, detectDataSetIds);
+        } finally {
+            LOCK.readLock().unlock();
+        }
     }
 
     public static List<HanlpMapResult> suffixSearch(String key, int limit,
             BinTrie<List<String>> binTrie, Map<Long, List<Long>> modelIdToDataSetIds,
             Set<Long> detectDataSetIds) {
-        String reverseDetectSegment = StringUtils.reverse(key);
-        Set<Long> modelIdOrDataSetIds =
-                findModelIdOrDataSetIds(modelIdToDataSetIds, detectDataSetIds);
+        LOCK.readLock().lock();
+        try {
+            String reverseDetectSegment = StringUtils.reverse(key);
+            Set<Long> modelIdOrDataSetIds =
+                    findModelIdOrDataSetIds(modelIdToDataSetIds, detectDataSetIds);
 
-        Set<Map.Entry<String, List<String>>> result =
-                search(reverseDetectSegment, binTrie, modelIdOrDataSetIds);
-        List<HanlpMapResult> hanlpMapResults = result.stream().map(entry -> {
-            String name = entry.getKey().replace("#", " ");
-            List<String> natures = entry.getValue().stream()
-                    .map(nature -> nature.replaceAll(DictWordType.SUFFIX.getType(), ""))
+            Set<Map.Entry<String, List<String>>> result =
+                    search(reverseDetectSegment, binTrie, modelIdOrDataSetIds);
+            List<HanlpMapResult> hanlpMapResults = result.stream().map(entry -> {
+                String name = entry.getKey().replace("#", " ");
+                List<String> natures = entry.getValue().stream()
+                        .map(nature -> nature.replaceAll(DictWordType.SUFFIX.getType(), ""))
+                        .collect(Collectors.toList());
+
+                name = StringUtils.reverse(name);
+                double similarity = EditDistanceUtils.getSimilarity(name, key);
+                return new HanlpMapResult(name, natures, key, similarity);
+            }).sorted((a, b) -> -(b.getName().length() - a.getName().length()))
                     .collect(Collectors.toList());
-
-            name = StringUtils.reverse(name);
-            double similarity = EditDistanceUtils.getSimilarity(name, key);
-            return new HanlpMapResult(name, natures, key, similarity);
-        }).sorted((a, b) -> -(b.getName().length() - a.getName().length()))
-                .collect(Collectors.toList());
-        return transformAndFilterByDataSet(hanlpMapResults, modelIdToDataSetIds, detectDataSetIds,
-                limit);
+            return transformAndFilterByDataSet(hanlpMapResults, modelIdToDataSetIds,
+                    detectDataSetIds, limit);
+        } finally {
+            LOCK.readLock().unlock();
+        }
     }
 
     private static List<HanlpMapResult> transformAndFilterByDataSet(
@@ -150,19 +172,56 @@ public class SearchService {
 
     public static void clear() {
         log.debug("clear all trie");
-        trie = new BinTrie<>();
-        suffixTrie = new BinTrie<>();
+        LOCK.writeLock().lock();
+        try {
+            trie = new BinTrie<>();
+            suffixTrie = new BinTrie<>();
+        } finally {
+            LOCK.writeLock().unlock();
+        }
+    }
+
+    public static void clearSuffix() {
+        log.debug("clear suffix trie");
+        LOCK.writeLock().lock();
+        try {
+            suffixTrie = new BinTrie<>();
+        } finally {
+            LOCK.writeLock().unlock();
+        }
+    }
+
+    public static void replaceTrie(BinTrie<List<String>> newTrie) {
+        LOCK.writeLock().lock();
+        try {
+            trie = Objects.nonNull(newTrie) ? newTrie : new BinTrie<>();
+        } finally {
+            LOCK.writeLock().unlock();
+        }
     }
 
     public static void put(String key, CoreDictionary.Attribute attribute) {
-        trie.put(key, getValue(attribute.nature));
+        LOCK.writeLock().lock();
+        try {
+            put(trie, key, attribute);
+        } finally {
+            LOCK.writeLock().unlock();
+        }
+    }
+
+    public static void put(BinTrie<List<String>> targetTrie, String key,
+            CoreDictionary.Attribute attribute) {
+        if (Objects.isNull(targetTrie) || Objects.isNull(key) || Objects.isNull(attribute)) {
+            return;
+        }
+        targetTrie.put(key, getValue(attribute.nature));
     }
 
     public static void loadSuffix(List<DictWord> suffixes) {
         if (CollectionUtils.isEmpty(suffixes)) {
             return;
         }
-        TreeMap<String, CoreDictionary.Attribute> map = new TreeMap();
+        TreeMap<String, CoreDictionary.Attribute> map = new TreeMap<>();
         for (DictWord suffix : suffixes) {
             CoreDictionary.Attribute attributeNew = suffix.getNatureWithFrequency() == null
                     ? new CoreDictionary.Attribute(Nature.nz, 1)
@@ -173,14 +232,25 @@ public class SearchService {
             }
             map.put(suffix.getWord(), attributeNew);
         }
-        for (Map.Entry<String, CoreDictionary.Attribute> stringAttributeEntry : map.entrySet()) {
-            putSuffix(stringAttributeEntry.getKey(), stringAttributeEntry.getValue());
+        LOCK.writeLock().lock();
+        try {
+            for (Map.Entry<String, CoreDictionary.Attribute> stringAttributeEntry : map.entrySet()) {
+                suffixTrie.put(stringAttributeEntry.getKey(),
+                        getValue(stringAttributeEntry.getValue().nature));
+            }
+        } finally {
+            LOCK.writeLock().unlock();
         }
     }
 
     public static void putSuffix(String key, CoreDictionary.Attribute attribute) {
-        Nature[] nature = attribute.nature;
-        suffixTrie.put(key, getValue(nature));
+        LOCK.writeLock().lock();
+        try {
+            Nature[] nature = attribute.nature;
+            suffixTrie.put(key, getValue(nature));
+        } finally {
+            LOCK.writeLock().unlock();
+        }
     }
 
     private static List<String> getValue(Nature[] nature) {
@@ -188,13 +258,18 @@ public class SearchService {
     }
 
     public static void remove(DictWord dictWord, Nature[] natures) {
-        trie.remove(dictWord.getWord());
-        if (Objects.nonNull(natures) && natures.length > 0) {
-            trie.put(dictWord.getWord(), getValue(natures));
-        }
-        if (dictWord.getNature().contains(DictWordType.METRIC.getType())
-                || dictWord.getNature().contains(DictWordType.DIMENSION.getType())) {
-            suffixTrie.remove(dictWord.getWord());
+        LOCK.writeLock().lock();
+        try {
+            trie.remove(dictWord.getWord());
+            if (Objects.nonNull(natures) && natures.length > 0) {
+                trie.put(dictWord.getWord(), getValue(natures));
+            }
+            if (dictWord.getNature().contains(DictWordType.METRIC.getType())
+                    || dictWord.getNature().contains(DictWordType.DIMENSION.getType())) {
+                suffixTrie.remove(dictWord.getWord());
+            }
+        } finally {
+            LOCK.writeLock().unlock();
         }
     }
 

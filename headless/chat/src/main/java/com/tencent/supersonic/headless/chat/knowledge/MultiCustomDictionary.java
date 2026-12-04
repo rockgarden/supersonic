@@ -66,14 +66,20 @@ public class MultiCustomDictionary extends DynamicCustomDictionary {
     public static boolean load(String path, Nature defaultNature,
             TreeMap<String, CoreDictionary.Attribute> map,
             LinkedHashSet<Nature> customNatureCollector, boolean addToSuggeterTrie) {
-        try {
+        return load(path, defaultNature, map, customNatureCollector, addToSuggeterTrie, null);
+    }
+
+    public static boolean load(String path, Nature defaultNature,
+            TreeMap<String, CoreDictionary.Attribute> map,
+            LinkedHashSet<Nature> customNatureCollector, boolean addToSuggeterTrie,
+            BinTrie<List<String>> targetTrie) {
+        try (BufferedReader br =
+                new BufferedReader(new InputStreamReader(IOUtil.newInputStream(path), "UTF-8"))) {
             String splitter = "\\s";
             if (path.endsWith(".csv")) {
                 splitter = ",";
             }
 
-            BufferedReader br =
-                    new BufferedReader(new InputStreamReader(IOUtil.newInputStream(path), "UTF-8"));
             boolean firstLine = true;
 
             while (true) {
@@ -81,7 +87,6 @@ public class MultiCustomDictionary extends DynamicCustomDictionary {
                 do {
                     String line;
                     if ((line = br.readLine()) == null) {
-                        br.close();
                         return true;
                     }
 
@@ -137,7 +142,7 @@ public class MultiCustomDictionary extends DynamicCustomDictionary {
                     attribute = new CoreDictionary.Attribute(natureCount);
 
                     for (int i = 0; i < natureCount; ++i) {
-                        attribute.nature[i] = LexiconUtility.convertStringToNature(param[1 + 2 * i],
+                        attribute.nature[i] = convertStringToNatureSafely(param[1 + 2 * i],
                                 customNatureCollector);
                         attribute.frequency[i] = Integer.parseInt(param[2 + 2 * i]);
                         attribute.originals[i] = original;
@@ -151,17 +156,18 @@ public class MultiCustomDictionary extends DynamicCustomDictionary {
                 }
                 map.put(word, attribute);
                 if (addToSuggeterTrie) {
-                    SearchService.put(word, attribute);
+                    if (Objects.nonNull(targetTrie)) {
+                        SearchService.put(targetTrie, word, attribute);
+                    } else {
+                        SearchService.put(word, attribute);
+                    }
                 }
                 for (int i = 0; i < attribute.nature.length; i++) {
                     Nature nature = attribute.nature[i];
-                    PriorityBlockingQueue<Term> priorityQueue =
-                            NATURE_TO_VALUES.get(nature.toString());
-                    if (Objects.isNull(priorityQueue)) {
-                        priorityQueue = new PriorityBlockingQueue<>(MAX_SIZE,
-                                Comparator.comparingInt(Term::getFrequency).reversed());
-                        NATURE_TO_VALUES.put(nature.toString(), priorityQueue);
-                    }
+                    PriorityBlockingQueue<Term> priorityQueue = NATURE_TO_VALUES.computeIfAbsent(
+                            nature.toString(),
+                            k -> new PriorityBlockingQueue<>(MAX_SIZE,
+                                    Comparator.comparingInt(Term::getFrequency).reversed()));
                     Term term = new Term(word, nature);
                     term.setFrequency(attribute.frequency[i]);
                     if (!priorityQueue.contains(term) && priorityQueue.size() < MAX_SIZE) {
@@ -173,6 +179,17 @@ public class MultiCustomDictionary extends DynamicCustomDictionary {
             logger.severe("自定义词典" + path + "读取错误！" + var12);
             return false;
         }
+    }
+
+    static Nature convertStringToNatureSafely(String name,
+            LinkedHashSet<Nature> customNatureCollector) {
+        Nature nature = Nature.fromString(name);
+        if (nature == null) {
+            synchronized (Nature.class) {
+                nature = LexiconUtility.convertStringToNature(name, customNatureCollector);
+            }
+        }
+        return nature;
     }
 
     public boolean load(String... path) {
@@ -206,8 +223,9 @@ public class MultiCustomDictionary extends DynamicCustomDictionary {
         if (loadDat(mainPath, dat)) {
             return true;
         } else {
-            TreeMap<String, CoreDictionary.Attribute> map = new TreeMap();
-            LinkedHashSet customNatureCollector = new LinkedHashSet();
+            TreeMap<String, CoreDictionary.Attribute> map = new TreeMap<>();
+            LinkedHashSet<Nature> customNatureCollector = new LinkedHashSet<>();
+            BinTrie<List<String>> stagingTrie = addToSuggestTrie ? new BinTrie<>() : null;
 
             try {
                 for (String p : path) {
@@ -220,7 +238,7 @@ public class MultiCustomDictionary extends DynamicCustomDictionary {
                         p = file.getParent() + File.separator + fileName.substring(0, cut);
 
                         try {
-                            defaultNature = LexiconUtility.convertStringToNature(nature,
+                            defaultNature = convertStringToNatureSafely(nature,
                                     customNatureCollector);
                         } catch (Exception var16) {
                             logger.severe("配置文件【" + p + "】写错了！" + var16);
@@ -229,8 +247,8 @@ public class MultiCustomDictionary extends DynamicCustomDictionary {
                     }
 
                     logger.info("以默认词性[" + defaultNature + "]加载自定义词典" + p + "中……");
-                    boolean success =
-                            load(p, defaultNature, map, customNatureCollector, addToSuggestTrie);
+                    boolean success = load(p, defaultNature, map, customNatureCollector,
+                            addToSuggestTrie, stagingTrie);
                     if (!success) {
                         logger.warning("失败：" + p);
                     }
@@ -244,7 +262,7 @@ public class MultiCustomDictionary extends DynamicCustomDictionary {
                 logger.info("正在构建DoubleArrayTrie……");
                 dat.build(map);
                 if (addToSuggestTrie) {
-                    // SearchService.save();
+                    SearchService.replaceTrie(stagingTrie);
                 }
                 if (isCache) {
                     // 缓存成dat文件，下次加载会快很多
@@ -320,7 +338,7 @@ public class MultiCustomDictionary extends DynamicCustomDictionary {
                                 break;
                             }
 
-                            Nature.create(byteArray.nextString());
+                            convertStringToNatureSafely(byteArray.nextString(), null);
                         }
                     }
 
@@ -382,14 +400,19 @@ public class MultiCustomDictionary extends DynamicCustomDictionary {
         return word;
     }
 
-    public boolean reload() {
+    public synchronized boolean reload() {
         if (this.path != null && this.path.length != 0) {
             IOUtil.deleteFile(this.path[0] + ".bin");
-            Boolean loadCacheOk = this.loadDat(this.path[0], this.path, this.dat);
-            if (!loadCacheOk) {
-                return this.loadMainDictionary(this.path[0], this.path, this.dat, true,
-                        addToSuggesterTrie);
+            DoubleArrayTrie<CoreDictionary.Attribute> newDat = new DoubleArrayTrie<>();
+            boolean loadCacheOk = loadDat(this.path[0], this.path, newDat);
+            boolean loaded = loadCacheOk
+                    || loadMainDictionary(this.path[0], this.path, newDat, true,
+                            addToSuggesterTrie);
+            if (loaded) {
+                this.dat = newDat;
+                this.trie = null;
             }
+            return loaded;
         }
         return false;
     }
