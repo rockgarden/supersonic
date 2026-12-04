@@ -10,8 +10,11 @@ import com.tencent.supersonic.headless.api.pojo.request.QueryNLReq;
 import com.tencent.supersonic.headless.api.pojo.response.MapResp;
 import lombok.Data;
 
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Objects;
 import java.util.List;
+import java.util.Set;
 
 @Data
 public class ParseContext {
@@ -26,6 +29,8 @@ public class ParseContext {
     private MapResp intentMapResp;
     /** 产出 intentMapResp 时对应的查询文本（用于校验复用一致性） */
     private String intentMapQueryText;
+    /** 产出 intentMapResp 时对应的授权数据集范围（用于校验复用一致性） */
+    private Set<Long> intentMapDataSetIds;
     /** 意图节点内部已完成多轮改写，防止已有流程重复调用 rewriteMultiTurn */
     private boolean skipRewriteMultiTurn;
     /** 文本改写仅供解析链使用；原始请求用于展示、审计和执行校验。 */
@@ -47,6 +52,30 @@ public class ParseContext {
     public ParseContext(ChatParseReq request, ChatParseResp response) {
         this.request = request;
         this.response = response;
+    }
+
+    public void cacheIntentMap(MapResp mapResp, String queryText, Set<Long> dataSetIds) {
+        this.intentMapResp = mapResp;
+        this.intentMapQueryText = queryText;
+        this.intentMapDataSetIds = dataSetIds == null
+                ? Collections.emptySet() : new HashSet<>(dataSetIds);
+    }
+
+    public void clearIntentMapCache() {
+        this.intentMapResp = null;
+        this.intentMapQueryText = null;
+        this.intentMapDataSetIds = null;
+    }
+
+    public boolean matchesIntentMapCache(String queryText, Set<Long> dataSetIds) {
+        if (intentMapResp == null || !Objects.equals(intentMapQueryText, queryText)) {
+            return false;
+        }
+        if (intentMapDataSetIds == null) {
+            return true;
+        }
+        Set<Long> normalized = dataSetIds == null ? Collections.emptySet() : dataSetIds;
+        return Objects.equals(intentMapDataSetIds, normalized);
     }
 
     public String resolveEffectiveQueryText() {

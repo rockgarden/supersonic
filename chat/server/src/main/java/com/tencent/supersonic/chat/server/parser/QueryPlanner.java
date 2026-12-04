@@ -894,8 +894,7 @@ class QueryPlanner {
         mergedMapResp.setDataSetRecallFailed(mergedCandidates.isEmpty() && anyRecallFailed);
         mergedMapResp.setNoMatchingDataSet(
                 mergedCandidates.isEmpty() && !anyRecallFailed && allNoMatch);
-        parseContext.setIntentMapResp(mergedMapResp);
-        parseContext.setIntentMapQueryText(queryNLReq.getQueryText());
+        parseContext.cacheIntentMap(mergedMapResp, queryNLReq.getQueryText(), allowedDataSetIds);
         result.setUncertain(result.isUncertain() || anyRecallFailed);
 
         boolean multiDataSetScope = mergedCandidates.size() > 1;
@@ -973,6 +972,40 @@ class QueryPlanner {
                 + ":" + StringUtils.defaultString(match.getWord());
     }
 
+    private static boolean hasValidModelConfig(ChatModelConfig modelConfig) {
+        return modelConfig != null
+                && StringUtils.isNotBlank(modelConfig.getProvider())
+                && StringUtils.isNotBlank(modelConfig.getBaseUrl())
+                && StringUtils.isNotBlank(modelConfig.getModelName());
+    }
+
+    private static ChatModelConfig boundedModelConfig(ChatModelConfig source, long maxTimeoutSeconds) {
+        if (source == null || source.getTimeOut() == null || source.getTimeOut() <= 0) {
+            return null;
+        }
+        ChatModelConfig bounded = new ChatModelConfig();
+        BeanUtils.copyProperties(source, bounded);
+        bounded.setTimeOut(Math.min(source.getTimeOut(), maxTimeoutSeconds));
+        return bounded;
+    }
+
+    private static void attachSingleMatchedParse(ParseContext parseContext, MapResp mapResp,
+            DataSetCandidateInfo singleCandidate) {
+        List<SchemaElementMatch> matchedElements = mapResp.getMapInfo() != null
+                ? mapResp.getMapInfo().getMatchedElements(singleCandidate.getDataSetId())
+                : null;
+        if (CollectionUtils.isEmpty(matchedElements)) {
+            matchedElements = singleCandidate.getElementMatches();
+        }
+        if (CollectionUtils.isNotEmpty(matchedElements)) {
+            SemanticParseInfo matchedParse = new SemanticParseInfo();
+            matchedParse.setDataSet(singleCandidate.getDataSetSchema().getDataSet());
+            matchedParse.setElementMatches(new ArrayList<>(matchedElements));
+            matchedParse.setScore(singleCandidate.getScore());
+            parseContext.setDecomposeMatchedParse(matchedParse);
+        }
+    }
+
     static boolean checkDecomposeNecessity(NL2SQLParser parser, ParseContext parseContext, ChatApp decomposeApp,
             ChatModelConfig modelConfig, String question, List<DataSetCandidateInfo> candidates) {
         String necessityPrompt = null;
@@ -983,12 +1016,10 @@ class QueryPlanner {
                     && StringUtils.isNotBlank(necessityApp.getPrompt())) {
                 necessityPrompt = necessityApp.getPrompt();
             }
-            if (isPlannerEnabled(parseContext.getAgent()) && necessityApp != null
-                    && necessityApp.isEnable() && necessityApp.getChatModelId() != null) {
+            if (necessityApp != null && necessityApp.isEnable()
+                    && necessityApp.getChatModelId() != null) {
                 modelConfig = necessityApp.getChatModelConfig();
-                if (modelConfig == null || StringUtils.isBlank(modelConfig.getProvider())
-                        || StringUtils.isBlank(modelConfig.getBaseUrl())
-                        || StringUtils.isBlank(modelConfig.getModelName())) {
+                if (!hasValidModelConfig(modelConfig)) {
                     LOGGER.warn("QUERY_DECOMPOSE necessity model configuration is incomplete");
                     return true;
                 }
@@ -1005,22 +1036,21 @@ class QueryPlanner {
                     prompt.text().length());
             return true;
         }
-        ChatModelConfig boundedModelConfig = new ChatModelConfig();
-        BeanUtils.copyProperties(modelConfig, boundedModelConfig);
-        Long timeout = boundedModelConfig.getTimeOut();
-        if (timeout == null || timeout <= 0) {
+        ChatModelConfig boundedModelConfig = boundedModelConfig(
+                modelConfig, NL2SQLParser.MAX_DECOMPOSE_NECESSITY_TIMEOUT_SECONDS);
+        if (boundedModelConfig == null) {
             LOGGER.warn("QUERY_DECOMPOSE necessity model timeout is missing, proceed to plan");
             return true;
         }
-        boundedModelConfig.setTimeOut(Math.min(timeout, NL2SQLParser.MAX_DECOMPOSE_NECESSITY_TIMEOUT_SECONDS));
         ChatLanguageModel model = ModelProvider.getChatModel(boundedModelConfig);
+        long startTime = System.currentTimeMillis();
         Response<AiMessage> response = model.generate(prompt.toUserMessage());
         String output = response == null || response.content() == null
                 ? null : response.content().text();
         KeyPipelineLogUtils.logTimedCall(PLANNER_LOG,
                 isPlannerEnabled(parseContext.getAgent())
                         ? "QUERY_PLANNER:NECESSITY" : "QUERY_DECOMPOSE_NECESSITY",
-                question, prompt.text(), output, System.currentTimeMillis());
+                question, prompt.text(), output, startTime);
         Boolean need = parseNecessityDecision(output);
         if (Boolean.FALSE.equals(need)) {
             if (hasMultipleQuestions(question)) {
@@ -1063,10 +1093,7 @@ class QueryPlanner {
 
         ChatApp decomposeApp = resolveStepApp(parseContext.getAgent(), NL2SQLParser.APP_KEY_QUERY_DECOMPOSE);
         ChatModelConfig modelConfig = decomposeApp.getChatModelConfig();
-        if (decomposeApp.getChatModelId() == null || modelConfig == null
-                || StringUtils.isBlank(modelConfig.getProvider())
-                || StringUtils.isBlank(modelConfig.getBaseUrl())
-                || StringUtils.isBlank(modelConfig.getModelName())) {
+        if (decomposeApp.getChatModelId() == null || !hasValidModelConfig(modelConfig)) {
             LOGGER.warn("QUERY_DECOMPOSE skipped: enabled app has incomplete model configuration");
             return false;
         }
@@ -1084,8 +1111,9 @@ class QueryPlanner {
             if (!parseContext.isSkipRewriteMultiTurn()) {
                 try {
                     parser.rewriteMultiTurn(parseContext, queryNLReq);
-                    if (!StringUtils.equals(queryNLReq.getQueryText(),
-                            parseContext.getRequest().getQueryText())) {
+                    if (StringUtils.isNotBlank(queryNLReq.getQueryText())
+                            && !StringUtils.equals(queryNLReq.getQueryText(),
+                                    parseContext.getRequest().getQueryText())) {
                         parseContext.setRewrittenQueryText(queryNLReq.getQueryText());
                     }
                 } finally {
@@ -1100,9 +1128,7 @@ class QueryPlanner {
 
             ChatLayerService chatLayerService = ContextUtils.getBean(ChatLayerService.class);
             MapResp mapResp;
-            if (parseContext.getIntentMapResp() != null
-                    && StringUtils.equals(parseContext.getIntentMapQueryText(),
-                            queryNLReq.getQueryText())) {
+            if (parseContext.matchesIntentMapCache(queryNLReq.getQueryText(), allowedDataSetIds)) {
                 mapResp = parseContext.getIntentMapResp();
                 LOGGER.info("QUERY_DECOMPOSE reusing INTENT_ANALYSIS mapping result");
             } else {
@@ -1148,24 +1174,20 @@ class QueryPlanner {
                             candidates.get(0), chatLayerService)) {
                         return true;
                     }
+                    attachSingleMatchedParse(parseContext, mapResp, candidates.get(0));
+                    LOGGER.warn("QUERY_DECOMPOSE single-dataset partial intent decomposition "
+                            + "did not complete; falling back with warning");
+                    return false;
+                }
+                if (partialUnsupportedIntent) {
+                    LOGGER.info("QUERY_DECOMPOSE skipped: partial intent has no usable single "
+                            + "non-fallback candidate (candidateCount={})", candidates.size());
+                    return false;
                 }
                 LOGGER.info("QUERY_DECOMPOSE skipped: candidate count {} is outside supported range",
                         candidates.size());
                 if (!candidates.isEmpty() && !candidates.get(0).isFallback()) {
-                    DataSetCandidateInfo singleCandidate = candidates.get(0);
-                    List<SchemaElementMatch> matchedElements = mapResp.getMapInfo() != null
-                            ? mapResp.getMapInfo().getMatchedElements(singleCandidate.getDataSetId())
-                            : null;
-                    if (CollectionUtils.isEmpty(matchedElements)) {
-                        matchedElements = singleCandidate.getElementMatches();
-                    }
-                    if (CollectionUtils.isNotEmpty(matchedElements)) {
-                        SemanticParseInfo matchedParse = new SemanticParseInfo();
-                        matchedParse.setDataSet(singleCandidate.getDataSetSchema().getDataSet());
-                        matchedParse.setElementMatches(new ArrayList<>(matchedElements));
-                        matchedParse.setScore(singleCandidate.getScore());
-                        parseContext.setDecomposeMatchedParse(matchedParse);
-                    }
+                    attachSingleMatchedParse(parseContext, mapResp, candidates.get(0));
                     singleNeedsPlan = parser.checkDecomposeNecessity(parseContext, decomposeApp,
                             modelConfig, queryNLReq.getQueryText(), candidates);
                     if (!singleNeedsPlan) {
@@ -1206,22 +1228,21 @@ class QueryPlanner {
                 LOGGER.warn("QUERY_DECOMPOSE skipped: prompt exceeds the input limit");
                 return false;
             }
-            ChatModelConfig boundedModelConfig = new ChatModelConfig();
-            BeanUtils.copyProperties(modelConfig, boundedModelConfig);
-            Long timeout = boundedModelConfig.getTimeOut();
-            if (timeout == null || timeout <= 0) {
+            ChatModelConfig boundedModelConfig = boundedModelConfig(
+                    modelConfig, NL2SQLParser.MAX_DECOMPOSE_TIMEOUT_SECONDS);
+            if (boundedModelConfig == null) {
                 LOGGER.warn("QUERY_DECOMPOSE skipped: model timeout is missing or invalid");
                 return false;
             }
-            boundedModelConfig.setTimeOut(Math.min(timeout, NL2SQLParser.MAX_DECOMPOSE_TIMEOUT_SECONDS));
             ChatLanguageModel model = ModelProvider.getChatModel(boundedModelConfig);
+            long startTime = System.currentTimeMillis();
             Response<AiMessage> response = model.generate(prompt.toUserMessage());
             String output = response == null || response.content() == null
                     ? null : response.content().text();
             KeyPipelineLogUtils.logTimedCall(PLANNER_LOG,
                     isPlannerEnabled(parseContext.getAgent())
                             ? "QUERY_PLANNER:DECOMPOSE" : "QUERY_DECOMPOSE",
-                    queryNLReq.getQueryText(), prompt.text(), output, System.currentTimeMillis());
+                    queryNLReq.getQueryText(), prompt.text(), output, startTime);
             if (output == null || output.length() > NL2SQLParser.MAX_DECOMPOSE_PROMPT_LENGTH) {
                 LOGGER.warn("QUERY_DECOMPOSE rejected model output because it is empty or oversized");
                 return false;
@@ -1282,10 +1303,7 @@ class QueryPlanner {
         }
         ChatApp intentApp = resolveStepApp(parseContext.getAgent(), NL2SQLParser.APP_KEY_INTENT_ANALYSIS);
         ChatModelConfig modelConfig = intentApp.getChatModelConfig();
-        if (intentApp.getChatModelId() == null || modelConfig == null
-                || StringUtils.isBlank(modelConfig.getProvider())
-                || StringUtils.isBlank(modelConfig.getBaseUrl())
-                || StringUtils.isBlank(modelConfig.getModelName())) {
+        if (intentApp.getChatModelId() == null || !hasValidModelConfig(modelConfig)) {
             LOGGER.warn("INTENT_ANALYSIS skipped: enabled app has incomplete model configuration");
             parser.markIntentUncertain(parseContext);
             return false;
@@ -1305,16 +1323,13 @@ class QueryPlanner {
 
             String instruction = StringUtils.defaultIfBlank(intentApp.getPrompt(),
                     NL2SQLParser.INTENT_ANALYSIS_INSTRUCTION);
-            ChatModelConfig boundedModelConfig = new ChatModelConfig();
-            BeanUtils.copyProperties(modelConfig, boundedModelConfig);
-            Long timeout = boundedModelConfig.getTimeOut();
-            if (timeout == null || timeout <= 0) {
+            ChatModelConfig boundedModelConfig = boundedModelConfig(
+                    modelConfig, NL2SQLParser.MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS);
+            if (boundedModelConfig == null) {
                 LOGGER.warn("INTENT_ANALYSIS skipped: model timeout is missing or invalid");
                 parser.markIntentUncertain(parseContext);
                 return false;
             }
-            boundedModelConfig.setTimeOut(
-                    Math.min(timeout, NL2SQLParser.MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS));
             ChatLanguageModel model = ModelProvider.getChatModel(boundedModelConfig);
             String intentLogTag = isPlannerEnabled(parseContext.getAgent())
                     ? "QUERY_PLANNER:INTENT" : "INTENT_ANALYSIS";
@@ -1329,40 +1344,41 @@ class QueryPlanner {
                         && !StringUtils.equals(rewritten, question)) {
                     parseContext.setRewrittenQueryText(rewritten);
                     queryNLReq.setQueryText(rewritten);
-                    parseContext.setIntentMapResp(null);
-                    parseContext.setIntentMapQueryText(null);
+                    parseContext.clearIntentMapCache();
                     question = rewritten;
                     result = parser.analyzeIntent(model, instruction, question, intentLogTag);
                 }
             }
-            if (result.getIntent() != IntentDecision.IntentType.NON_DATA_QUERY) {
-                ChatLayerService chatLayerService = ContextUtils.getBean(ChatLayerService.class);
+            if (result.getIntent() == IntentDecision.IntentType.DATA_QUERY
+                    && CollectionUtils.isNotEmpty(result.getRequirements())) {
                 List<IntentDecision.Requirement> requirements = result.getRequirements();
-                if (requirements.size() > 1 && requirements.size() <= NL2SQLParser.MAX_DECOMPOSE_SUBQUESTIONS) {
-                    parser.evaluateMultiRequirementCoverage(parseContext, queryNLReq,
-                            allowedDataSetIds, result, chatLayerService);
+                if (requirements.size() > NL2SQLParser.MAX_DECOMPOSE_SUBQUESTIONS) {
+                    result.setUncertain(true);
                 } else {
-                    if (requirements.size() > NL2SQLParser.MAX_DECOMPOSE_SUBQUESTIONS) {
-                        result.setUncertain(true);
+                    ChatLayerService chatLayerService = ContextUtils.getBean(ChatLayerService.class);
+                    if (requirements.size() > 1) {
+                        parser.evaluateMultiRequirementCoverage(parseContext, queryNLReq,
+                                allowedDataSetIds, result, chatLayerService);
+                    } else {
+                        MapResp mapResp = parseContext.matchesIntentMapCache(
+                                question, allowedDataSetIds)
+                                ? parseContext.getIntentMapResp() : null;
+                        if (mapResp == null) {
+                            mapResp = chatLayerService.map(queryNLReq);
+                        }
+                        parseContext.cacheIntentMap(mapResp, queryNLReq.getQueryText(),
+                                allowedDataSetIds);
+                        List<DataSetCandidateInfo> candidates =
+                                filterCoverageCandidates(mapResp.getDataSetCandidates(),
+                                        allowedDataSetIds, mapResp.isDataSetRecallFailed(), result);
+                        result.setCoverages(judgeCoverage(requirements,
+                                candidates, mapResp.isDataSetRecallFailed(), allowedDataSetIds));
                     }
-                    MapResp mapResp = requirements.size() == 1
-                            && StringUtils.equals(parseContext.getIntentMapQueryText(), question)
-                            ? parseContext.getIntentMapResp() : null;
-                    if (mapResp == null) {
-                        mapResp = chatLayerService.map(queryNLReq);
-                    }
-                    parseContext.setIntentMapResp(mapResp);
-                    parseContext.setIntentMapQueryText(queryNLReq.getQueryText());
-                    List<DataSetCandidateInfo> candidates =
-                            filterCoverageCandidates(mapResp.getDataSetCandidates(),
-                                    allowedDataSetIds, mapResp.isDataSetRecallFailed(), result);
-                    result.setCoverages(judgeCoverage(requirements,
-                            candidates, mapResp.isDataSetRecallFailed(), allowedDataSetIds));
+                    result.setUncertain(result.isUncertain()
+                            || result.getCoverages().stream()
+                                    .anyMatch(coverage -> coverage.getState()
+                                            == IntentDecision.CoverageState.UNCERTAIN));
                 }
-                result.setUncertain(result.isUncertain()
-                        || result.getCoverages().stream()
-                                .anyMatch(coverage -> coverage.getState()
-                                        == IntentDecision.CoverageState.UNCERTAIN));
             }
             parseContext.setIntentResult(result);
             IntentDecision.BizStatus bizStatus = toBizStatus(result);
@@ -1394,9 +1410,12 @@ class QueryPlanner {
             }
             if (!intercept) {
                 parseContext.setSuppressBusinessRejection(true);
-                if (bizStatus == IntentDecision.BizStatus.OUT_OF_SCOPE
-                        && parseContext.getIntentMapResp() != null
-                        && parseContext.getIntentMapResp().isNoMatchingDataSet()) {
+                MapResp intentMapResp = parseContext.getIntentMapResp();
+                boolean genuinelyNoMatch = intentMapResp != null
+                        && !intentMapResp.isDataSetRecallFailed()
+                        && (intentMapResp.isNoMatchingDataSet()
+                                || CollectionUtils.isEmpty(intentMapResp.getDataSetCandidates()));
+                if (bizStatus == IntentDecision.BizStatus.OUT_OF_SCOPE && genuinelyNoMatch) {
                     parseContext.setNoMatchingDataSet(true);
                 }
                 LOGGER.warn("INTENT_ANALYSIS would block (bizStatus={}) but interception is "
@@ -1472,7 +1491,7 @@ class QueryPlanner {
             if (context.getIntentResult() != null) {
                 plan.setRequirements(context.getIntentResult().getRequirements());
                 plan.setRequirementCoverages(context.getIntentResult().getCoverages());
-                plan.setBlocked(context.getIntentResult().isBlocked());
+                plan.setBlocked(plan.isBlocked() || context.getIntentResult().isBlocked());
             }
             IntentDecision.BizStatus detected = context.getResponse().getBizStatus();
             if (context.getIntentResult() != null && context.getIntentResult().isBlocked()) {

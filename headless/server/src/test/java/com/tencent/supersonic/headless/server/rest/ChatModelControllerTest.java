@@ -26,7 +26,25 @@ public class ChatModelControllerTest {
         assertEquals("prompt", app.get("prompt"));
         assertEquals(true, app.get("enable"));
         assertEquals(3, app.get("chatModelId"));
+        assertFalse(app.containsKey("intercept"));
         assertFalse(app.containsKey("version"));
         assertFalse(app.containsKey("status"));
+    }
+
+    @Test
+    public void mutatingReturnedAppsDoesNotPolluteChatAppManagerTemplates() {
+        String appKey = "PLANNER_TEMPLATE_ISOLATION_TEST";
+        ChatAppManager.register(appKey, ChatApp.builder().name("planner").description("desc")
+                .enable(false).intercept(false).appModule(AppModule.CHAT).build());
+
+        Map<String, ChatApp> copy = ChatAppManager.getAllApps(AppModule.CHAT);
+        copy.get(appKey).setEnable(true);
+        copy.get(appKey).setIntercept(true);
+        copy.get(appKey).setChatModelId(99);
+
+        Map<String, Object> app = new ChatModelController().getChatAppList().get(appKey);
+        assertEquals(false, app.get("enable"));
+        assertEquals(false, app.get("intercept"));
+        assertFalse(app.containsKey("chatModelId"));
     }
 }

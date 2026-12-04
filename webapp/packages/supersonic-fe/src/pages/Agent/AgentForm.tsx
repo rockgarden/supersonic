@@ -773,7 +773,19 @@ const AgentForm: React.FC<Props> = ({
                       label="应用模型"
                       tooltip={item.description}
                     >
-                      <Select placeholder="" options={llmConfigListOptions} />
+                      <Select
+                        allowClear={['INTENT_ANALYSIS', 'QUERY_DECOMPOSE', 'QUERY_DECOMPOSE_NECESSITY'].includes(
+                          String(item.value),
+                        )}
+                        placeholder={
+                          ['INTENT_ANALYSIS', 'QUERY_DECOMPOSE', 'QUERY_DECOMPOSE_NECESSITY'].includes(
+                            String(item.value),
+                          )
+                            ? '留空时继承主规划/拆解模型'
+                            : ''
+                        }
+                        options={llmConfigListOptions}
+                      />
                     </FormItem>
                     {item.value !== 'QUERY_PLANNER' && (
                       <FormItem

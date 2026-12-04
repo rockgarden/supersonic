@@ -8,14 +8,31 @@ import com.tencent.supersonic.chat.server.pojo.ParseContext;
 import com.tencent.supersonic.chat.server.agent.Agent;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
+import com.tencent.supersonic.headless.api.pojo.DataSetCandidateInfo;
+import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
+import com.tencent.supersonic.headless.api.pojo.SchemaElement;
+import com.tencent.supersonic.headless.api.pojo.SchemaMapInfo;
 import com.tencent.supersonic.headless.api.pojo.SubQuestion;
 import com.tencent.supersonic.headless.api.pojo.request.QueryNLReq;
+import com.tencent.supersonic.headless.api.pojo.response.MapResp;
+import com.tencent.supersonic.common.langchain4j.provider.ModelProvider;
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.model.chat.ChatLanguageModel;
+import dev.langchain4j.model.output.Response;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 
 class QueryPlannerTest {
     @Test
@@ -104,5 +121,80 @@ class QueryPlannerTest {
         assertEquals("custom {{question}}", effective.getPrompt());
         main.setEnable(false);
         assertSame(intent, QueryPlanner.resolveStepApp(agent, QueryNLReq.APP_KEY_INTENT_ANALYSIS));
+    }
+
+    @Test
+    void preservesBlockedTrueWhenDecompositionRejectsAfterNonBlockedIntent() {
+        ParseContext context = new ParseContext(ChatParseReq.builder()
+                .queryText("question").build(), new ChatParseResp(1L));
+        context.setAgentEnabled(true);
+        QueryPlan plan = new QueryPlanner(c -> {
+            IntentDecision.IntentAnalysisResult intentResult =
+                    new IntentDecision.IntentAnalysisResult();
+            intentResult.setIntent(IntentDecision.IntentType.DATA_QUERY);
+            intentResult.setBlocked(false);
+            c.setIntentResult(intentResult);
+            return false;
+        }, c -> {
+            c.getResponse().setBizStatus(IntentDecision.BizStatus.OUT_OF_SCOPE);
+            return true;
+        }).plan(context);
+        assertEquals(QueryPlan.PlanType.OUT_OF_SCOPE, plan.getType());
+        assertTrue(plan.isIntercepted());
+        assertTrue(plan.isBlocked());
+        assertEquals(IntentDecision.BizStatus.OUT_OF_SCOPE, plan.getDetectedBizStatus());
+    }
+
+    @Test
+    void intentMapCacheValidatesBothQueryTextAndAuthorizedDataSetIds() {
+        ParseContext context = new ParseContext(ChatParseReq.builder()
+                .queryText("查营收").build(), new ChatParseResp(1L));
+        MapResp mapResp = new MapResp("查营收", new SchemaMapInfo(), Collections.emptyList());
+        context.cacheIntentMap(mapResp, "查营收", new HashSet<>(Arrays.asList(10L, 20L)));
+        assertTrue(context.matchesIntentMapCache("查营收", new HashSet<>(Arrays.asList(20L, 10L))));
+        assertFalse(context.matchesIntentMapCache("查利润", new HashSet<>(Arrays.asList(10L, 20L))));
+        assertFalse(context.matchesIntentMapCache("查营收", Collections.singleton(10L)));
+    }
+
+    @Test
+    void necessityStepHonorsExplicitModelOverrideInLegacyMode() {
+        ChatModelConfig decomposeModel = ChatModelConfig.builder().provider("test")
+                .baseUrl("http://localhost").modelName("decompose-model").timeOut(10L).build();
+        ChatModelConfig necessityModel = ChatModelConfig.builder().provider("test")
+                .baseUrl("http://localhost").modelName("necessity-model").timeOut(10L).build();
+        Map<String, ChatApp> config = new HashMap<>();
+        config.put(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE, ChatApp.builder().enable(true)
+                .chatModelId(1).chatModelConfig(decomposeModel).build());
+        config.put(NL2SQLParser.APP_KEY_DECOMPOSE_NECESSITY, ChatApp.builder().enable(true)
+                .chatModelId(2).chatModelConfig(necessityModel).build());
+        Agent agent = new Agent();
+        agent.setChatAppConfig(config);
+        ParseContext context = new ParseContext(ChatParseReq.builder()
+                .queryText("查营收").build(), new ChatParseResp(1L));
+        context.setAgent(agent);
+
+        DataSetCandidateInfo candidate = new DataSetCandidateInfo();
+        candidate.setDataSetId(10L);
+        candidate.setDataSetName("企业");
+        candidate.setScore(90);
+        DataSetSchema schema = new DataSetSchema();
+        schema.setDataSet(SchemaElement.builder().id(10L).dataSetId(10L).name("企业").build());
+        candidate.setDataSetSchema(schema);
+
+        ChatLanguageModel mockModel = mock(ChatLanguageModel.class);
+        when(mockModel.generate(any(UserMessage.class))).thenReturn(
+                Response.from(AiMessage.from("{\"needs_decompose\":false}")));
+        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenAnswer(invocation -> {
+                        ChatModelConfig actual = invocation.getArgument(0);
+                        assertEquals("necessity-model", actual.getModelName());
+                        return mockModel;
+                    });
+            boolean need = QueryPlanner.checkDecomposeNecessity(new NL2SQLParser(), context,
+                    config.get(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE), decomposeModel, "查营收",
+                    Collections.singletonList(candidate));
+            assertFalse(need);
+        }
     }
 }

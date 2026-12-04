@@ -599,7 +599,13 @@ class AgentDataSetMapperTest {
                 assertEquals("response", new AgentDataSetMapper().callLLM("{{question}}",
                         Collections.singletonMap("question", "query"), new ChatQueryContext(request)));
             }
-            provider.verify(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)), times(2));
+            QueryNLReq ordinaryRouting = new QueryNLReq();
+            ordinaryRouting.setChatAppConfig(Collections.singletonMap(QueryNLReq.APP_KEY_QUERY_PLANNER,
+                    ChatApp.builder().enable(true).chatModelId(1).chatModelConfig(config).build()));
+            assertEquals("response", new AgentDataSetMapper().callLLM("{{question}}",
+                    Collections.singletonMap("question", "query"),
+                    new ChatQueryContext(ordinaryRouting)));
+            provider.verify(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)), times(3));
             provider.verifyNoMoreInteractions();
         }
     }

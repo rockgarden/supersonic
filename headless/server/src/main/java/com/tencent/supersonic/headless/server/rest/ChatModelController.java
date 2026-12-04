@@ -75,6 +75,9 @@ public class ChatModelController {
                 values.put("prompt", app.getPrompt());
             }
             values.put("enable", app.isEnable());
+            if (app.getIntercept() != null) {
+                values.put("intercept", app.getIntercept());
+            }
             if (app.getChatModelId() != null) {
                 values.put("chatModelId", app.getChatModelId());
             }

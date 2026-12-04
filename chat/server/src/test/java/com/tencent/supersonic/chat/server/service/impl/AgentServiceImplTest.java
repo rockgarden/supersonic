@@ -67,6 +67,36 @@ public class AgentServiceImplTest {
         assertTrue(query.getValue().getSqlSegment().contains("status"));
     }
 
+    @Test
+    public void convertOverlaysQueryPlannerVersionWithoutEnablingLegacyApps() throws Exception {
+        ChatAppConfigDO activePlanner = new ChatAppConfigDO();
+        activePlanner.setAppKey("QUERY_PLANNER");
+        activePlanner.setStatus("active");
+        activePlanner.setVersion(1);
+        activePlanner.setPrompt(null);
+        activePlanner.setChatModelId(15L);
+        activePlanner.setEnable(true);
+        activePlanner.setIntercept(true);
+        ChatAppConfigMapper configMapper = Mockito.mock(ChatAppConfigMapper.class);
+        when(configMapper.selectList(any())).thenReturn(List.of(activePlanner));
+        AgentServiceImpl service = newService(configMapper);
+
+        AgentDO agentDO = new AgentDO();
+        agentDO.setId(8);
+        agentDO.setChatModelConfig("{\"INTENT_ANALYSIS\":{\"enable\":false,\"intercept\":false},"
+                + "\"QUERY_DECOMPOSE\":{\"enable\":false,\"chatModelId\":3}}");
+        Method convert = AgentServiceImpl.class.getDeclaredMethod("convert", AgentDO.class);
+        convert.setAccessible(true);
+        Agent agent = (Agent) convert.invoke(service, agentDO);
+
+        ChatApp planner = agent.getChatAppConfig().get("QUERY_PLANNER");
+        assertTrue(planner.isEnable());
+        assertEquals(Boolean.TRUE, planner.getIntercept());
+        assertEquals(Integer.valueOf(15), planner.getChatModelId());
+        assertFalse(agent.getChatAppConfig().get("INTENT_ANALYSIS").isEnable());
+        assertFalse(agent.getChatAppConfig().get("QUERY_DECOMPOSE").isEnable());
+    }
+
     private AgentServiceImpl newService(ChatAppConfigMapper configMapper) throws Exception {
         TableInfoHelper.initTableInfo(
                 new MapperBuilderAssistant(new MybatisConfiguration(), ""), ChatAppConfigDO.class);

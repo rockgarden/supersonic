@@ -403,6 +403,41 @@ class ChatQueryServiceImplTest {
     }
 
     @Test
+    void parseAndExecuteContinuesNormalExecutionForBypassedNonDataQuery() {
+        ChatManageService manageService = mock(ChatManageService.class);
+        AgentService agentService = mock(AgentService.class);
+        ChatQueryServiceImpl service = spy(new ChatQueryServiceImpl());
+        ReflectionTestUtils.setField(service, "chatManageService", manageService);
+        ReflectionTestUtils.setField(service, "agentService", agentService);
+        ChatQueryParser bypassParser = mock(ChatQueryParser.class);
+        when(bypassParser.accept(any(ParseContext.class))).thenReturn(true);
+        doAnswer(invocation -> {
+            ParseContext ctx = invocation.getArgument(0);
+            ctx.getResponse().setBizStatus(IntentDecision.BizStatus.NONE);
+            ctx.getResponse().setAgentIntro("我是数据查询助手");
+            SemanticParseInfo parse = new SemanticParseInfo();
+            parse.setId(1);
+            ctx.getResponse().setSelectedParses(Collections.singletonList(parse));
+            return null;
+        }).when(bypassParser).parse(any(ParseContext.class));
+        ReflectionTestUtils.setField(service, "chatQueryParsers",
+                Collections.singletonList(bypassParser));
+        ReflectionTestUtils.setField(service, "parseResultProcessors", Collections.emptyList());
+        when(agentService.getAgent(4)).thenReturn(new Agent());
+        QueryResult executed = new QueryResult();
+        executed.setQueryId(7L);
+        executed.setQueryState(QueryState.SUCCESS);
+        doAnswer(invocation -> executed).when(service).execute(any(ChatExecuteReq.class));
+
+        QueryResult result = service.parseAndExecute(request());
+
+        assertEquals(QueryState.SUCCESS, result.getQueryState());
+        verify(manageService, never()).saveQueryResult(any(ChatExecuteReq.class),
+                any(QueryResult.class));
+        verify(service).execute(any(ChatExecuteReq.class));
+    }
+
+    @Test
     void returnsBlockedResultForNonDataQueryWithoutExecuting() {
         ChatQueryServiceImpl executingService = spy(new ChatQueryServiceImpl());
         ChatParseResp parseResponse = new ChatParseResp(7L);

@@ -289,21 +289,28 @@ public class NL2SQLParser implements ChatQueryParser {
 
     @Override
     public void parse(ParseContext parseContext) {
-      if (parseContext.isAgentEnabled()) {
+      long planningStart = System.currentTimeMillis();
+      if (parseContext.isAgentEnabled() && parseContext.getAgent() != null) {
           QueryReqConverter.validateRequestDataSetId(parseContext.getRequest(),
                   parseContext.getAgent(), true);
           if (CollectionUtils.isEmpty(parseContext.getAgent().getDataSetIds(AgentToolType.DATASET))) {
-              if (isIntentInterceptForAgent(parseContext.getAgent(),
-                      resolveStepApp(parseContext.getAgent(), APP_KEY_INTENT_ANALYSIS))) {
+              boolean intercepted = isIntentInterceptForAgent(parseContext.getAgent(),
+                      resolveStepApp(parseContext.getAgent(), APP_KEY_INTENT_ANALYSIS));
+              if (intercepted) {
                   applyOutOfScopeRejection(parseContext);
               } else {
+                  parseContext.setNoMatchingDataSet(true);
                   parseContext.getResponse().setState(ParseResp.ParseState.FAILED);
                   parseContext.getResponse().setErrorMsg("未配置可查询的数据集。");
               }
+              keyPipelineLog.info("[QUERY_PLANNER] type={}, detectedBizStatus={}, intercepted={}, "
+                              + "subQuestionCount=0, costMs={}",
+                      intercepted ? QueryPlan.PlanType.OUT_OF_SCOPE : QueryPlan.PlanType.FALLBACK,
+                      IntentDecision.BizStatus.OUT_OF_SCOPE, intercepted,
+                      System.currentTimeMillis() - planningStart);
               return;
           }
       }
-      long planningStart = System.currentTimeMillis();
       QueryPlan plan = new QueryPlanner(this::tryIntentAnalysis, this::tryDecompose)
               .plan(parseContext);
       keyPipelineLog.info("[QUERY_PLANNER] type={}, detectedBizStatus={}, intercepted={}, "
@@ -320,9 +327,12 @@ public class NL2SQLParser implements ChatQueryParser {
                       plan.getSubQuestions(), ContextUtils.getBean(ChatLayerService.class));
           } catch (Exception e) {
               log.warn("Planned subquestions failed; falling back to ordinary parsing", e);
-              if (plan.getQueryRequest().getQueryFilters() != null
+              if (plan.getQueryRequest() != null
+                      && plan.getQueryRequest().getQueryFilters() != null
                       && CollectionUtils.isNotEmpty(
                               plan.getQueryRequest().getQueryFilters().getFilters())) {
+                  parseContext.setDecompositionWarning(null);
+                  parseContext.getResponse().setDecompositionWarning(null);
                   parseContext.getResponse().setState(ParseResp.ParseState.FAILED);
                   parseContext.getResponse().setDecompositionStatus("FAILED");
                   parseContext.getResponse().setErrorMsg("无法在子问题中安全应用筛选条件");
@@ -594,10 +604,11 @@ public class NL2SQLParser implements ChatQueryParser {
 
         Prompt prompt = PromptTemplate.from(chatApp.getPrompt()).apply(variables);
         ChatLanguageModel chatLanguageModel = ModelProvider.getChatModel(modelConfig);
+        long startTime = System.currentTimeMillis();
         Response<AiMessage> response = chatLanguageModel.generate(prompt.toUserMessage());
         String rewrittenQuery = response.content().text();
         KeyPipelineLogUtils.logTimedCall(keyPipelineLog, "QueryRewrite",
-                currentMapResult.getQueryText(), prompt.text(), response, System.currentTimeMillis());
+                currentMapResult.getQueryText(), prompt.text(), response, startTime);
         queryNLReq.setQueryText(rewrittenQuery);
         log.info("Last Query: {} Current Query: {}, Rewritten Query: {}", lastQuery.getQueryText(),
                 currentMapResult.getQueryText(), rewrittenQuery);
@@ -611,9 +622,8 @@ public class NL2SQLParser implements ChatQueryParser {
      * 意图与需求分析前置节点：判断用户输入是否为数据查询，若是则提取原子需求并按需求做数据集覆盖三态判定。
      *
      * <p>仅在满足以下条件时运行：agent 模式、LLM 启用、非拆解子请求、未显式指定数据集或选中 parse、
-     * 且该 agent 的 chatAppConfig 中启用了 INTENT_ANALYSIS。默认旁路（只记录日志并写入 bizStatus，
-     * 不拦截）；当拦截判定通过（INTENT_ANALYSIS ChatApp 的 intercept=true，或未设置时
-     * 全局参数 INTENT_ANALYSIS_INTERCEPT=true）且模型判定为拒答意图时返回 true 短路后续解析。
+     * 且该 agent 启用了 QUERY_PLANNER 或旧 INTENT_ANALYSIS。旁路模式下仅记录观测日志并保持
+     * ChatParseResp.bizStatus=NONE（不触发业务拒答短路）；拦截开启且命中拒答条件时返回 true 短路后续解析。
      *
      * @return true 表示已拦截（响应已写入拒答状态），调用方应立即返回
      */
@@ -635,11 +645,12 @@ public class NL2SQLParser implements ChatQueryParser {
         if (prompt.text().length() > MAX_INTENT_ANALYSIS_PROMPT_LENGTH) {
             return parseIntentOutput(question, null);
         }
+        long startTime = System.currentTimeMillis();
         Response<AiMessage> response = model.generate(prompt.toUserMessage());
         String output = response == null || response.content() == null
                 ? null : response.content().text();
-        KeyPipelineLogUtils.logModelCall(keyPipelineLog, logTag,
-                question, prompt.text(), output);
+        KeyPipelineLogUtils.logTimedCall(keyPipelineLog, logTag,
+                question, prompt.text(), output, startTime);
         if (output != null && output.length() > MAX_INTENT_ANALYSIS_PROMPT_LENGTH) {
             return parseIntentOutput(question, null);
         }
@@ -680,12 +691,19 @@ public class NL2SQLParser implements ChatQueryParser {
         }
         try {
             ChatLayerService chatLayerService = ContextUtils.getBean(ChatLayerService.class);
-            MapResp currentMapResult = chatLayerService.map(queryNLReq);
-            parseContext.setIntentMapResp(currentMapResult);
-            parseContext.setIntentMapQueryText(queryNLReq.getQueryText());
+            QueryNLReq rewriteReq = copyQueryRequest(queryNLReq);
+            MapResp currentMapResult = chatLayerService.map(rewriteReq);
+            if (currentMapResult == null) {
+                return null;
+            }
+            parseContext.cacheIntentMap(currentMapResult, rewriteReq.getQueryText(),
+                    rewriteReq.getDataSetIds());
             Long dataId = lastParseInfo.getDataSetId();
+            List<SchemaElementMatch> matchedElements = currentMapResult.getMapInfo() == null
+                    ? Collections.emptyList()
+                    : currentMapResult.getMapInfo().getMatchedElements(dataId);
             String currMapStr = generateSchemaPrompt(
-                    currentMapResult.getMapInfo().getMatchedElements(dataId));
+                    matchedElements == null ? Collections.emptyList() : matchedElements);
             String histMapStr = generateSchemaPrompt(lastParseInfo.getElementMatches());
             Map<String, Object> variables = new HashMap<>();
             variables.put("current_question", currentMapResult.getQueryText());
@@ -696,12 +714,13 @@ public class NL2SQLParser implements ChatQueryParser {
                     lastParseInfo.getSqlInfo().getCorrectedS2SQL());
             Prompt prompt = PromptTemplate.from(chatApp.getPrompt()).apply(variables);
             ChatLanguageModel chatLanguageModel = ModelProvider.getChatModel(modelConfig);
+            long startTime = System.currentTimeMillis();
             Response<AiMessage> response =
                     chatLanguageModel.generate(prompt.toUserMessage());
-            String rewrittenQuery = response.content().text();
+            String rewrittenQuery = response == null || response.content() == null
+                    ? null : response.content().text();
             KeyPipelineLogUtils.logTimedCall(keyPipelineLog, "QueryRewrite",
-                    currentMapResult.getQueryText(), prompt.text(), response,
-                    System.currentTimeMillis());
+                    currentMapResult.getQueryText(), prompt.text(), response, startTime);
             if (StringUtils.isNotBlank(rewrittenQuery)
                     && !StringUtils.equals(rewrittenQuery, original)) {
                 log.info("Last Query: {} Current Query: {}, Rewritten Query: {}",
@@ -851,9 +870,10 @@ public class NL2SQLParser implements ChatQueryParser {
 
     /**
      * 无匹配数据集时的拒答开关解析：
-     * 1. 若 agent 的 INTENT_ANALYSIS 显式设置了 intercept，则采用该值；
-     * 2. 否则若 QUERY_DECOMPOSE 显式设置了 intercept，则采用该值；
-     * 3. 否则优先读全局参数 s2.parser.no-match-dataset.reject.enable（默认 true）；
+     * 1. 若 agent 的 QUERY_PLANNER 启用且显式设置了 intercept，则采用该值；
+     * 2. 否则若 INTENT_ANALYSIS 显式设置了 intercept，则采用该值；
+     * 3. 否则若 QUERY_DECOMPOSE 显式设置了 intercept，则采用该值；
+     * 4. 否则优先读全局参数 s2.parser.no-match-dataset.reject.enable（默认 true）；
      *    若该参数未配置，回退读 s2.parser.intent-analysis.intercept；均不可用时默认 true。
      */
     boolean shouldRejectNoMatchingDataset(Agent agent) {
@@ -893,8 +913,8 @@ public class NL2SQLParser implements ChatQueryParser {
 
     /**
      * 将真实无匹配数据集分流到 OUT_OF_SCOPE 拒答通道。
-     * 仅当当前 bizStatus 尚未形成更强状态（NONE/NEED_CLARIFICATION）时写入 OUT_OF_SCOPE；
-     * 对已有 PARTIAL 不覆盖且返回 false，避免短路产生空 selectedParses。
+     * 仅当当前 bizStatus 为 NONE 且未处于 planUncertain / 旁路抑制态时写入 OUT_OF_SCOPE；
+     * 对已有 PARTIAL 或 NEED_CLARIFICATION 不覆盖且返回 false，避免短路或将不确定回退误转为拒答。
      *
      * @return true 表示响应已处于拒答态（OUT_OF_SCOPE / NON_DATA_QUERY），调用方应立即短路返回
      */
@@ -903,8 +923,7 @@ public class NL2SQLParser implements ChatQueryParser {
             return false;
         }
         IntentDecision.BizStatus current = parseContext.getResponse().getBizStatus();
-        if (current == null || current == IntentDecision.BizStatus.NONE
-                || current == IntentDecision.BizStatus.NEED_CLARIFICATION) {
+        if (current == null || current == IntentDecision.BizStatus.NONE) {
             parseContext.setDecompositionWarning(null);
             parseContext.getResponse().setBizStatus(IntentDecision.BizStatus.OUT_OF_SCOPE);
             parseContext.getResponse().setAgentIntro(buildAgentIntro(parseContext.getAgent()));
@@ -967,11 +986,11 @@ public class NL2SQLParser implements ChatQueryParser {
             return "";
         }
         List<DatasetTool> tools = agent.getParserTools(AgentToolType.DATASET);
-        Set<Long> ids = agent.getDataSetIds();
-        if (Agent.containsAllModel(agent.getDataSetIds(AgentToolType.DATASET))) {
+        Set<Long> datasetToolIds = agent.getDataSetIds(AgentToolType.DATASET);
+        if (Agent.containsAllModel(datasetToolIds)) {
             return "本助手支持模型内全部数据集的数据查询，可基于指标、维度与时间范围进行筛选统计。";
         }
-        if (CollectionUtils.isEmpty(ids)) {
+        if (CollectionUtils.isEmpty(datasetToolIds)) {
             return "当前数据范围内暂无可用数据集。";
         }
         List<String> names = new ArrayList<>();
@@ -987,7 +1006,7 @@ public class NL2SQLParser implements ChatQueryParser {
             }
         }
         if (names.isEmpty()) {
-            names = ids.stream().map(id -> "数据集 " + id)
+            names = datasetToolIds.stream().map(id -> "数据集 " + id)
                     .collect(Collectors.toList());
         }
         return "本助手支持的数据集：" + String.join("、", names)
@@ -1194,7 +1213,9 @@ public class NL2SQLParser implements ChatQueryParser {
                         .filter(group -> StringUtils.isNotBlank(group.getErrorMsg()))
                         .map(group -> "子问题 " + group.getSubQuestionId() + ": " + group.getErrorMsg())
                         .collect(Collectors.joining("; "));
+                parseContext.setDecompositionWarning(null);
                 ChatParseResp response = parseContext.getResponse();
+                response.setDecompositionWarning(null);
                 response.setState(ParseResp.ParseState.FAILED);
                 response.setDecompositionStatus("FAILED");
                 response.setErrorMsg(StringUtils.defaultIfBlank(errors,
