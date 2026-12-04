@@ -186,16 +186,32 @@ export const genneratorFormItemList = (itemList: ConfigParametersItem[]) => {
           />
         );
         break;
-      case 'bool':
+      case 'bool': {
+        const isLegacyNotRecommended = [
+          's2.mapper.agent.top1-fallback.enable',
+          's2.parser.rule.corrector.enable',
+        ].includes(name);
         itemList.push(
           <FormItem
             name={name}
             label={
-              name === 's2.mapper.agent.top1-fallback.enable' ? (
-                <span>
-                  {comment}
-                  <Tag color="warning" style={{ marginLeft: 8, marginRight: 0 }}>
-                    历史遗留，一般不建议启用
+              isLegacyNotRecommended ? (
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <span>{comment}</span>
+                  <Tag
+                    style={{
+                      margin: 0,
+                      padding: '0 6px',
+                      fontSize: 11,
+                      lineHeight: '18px',
+                      borderRadius: 999,
+                      color: '#b45309',
+                      backgroundColor: '#fffbeb',
+                      borderColor: '#fde68a',
+                      fontWeight: 500,
+                    }}
+                  >
+                    历史兼容 · 不推荐
                   </Tag>
                 </span>
               ) : (
@@ -218,6 +234,7 @@ export const genneratorFormItemList = (itemList: ConfigParametersItem[]) => {
           </FormItem>,
         );
         return itemList;
+      }
       case 'list': {
         const { candidateValues = [] } = item;
         const options = candidateValues.map((item: string | { label: string; value: string }) => {

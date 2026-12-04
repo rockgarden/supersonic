@@ -19,7 +19,8 @@ public class ParserConfig extends ParameterConfig {
 
     public static final Parameter PARSER_RULE_CORRECTOR_ENABLE =
             new Parameter("s2.parser.rule.corrector.enable", "false", "是否开启规则修正器",
-                    "规则修正器灵活度有限，在大模型能力足够情况下，不必强制做规则修正", "bool", "语义解析配置");
+                    "历史兼容项，默认关闭，一般不建议启用；规则修正器灵活度有限，在大模型能力足够情况下，不必强制做规则修正。", "bool",
+                    "语义解析配置");
 
     public static final Parameter PARSER_LINKING_VALUE_ENABLE =
             new Parameter("s2.parser.linking.value.enable", "true", "是否将Mapper探测识别到的维度值提供给大模型",
