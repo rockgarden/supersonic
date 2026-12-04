@@ -61,6 +61,7 @@ public class LLMRequestService {
         llmSchema.setDatabaseVersion(databaseInfo.second);
         llmSchema.setDataSetId(dataSetId);
         llmSchema.setDataSetName(dataSetIdToName.get(dataSetId));
+        llmSchema.setDataSetDescription(getDataSetDescription(queryCtx, dataSetId));
         llmSchema.setPartitionTime(getPartitionTime(queryCtx, dataSetId));
         llmSchema.setPrimaryKey(getPrimaryKey(queryCtx, dataSetId));
 
@@ -182,6 +183,18 @@ public class LLMRequestService {
         Map<Long, DataSetSchema> dataSetSchemaMap = semanticSchema.getDataSetSchemaMap();
         DataSetSchema dataSetSchema = dataSetSchemaMap.get(dataSetId);
         return new Pair(dataSetSchema.getDatabaseType(), dataSetSchema.getDatabaseVersion());
+    }
+
+    protected String getDataSetDescription(@NotNull ChatQueryContext queryCtx, Long dataSetId) {
+        SemanticSchema semanticSchema = queryCtx.getSemanticSchema();
+        if (semanticSchema == null || semanticSchema.getDataSetSchemaMap() == null) {
+            return null;
+        }
+        DataSetSchema dataSetSchema = semanticSchema.getDataSetSchemaMap().get(dataSetId);
+        if (dataSetSchema == null || dataSetSchema.getDataSet() == null) {
+            return null;
+        }
+        return dataSetSchema.getDataSet().getDescription();
     }
 
 }

@@ -55,6 +55,7 @@ public class OnePassSCSqlGenStrategy extends SqlGenStrategy {
                     + "\n6.ALWAYS enclose alias declared by `AS` command in underscores."
                     + "\n7.Alias created by `AS` command must be in the same language as the `Question`."
                     + "\n8.Always use the exact standard table and column names declared in `Schema` (e.g. from <FieldName ALIAS '...'> use `FieldName`). NEVER translate non-English/Chinese table or column names into English, NEVER use the ALIAS string as column name in SQL, and ALWAYS wrap non-ASCII table/column names in backticks (e.g. `数据日期`, `访问次数`)."
+                    + "\n9.DO NOT fabricate `WHERE` or `LIKE` filter conditions using the dataset/table name or subject described in `Table`/`TableDescription` (the table already represents that subject), and DO NOT invent unverified dimension filter values not present in `Values`."
                     + "\n#Exemplars: {{exemplar}}"
                     + "\n#Query: Question:{{question}},Schema:{{schema}},SideInfo:{{information}}";
 
@@ -157,19 +158,15 @@ public class OnePassSCSqlGenStrategy extends SqlGenStrategy {
             boolean hasNamingRule = promptTemplate.contains("【字段命名严格规范】")
                     || promptTemplate.contains("NEVER translate");
             if (!hasNamingRule) {
-                if (promptTemplate.contains("# 输出")) {
-                    promptTemplate = promptTemplate.replace("# 输出", zhRuleToAdd + "\n\n# 输出");
-                } else if (promptTemplate.contains("# 示例")) {
-                    promptTemplate = promptTemplate.replace("# 示例", zhRuleToAdd + "\n\n# 示例");
-                } else if (promptTemplate.contains("# 输入")) {
-                    promptTemplate = promptTemplate.replace("# 输入", zhRuleToAdd + "\n\n# 输入");
-                } else if (promptTemplate.contains("#Exemplars:")) {
-                    promptTemplate = promptTemplate.replace("#Exemplars:", enRuleToAdd + "\n#Exemplars:");
-                } else if (promptTemplate.contains("#Query:")) {
-                    promptTemplate = promptTemplate.replace("#Query:", enRuleToAdd + "\n#Query:");
-                } else {
-                    promptTemplate += "\n" + zhRuleToAdd;
-                }
+                promptTemplate = injectRuleBeforeInput(promptTemplate, zhRuleToAdd, enRuleToAdd);
+            }
+            String zhFilterRuleToAdd = "\n【过滤条件严格规范】：若问题中的主体词就是当前数据表（Table / TableDescription）本身的名称或统计主题，说明整张表已对应该主体，严禁将其作为维度列的 `=` 或 `LIKE` 过滤条件；严禁为未在 `Values` 中出现的维度值凭空编造过滤条件。";
+            String enFilterRuleToAdd = "DO NOT fabricate `WHERE` or `LIKE` filter conditions using the dataset/table name or subject described in `Table`/`TableDescription` (the table already represents that subject), and DO NOT invent unverified dimension filter values not present in `Values`.";
+            boolean hasFilterRule = promptTemplate.contains("【过滤条件严格规范】")
+                    || promptTemplate.contains("DO NOT fabricate");
+            if (!hasFilterRule) {
+                promptTemplate =
+                        injectRuleBeforeInput(promptTemplate, zhFilterRuleToAdd, enFilterRuleToAdd);
             }
         }
         Prompt prompt = PromptTemplate.from(promptTemplate).apply(variable);
@@ -177,6 +174,26 @@ public class OnePassSCSqlGenStrategy extends SqlGenStrategy {
             prompt = Prompt.from(prompt.text() + "\n" + llmReq.getRetryFeedback());
         }
         return prompt;
+    }
+
+    private String injectRuleBeforeInput(String promptTemplate, String zhRuleToAdd,
+            String enRuleToAdd) {
+        if (promptTemplate.contains("# 输出")) {
+            return promptTemplate.replace("# 输出", zhRuleToAdd + "\n\n# 输出");
+        }
+        if (promptTemplate.contains("# 示例")) {
+            return promptTemplate.replace("# 示例", zhRuleToAdd + "\n\n# 示例");
+        }
+        if (promptTemplate.contains("# 输入")) {
+            return promptTemplate.replace("# 输入", zhRuleToAdd + "\n\n# 输入");
+        }
+        if (promptTemplate.contains("#Exemplars:")) {
+            return promptTemplate.replace("#Exemplars:", enRuleToAdd + "\n#Exemplars:");
+        }
+        if (promptTemplate.contains("#Query:")) {
+            return promptTemplate.replace("#Query:", enRuleToAdd + "\n#Query:");
+        }
+        return promptTemplate + "\n" + zhRuleToAdd;
     }
 
     @Override

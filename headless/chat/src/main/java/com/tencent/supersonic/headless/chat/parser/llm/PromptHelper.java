@@ -272,10 +272,15 @@ public class PromptHelper {
             databaseVersionStr = llmReq.getSchema().getDatabaseVersion();
         }
 
+        String tableDescPart = StringUtils.isNotBlank(llmReq.getSchema().getDataSetDescription())
+                ? String.format(", TableDescription=[%s]",
+                        llmReq.getSchema().getDataSetDescription().trim())
+                : "";
+
         String template =
-                "DatabaseType=[%s], DatabaseVersion=[%s], Table=[%s], PartitionTimeField=[%s], PrimaryKeyField=[%s], "
+                "DatabaseType=[%s], DatabaseVersion=[%s], Table=[%s]%s, PartitionTimeField=[%s], PrimaryKeyField=[%s], "
                         + "Metrics=[%s], Dimensions=[%s], Values=[%s]";
-        return String.format(template, databaseTypeStr, databaseVersionStr, tableStr,
+        return String.format(template, databaseTypeStr, databaseVersionStr, tableStr, tableDescPart,
                 partitionTimeStr, primaryKeyStr, String.join(",", metrics),
                 String.join(",", dimensions), String.join(",", values));
     }

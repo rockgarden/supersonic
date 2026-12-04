@@ -45,6 +45,7 @@ public class LLMReq {
         private String databaseVersion;
         private Long dataSetId;
         private String dataSetName;
+        private String dataSetDescription;
         private List<SchemaElement> metrics;
         private List<SchemaElement> dimensions;
         private List<ElementValue> values;

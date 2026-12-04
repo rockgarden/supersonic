@@ -78,7 +78,9 @@ class OnePassSCSqlGenStrategyTest {
         String renderedPrompt = captureRenderedPrompt(OnePassSCSqlGenStrategy.INSTRUCTION);
         assertTrue(renderedPrompt.contains("NEVER translate non-English/Chinese table or column names into English"));
         assertTrue(renderedPrompt.contains("in the same language as the `Question`"));
+        assertTrue(renderedPrompt.contains("DO NOT fabricate `WHERE` or `LIKE` filter conditions"));
         assertFalse(renderedPrompt.contains("【字段命名严格规范】"));
+        assertFalse(renderedPrompt.contains("【过滤条件严格规范】"));
         assertFalse(renderedPrompt.contains("9.ALWAYS keep the exact original"));
     }
 
@@ -92,6 +94,22 @@ class OnePassSCSqlGenStrategyTest {
         assertTrue(renderedPrompt.contains("NEVER translate column or table names into English"));
         assertTrue(renderedPrompt.indexOf("NEVER translate column or table names into English")
                 < renderedPrompt.indexOf("#Exemplars:"));
+        assertTrue(renderedPrompt.contains("DO NOT fabricate `WHERE` or `LIKE` filter conditions"));
+        assertTrue(renderedPrompt.indexOf("DO NOT fabricate `WHERE` or `LIKE` filter conditions")
+                < renderedPrompt.indexOf("#Exemplars:"));
+    }
+
+    @Test
+    void injectsFilterGuardRuleIntoPersistedEnglishPromptThatAlreadyHasNamingRule() {
+        String persistedPrompt = "#Rules:\n"
+                + "8.Always use the exact standard table and column names declared in `Schema`. NEVER translate non-English/Chinese table or column names into English.\n"
+                + "#Exemplars: {{exemplar}}\n"
+                + "#Query: Question:{{question}},Schema:{{schema}},SideInfo:{{information}}";
+        String renderedPrompt = captureRenderedPrompt(persistedPrompt);
+        assertFalse(renderedPrompt.contains("9.ALWAYS keep the exact original"));
+        assertTrue(renderedPrompt.contains("DO NOT fabricate `WHERE` or `LIKE` filter conditions"));
+        assertTrue(renderedPrompt.indexOf("DO NOT fabricate `WHERE` or `LIKE` filter conditions")
+                < renderedPrompt.indexOf("#Exemplars:"));
     }
 
     @Test
@@ -101,6 +119,8 @@ class OnePassSCSqlGenStrategyTest {
         assertTrue(renderedPrompt.contains("【字段命名严格规范】"));
         assertTrue(renderedPrompt.contains("严禁将中文字段名或表名翻译、改写为英文"));
         assertTrue(renderedPrompt.indexOf("【字段命名严格规范】") < renderedPrompt.indexOf("# 输入"));
+        assertTrue(renderedPrompt.contains("【过滤条件严格规范】"));
+        assertTrue(renderedPrompt.indexOf("【过滤条件严格规范】") < renderedPrompt.indexOf("# 输入"));
     }
 
     @Test

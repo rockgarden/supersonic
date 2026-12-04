@@ -2847,4 +2847,107 @@ class NL2SQLParserTest {
                     .allMatch(c -> c.getState() == IntentDecision.CoverageState.UNSUPPORTED));
         }
     }
+
+    /**
+     * 验证混合请求（数据查询 + 外部/无关诉求，如“周杰伦 播放量是多少？顺便查一下杭州的天气。”）：
+     * 1. 内置意图提示词显式要求混合请求返回 DATA_QUERY 并拆解全部独立诉求，而非整体判为 NON_DATA_QUERY；
+     * 2. 在 QUERY_PLANNER 开启且 intercept=true 时，可覆盖需求（歌手数据集）正常解析，超范围需求（杭州天气）
+     *    以不可回答子问题保留，最终返回 PARTIAL 部分答案而不整句拒答。
+     */
+    @Test
+    void mixedDataAndWeatherQueryProducesPartialAnswerWithPlannerEnabled() {
+        ChatModelConfig config = modelConfig(10L);
+        Agent agent = new Agent();
+        agent.setId(4);
+        agent.setName("多数据集查询助手");
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[1,2,3]}]}");
+        Map<String, ChatApp> apps = new HashMap<>();
+        apps.put(NL2SQLParser.APP_KEY_QUERY_PLANNER, ChatApp.builder()
+                .enable(true).intercept(true).chatModelId(1).chatModelConfig(config).build());
+        apps.put(NL2SQLParser.APP_KEY_INTENT_ANALYSIS, ChatApp.builder().enable(false).build());
+        apps.put(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE, ChatApp.builder().enable(false).build());
+        agent.setChatAppConfig(apps);
+
+        DataSetCandidateInfo singerCandidate = candidate(3L);
+        singerCandidate.setDataSetName("歌手数据集");
+        singerCandidate.setScore(95.0);
+        DataSetSchema singerSchema = new DataSetSchema();
+        singerSchema.setDataSet(
+                SchemaElement.builder().id(3L).dataSetId(3L).name("歌手数据集").build());
+        singerCandidate.setDataSetSchema(singerSchema);
+        MapResp singerMatch = new MapResp("查询周杰伦的播放量", new SchemaMapInfo(),
+                Collections.singletonList(singerCandidate));
+        MapResp noMatch = new MapResp("查询杭州的天气", new SchemaMapInfo(), Collections.emptyList());
+        noMatch.setNoMatchingDataSet(true);
+
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.map(any(QueryNLReq.class))).thenAnswer(invocation -> {
+            QueryNLReq req = invocation.getArgument(0);
+            if (req.getQueryText() != null && req.getQueryText().contains("天气")) {
+                return noMatch;
+            }
+            return singerMatch;
+        });
+        when(service.parse(any(QueryNLReq.class))).thenAnswer(invocation -> {
+            ParseResp parseResp = new ParseResp("查询周杰伦的播放量");
+            parseResp.setState(ParseResp.ParseState.COMPLETED);
+            parseResp.setSelectedParses(Collections.singletonList(executableParse(3L, 1.0)));
+            return parseResp;
+        });
+
+        final String[] capturedPrompt = new String[1];
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class))).thenAnswer(invocation -> {
+            UserMessage message = invocation.getArgument(0);
+            capturedPrompt[0] = message.singleText();
+            return Response.from(AiMessage.from(
+                    "{\"intent\":\"DATA_QUERY\",\"requirements\":["
+                            + "{\"id\":1,\"source\":\"周杰伦 播放量是多少\",\"description\":\"查询周杰伦的播放量\"},"
+                            + "{\"id\":2,\"source\":\"顺便查一下杭州的天气\",\"description\":\"查询杭州的天气\"}"
+                            + "],\"reason\":\"包含数据查询需求和外部天气查询诉求\"}"));
+        });
+
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_SHOW_COUNT)).thenReturn("3");
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_EXEMPLAR_RECALL_NUMBER)).thenReturn("0");
+        ExemplarServiceImpl exemplars = mock(ExemplarServiceImpl.class);
+        when(exemplars.recallExemplars(any(), any(), anyInt())).thenReturn(Collections.emptyList());
+        EmbeddingConfig embedding = mock(EmbeddingConfig.class);
+        when(embedding.getMemoryCollectionName(any())).thenReturn("test");
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class);
+                MockedStatic<KeyPipelineLogUtils> pipeline = mockStatic(KeyPipelineLogUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(service);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            beans.when(() -> ContextUtils.getBean(ExemplarServiceImpl.class)).thenReturn(exemplars);
+            beans.when(() -> ContextUtils.getBean(EmbeddingConfig.class)).thenReturn(embedding);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+
+            ChatParseResp response = new ChatParseResp(505L);
+            ParseContext context = new ParseContext(
+                    ChatParseReq.builder()
+                            .queryText("周杰伦 播放量是多少？顺便查一下杭州的天气。")
+                            .queryId(505L).build(),
+                    response);
+            context.setAgent(agent);
+            context.setAgentEnabled(true);
+
+            parser.parse(context);
+
+            assertTrue(capturedPrompt[0].contains("至少一个数据查询需求"));
+            assertTrue(capturedPrompt[0].contains("切勿因为包含其他诉求而整体判为 NON_DATA_QUERY"));
+            assertEquals(IntentDecision.BizStatus.PARTIAL, response.getBizStatus());
+            assertEquals("PARTIAL", response.getDecompositionStatus());
+            assertEquals(2, response.getSubQuestionGroups().size());
+            assertEquals(SubQuestionGroup.GroupStatus.SUCCEEDED,
+                    response.getSubQuestionGroups().get(0).getStatus());
+            assertEquals(3L, response.getSubQuestionGroups().get(0).getDataSetId());
+            assertEquals(SubQuestionGroup.GroupStatus.FAILED,
+                    response.getSubQuestionGroups().get(1).getStatus());
+            assertTrue(response.getSubQuestionGroups().get(1).getErrorMsg() != null
+                    && !response.getSubQuestionGroups().get(1).getErrorMsg().isEmpty());
+        }
+    }
 }

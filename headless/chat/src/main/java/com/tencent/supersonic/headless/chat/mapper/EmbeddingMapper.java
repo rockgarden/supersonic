@@ -14,6 +14,7 @@ import com.tencent.supersonic.headless.chat.knowledge.builder.BaseWordBuilder;
 import com.tencent.supersonic.headless.chat.knowledge.helper.HanlpHelper;
 import com.tencent.supersonic.common.langchain4j.store.embedding.Retrieval;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.util.CollectionUtils;
 
 import java.util.List;
@@ -64,10 +65,12 @@ public class EmbeddingMapper extends BaseMapper {
             }
 
 
+            String matchWord = resolveMatchWord(elementType, matchResult);
+
             // Build SchemaElementMatch object
             SchemaElementMatch schemaElementMatch = SchemaElementMatch.builder()
                     .element(schemaElement).frequency(BaseWordBuilder.DEFAULT_FREQUENCY)
-                    .word(matchResult.getName()).similarity(matchResult.getSimilarity())
+                    .word(matchWord).similarity(matchResult.getSimilarity())
                     .detectWord(matchResult.getDetectWord()).build();
             schemaElementMatch.setLlmMatched(matchResult.isLlmMatched());
 
@@ -83,6 +86,16 @@ public class EmbeddingMapper extends BaseMapper {
                         matchResult.getSimilarity(), JsonUtil.toString(matchResult.getMetadata()));
             }
         }
+    }
+
+    static String resolveMatchWord(SchemaElementType elementType, EmbeddingResult matchResult) {
+        if (SchemaElementType.VALUE.equals(elementType) && matchResult.getMetadata() != null) {
+            String bizName = matchResult.getMetadata().get("bizName");
+            if (StringUtils.isNotBlank(bizName)) {
+                return bizName;
+            }
+        }
+        return matchResult.getName();
     }
 
 }
