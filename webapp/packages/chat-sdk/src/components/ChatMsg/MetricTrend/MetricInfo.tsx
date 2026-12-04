@@ -1,6 +1,6 @@
 import { PREFIX_CLS } from '../../../common/constants';
 import { formatByDataFormatType, formatMetric, formatNumberWithCN } from '../../../utils/utils';
-import { AggregateInfoType, ColumnType } from '../../../common/type';
+import { AggregateInfoType, ColumnType, MetricInfoType } from '../../../common/type';
 import PeriodCompareItem from '../MetricCard/PeriodCompareItem';
 import { SwapOutlined } from '@ant-design/icons';
 import { useState } from 'react';
@@ -12,8 +12,8 @@ type Props = {
 
 const MetricInfo: React.FC<Props> = ({ aggregateInfo, currentMetricField }) => {
   const { metricInfos } = aggregateInfo || {};
-  const metricInfo = metricInfos?.[0] || {};
-  const { date, value, statistics } = metricInfo || {};
+  const metricInfo = metricInfos?.[0] as MetricInfoType | undefined;
+  const { date, value, statistics } = metricInfo || ({} as MetricInfoType)
   const { dataFormatType, dataFormat } = currentMetricField;
 
   const prefixCls = `${PREFIX_CLS}-metric-info`;

@@ -67,6 +67,7 @@ const Chat: ForwardRefRenderFunction<any, Props> = (
   >(isMobile ? { chatId: 0, chatName: '问答' } : undefined);
   const [historyVisible, setHistoryVisible] = useState(false);
   const [agentList, setAgentList] = useState<AgentType[]>([]);
+  const [agentListLoading, setAgentListLoading] = useState(false);
   const [currentAgent, setCurrentAgent] = useState<AgentType>();
   const [mobileAgentsVisible, setMobileAgentsVisible] = useState(false);
   const [agentListVisible, setAgentListVisible] = useState(true);
@@ -122,19 +123,24 @@ const Chat: ForwardRefRenderFunction<any, Props> = (
   };
 
   const initAgentList = async () => {
-    const res = await queryAgentList();
-    const agentListValue = (res.data || []).filter(
-      item => item.status === 1 && (agentIds === undefined || agentIds.includes(item.id))
-    );
-    setAgentList(agentListValue);
-    if (agentListValue.length > 0) {
-      const agentId = initialAgentId || localStorage.getItem('AGENT_ID');
-      if (agentId) {
-        const agent = agentListValue.find(item => item.id === +agentId);
-        updateCurrentAgent(agent || agentListValue[0]);
-      } else {
-        updateCurrentAgent(agentListValue[0]);
+    setAgentListLoading(true);
+    try {
+      const res = await queryAgentList();
+      const agentListValue = (res.data || []).filter(
+        item => item.status === 1 && (agentIds === undefined || agentIds.includes(item.id))
+      );
+      setAgentList(agentListValue);
+      if (agentListValue.length > 0) {
+        const agentId = initialAgentId || localStorage.getItem('AGENT_ID');
+        if (agentId) {
+          const agent = agentListValue.find(item => item.id === +agentId);
+          updateCurrentAgent(agent || agentListValue[0]);
+        } else {
+          updateCurrentAgent(agentListValue[0]);
+        }
       }
+    } finally {
+      setAgentListLoading(false);
     }
   };
 
@@ -205,7 +211,7 @@ const Chat: ForwardRefRenderFunction<any, Props> = (
       msg: item.queryText,
       parseInfos: item.parseInfos,
       parseTimeCost: item.parseTimeCost,
-      msgData: { ...(item.queryResult || {}), similarQueries: item.similarQueries },
+      msgData: { ...item.queryResult, similarQueries: item.similarQueries } as MsgDataType,
       score: item.score,
       agentId: currentAgent?.id,
     }));
@@ -386,10 +392,11 @@ const Chat: ForwardRefRenderFunction<any, Props> = (
     <ConfigProvider locale={locale}>
       <div className={chatClass}>
         <div className={styles.chatSection}>
-          {!isMobile && agentList.length > 1 && agentListVisible && (
+          {!isMobile && agentListVisible && (agentListLoading || agentList.length > 1) && (
             <AgentList
               agentList={agentList}
               currentAgent={currentAgent}
+              loading={agentListLoading}
               onSelectAgent={onSelectAgent}
             />
           )}

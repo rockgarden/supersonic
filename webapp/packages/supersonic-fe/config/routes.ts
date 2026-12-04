@@ -28,6 +28,7 @@ const ROUTES = [
     path: '/chat',
     name: 'chat',
     component: './ChatPage',
+    hideInMenu: true,
     envEnableList: [ENV_KEY.CHAT],
   },
   // {

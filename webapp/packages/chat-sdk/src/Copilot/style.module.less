@@ -65,13 +65,14 @@
 
 .chatPopover {
   position: fixed;
-  right: 90px;
+  left: 80px;
+  right: 80px;
   bottom: 5vh;
   z-index: 999;
   display: flex;
   flex-direction: column;
-  width: 70vw;
-  min-width: 1100px;
+  width: calc(100vw - 160px);
+  min-width: 0;
   height: 90vh;
   overflow: hidden;
   box-shadow: 4px 4px 10px rgba(55, 99, 170, 0.3), -2px -2px 16px rgba(55, 99, 170, 0.3);
@@ -79,7 +80,46 @@
     -webkit-transform 0.3s ease-in-out;
 
   &.c2System {
-    width: calc(100vw - 180px);
+    width: calc(100vw - 160px);
+    min-width: 0;
+  }
+
+  // 中屏（笔记本/窄桌面）：保持左右 80px 留白
+  @media screen and (max-width: 1399px) {
+    width: calc(100vw - 160px);
+    min-width: 0;
+  }
+
+  // 中屏（1024px 附近）：保持左右 80px 留白
+  @media screen and (max-width: 1200px) {
+    width: calc(100vw - 160px);
+    min-width: 0;
+  }
+
+  // 小屏（平板/窄窗口）：切换为全屏覆盖式对话，真正适配
+  @media screen and (max-width: 1024px) {
+    inset: 0;
+    right: auto;
+    bottom: auto;
+    width: 100vw;
+    min-width: 0;
+    height: 100dvh;
+    border-radius: 0;
+    &.c2System {
+      width: 100vw;
+      min-width: 0;
+    }
+    .header {
+      height: 48px;
+    }
+  }
+
+  // 超小屏（手机）：收紧间距与字号
+  @media screen and (max-width: 480px) {
+    .header {
+      padding-right: 12px;
+      padding-left: 12px;
+    }
   }
 
   .header {
@@ -129,6 +169,20 @@
     height: calc(90vh - 40px);
   }
 
+  // 中屏（≤1399px）：高度随视口收缩
+  @media screen and (max-width: 1399px) {
+    .chat {
+      height: calc(88vh - 40px);
+    }
+  }
+
+  // 小屏：跟随全屏覆盖式弹窗的固定高度
+  @media screen and (max-width: 1024px) {
+    .chat {
+      height: calc(100dvh - 48px);
+    }
+  }
+
   &.fullscreen {
     bottom: 0;
     left: 60px;
@@ -141,11 +195,14 @@
   }
 }
 
+// 小屏：全屏弹窗无需右侧箭头，避免遮挡
+@media screen and (max-width: 1024px) {
+  .rightArrow {
+    display: none;
+  }
+}
+
+// 弹窗已铺满视口宽度，右侧箭头不再需要
 .rightArrow {
-  position: fixed;
-  right: 69px;
-  bottom: 232px;
-  z-index: 999;
-  color: var(--chat-blue);
-  font-size: 30px;
+  display: none;
 }

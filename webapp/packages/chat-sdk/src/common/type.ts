@@ -40,12 +40,12 @@ export type EntityInfoType = {
 };
 
 export type DateInfoType = {
-  dateList: any[];
+  dateList?: any[];
   dateMode: string;
-  period: string;
+  period?: string;
   startDate: string;
   endDate: string;
-  text: string;
+  text?: string;
   unit: number;
 };
 
