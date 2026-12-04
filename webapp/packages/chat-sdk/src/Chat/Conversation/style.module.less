@@ -1,14 +1,18 @@
 .conversation {
   position: relative;
-  width: 248px;
+  flex-shrink: 0;
+  width: 0;
   height: 100%;
+  padding: 0;
+  overflow: hidden;
   background: #f9f9f9;
-  padding: 10px 10px;
-  border-right: 1px solid #f1f1f1;
-
+  border-left: 0 solid transparent;
+  visibility: hidden;
+  opacity: 0;
+  transition: width 0.2s ease, padding 0.2s ease, opacity 0.16s ease, visibility 0.2s ease;
 
   .rightSection {
-    width: 100%;
+    width: 228px;
     height: 100%;
 
     .titleBar {
@@ -25,25 +29,37 @@
       .rightOperation {
         display: flex;
         align-items: center;
-        column-gap: 12px;
+        column-gap: 8px;
 
         .newConversation {
-          color: var(--text-color);
-          font-size: 14px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 4px;
+          height: 26px;
+          padding: 0 9px;
+          color: #1672fa;
+          font-weight: 500;
+          font-size: 12px;
+          line-height: 1;
+          background: #fff;
+          border: 1px solid #d0e1ff;
+          border-radius: 6px;
           cursor: pointer;
+          transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 
-          &:hover {
-            color: var(--chat-blue);
+          .newConversationIcon {
+            font-size: 11px;
           }
-        }
-
-        .closeIcon {
-          color: var(--text-color);
-          font-size: 16px;
-          cursor: pointer;
 
           &:hover {
-            color: var(--chat-blue);
+            color: #165dff;
+            background: #eef4ff;
+            border-color: #9dc2ff;
+          }
+
+          &:active {
+            background: #e1ecff;
           }
         }
       }
@@ -166,9 +182,11 @@
   }
 
   &.historyVisible {
-    width: 400px;
-    padding: 10px 16px;
-    border-left: 1px solid #f1f1f1;
     z-index: 99;
+    width: 248px;
+    padding: 10px 10px;
+    border-left: 1px solid #f1f1f1;
+    visibility: visible;
+    opacity: 1;
   }
 }

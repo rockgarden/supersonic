@@ -11,18 +11,33 @@ type Props = {
   currentAgent?: AgentType;
   loading?: boolean;
   onSelectAgent: (agent: AgentType) => void;
+  onAddAgent?: () => void;
 };
 
-const AgentList: React.FC<Props> = ({ agentList, currentAgent, loading, onSelectAgent }) => {
-  const onAddAgent = () => {
-    message.info('正在开发中，敬请期待');
+const AgentList: React.FC<Props> = ({
+  agentList,
+  currentAgent,
+  loading,
+  onSelectAgent,
+  onAddAgent,
+}) => {
+  const handleAddAgent = () => {
+    if (onAddAgent) {
+      onAddAgent();
+    } else {
+      message.info('正在开发中，敬请期待');
+    }
   };
 
   return (
     <div className={styles.agentList}>
       <div className={styles.header}>
         <div className={styles.headerTitle}>智能助理</div>
-        <PlusCircleOutlined className={styles.plusIcon} onClick={onAddAgent} />
+        <PlusCircleOutlined
+          className={styles.plusIcon}
+          title="新建助理"
+          onClick={handleAddAgent}
+        />
       </div>
       <div className={styles.agentListContent}>
         {loading &&

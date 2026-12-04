@@ -1,5 +1,6 @@
 import { message, Modal } from 'antd';
 import { useEffect, useState } from 'react';
+import { history, useLocation } from '@umijs/max';
 import AgentsSection from './AgentsSection';
 import { uuid, jsonParse } from '@/utils/utils';
 import {
@@ -21,6 +22,16 @@ const Agent = () => {
   const [modalVisible, setModalVisible] = useState(false);
   const [showDetail, setShowDetail] = useState<boolean>(false);
   const [toolConfig, setAgentConfig] = useState<any>({});
+  const location = useLocation();
+
+  useEffect(() => {
+    const searchParams = new URLSearchParams(location.search);
+    if (searchParams.get('action') === 'create') {
+      setCurrentAgent(undefined);
+      setShowDetail(true);
+      history.replace('/agent');
+    }
+  }, [location.search]);
 
   useEffect(() => {
     const config = jsonParse(currentAgent?.toolConfig, {});

@@ -6,6 +6,7 @@ import RegisterForm from './components/RegisterForm';
 // import ForgetPwdForm from './components/ForgetPwdForm';
 import { ROUTE_AUTH_CODES } from '../../../config/routes';
 import S2Icon, { ICON } from '@/components/S2Icon';
+import LogoRMark from '@/components/LogoRMark';
 import React, { useState } from 'react';
 import { useForm } from 'antd/lib/form/Form';
 import type { RegisterFormDetail } from './components/types';
@@ -99,7 +100,10 @@ const LoginPage: React.FC = () => {
                       color="#296DF3"
                       style={{ display: 'inline-block', marginTop: 8 }}
                     />
-                    <div>SuperSonic</div>
+                    <div style={{ position: 'relative', display: 'inline-block', lineHeight: 1 }}>
+                      SuperSonic
+                      <LogoRMark style={{ top: -5, height: 16, minWidth: 19, fontSize: 11 }} />
+                    </div>
                   </Space>
                 </h3>
                 <Item name="name" rules={[{ required: true }]} label="">

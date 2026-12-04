@@ -58,17 +58,20 @@
     flex: 1 1 auto;
     flex-direction: column;
     min-height: 0;
-    padding: 4px 8px;
-    row-gap: 2px;
+    padding: 4px 10px;
+    row-gap: 4px;
     overflow-y: auto;
 
     .agentItem {
+      position: relative;
       display: flex;
       align-items: center;
-      padding: 8px 4px;
-      column-gap: 8px;
-      border-radius: 8px;
+      padding: 8px 10px;
+      column-gap: 10px;
+      border: 1px solid transparent;
+      border-radius: 10px;
       cursor: pointer;
+      transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 
       :global {
         .ant-skeleton-avatar {
@@ -77,42 +80,68 @@
       }
 
       .avatar {
-        font-size: 40px;
+        flex-shrink: 0;
+        font-size: 36px;
       }
 
       .agentInfo {
         display: flex;
+        flex: 1;
         flex-direction: column;
+        min-width: 0;
         row-gap: 2px;
 
         .agentName {
-          color: #000;
+          color: #1d2129;
+          font-weight: 500;
           font-size: 14px;
-        }
-
-        .agentInfo {
-          flex: 1;
-          min-width: 0;
+          line-height: 1.35;
+          overflow: hidden;
+          white-space: nowrap;
+          text-overflow: ellipsis;
+          transition: color 0.16s ease;
         }
 
         .agentDesc {
           width: 100%;
-          max-width: 160px;
           overflow: hidden;
-          color: var(--text-color-fourth);
+          color: #86909c;
           font-size: 12px;
+          line-height: 1.35;
           white-space: nowrap;
           text-overflow: ellipsis;
+          transition: color 0.16s ease;
         }
       }
 
-      &:hover,
-      &.active {
-        background: #22a5f7;
+      &:hover {
+        background: rgba(15, 23, 42, 0.04);
+      }
 
-        .agentName,
+      &.active {
+        background: #eef4ff;
+        border-color: #d6e4ff;
+        box-shadow: 0 1px 3px rgba(22, 114, 250, 0.06);
+
+        &::before {
+          position: absolute;
+          top: 50%;
+          left: 0;
+          width: 3px;
+          height: 20px;
+          background: #1672fa;
+          border-radius: 0 3px 3px 0;
+          transform: translateY(-50%);
+          content: '';
+        }
+
+        .agentName {
+          color: #1672fa;
+          font-weight: 600;
+        }
+
         .agentDesc {
-          color: #fff;
+          color: #5c6577;
         }
       }
     }

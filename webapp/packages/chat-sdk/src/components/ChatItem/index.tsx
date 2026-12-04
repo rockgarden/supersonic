@@ -24,6 +24,7 @@ import {
 import { PARSE_ERROR_TIP, PREFIX_CLS, SEARCH_EXCEPTION_TIP } from '../../common/constants';
 import { Alert, message, Spin } from 'antd';
 import IconFont from '../IconFont';
+import CopilotAvatar from '../../Chat/components/CopilotAvatar';
 import ExpandParseTip from './ExpandParseTip';
 import ParseTip from './ParseTip';
 import ExecuteItem from './ExecuteItem';
@@ -608,7 +609,7 @@ const ChatItem: React.FC<Props> = ({
   return (
     <ChartItemContext.Provider value={{ register, call }}>
       <div className={prefixCls}>
-        {!isMobile && <IconFont type="icon-zhinengsuanfa" className={`${prefixCls}-avatar`} />}
+        {!isMobile && <CopilotAvatar className={`${prefixCls}-avatar`} />}
         <div className={isMobile ? `${prefixCls}-mobile-msg-card` : ''}>
           <div className={`${prefixCls}-time`}>
             {parseTimeCost?.parseStartTime

@@ -25,6 +25,7 @@ type Props = {
   apiUrl?: string;
   onReportMsgEvent?: (msg: string, valid: boolean) => void;
   onOpenChatPage?: (agentId?: number) => void;
+  onAddAgent?: () => void;
 };
 
 const Copilot: ForwardRefRenderFunction<any, Props> = (
@@ -37,6 +38,7 @@ const Copilot: ForwardRefRenderFunction<any, Props> = (
     apiUrl,
     onReportMsgEvent,
     onOpenChatPage,
+    onAddAgent,
   },
   ref
 ) => {
@@ -62,6 +64,31 @@ const Copilot: ForwardRefRenderFunction<any, Props> = (
     }
   }, [apiUrl]);
 
+  useEffect(() => {
+    if (!chatVisible) {
+      return;
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) {
+        return;
+      }
+      const hasOpenOverlay = Array.from(
+        document.querySelectorAll<HTMLElement>('.ant-modal-wrap, .ant-drawer-open')
+      ).some((el) => {
+        const style = window.getComputedStyle(el);
+        return style.display !== 'none' && style.visibility !== 'hidden';
+      });
+      if (hasOpenOverlay) {
+        return;
+      }
+      setChatVisible(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [chatVisible]);
+
   const sendCopilotMsg = (params: SendMsgParamsType) => {
     chatRef?.current?.sendCopilotMsg(params);
     updateChatVisible(true);
@@ -83,6 +110,13 @@ const Copilot: ForwardRefRenderFunction<any, Props> = (
     onOpenChatPage?.(currentAgent?.id);
   };
 
+  const handleAddAgent = () => {
+    if (onAddAgent) {
+      updateChatVisible(false);
+      onAddAgent();
+    }
+  };
+
   const onMinimizeCopilot = (e: any) => {
     e.stopPropagation();
     updateChatVisible(false);
@@ -91,6 +125,7 @@ const Copilot: ForwardRefRenderFunction<any, Props> = (
 
   const copilotClass = classNames(styles.copilot, {
     [styles.copilotMinimized]: copilotMinimized,
+    [styles.copilotActive]: chatVisible,
   });
 
   const chatPopoverClass = classNames(styles.chatPopover, {
@@ -112,19 +147,39 @@ const Copilot: ForwardRefRenderFunction<any, Props> = (
         </div>
       </div>
       <div className={styles.copilotContent} style={{ display: chatVisible ? 'block' : 'none' }}>
+        <div className={styles.copilotMask} onClick={onCloseChat} />
         <div className={chatPopoverClass}>
           <div className={styles.header}>
-            <div className={styles.leftSection}>
-              <CloseOutlined className={styles.close} onClick={onCloseChat} />
-              {onOpenChatPage && (
-                <IconFont
-                  type="icon-weibiaoti-"
-                  className={styles.transfer}
-                  onClick={onTransferChat}
-                />
-              )}
+            <div className={styles.titleGroup}>
+              <span className={styles.brandBadge}>
+                <IconFont type="icon-copilot-fill" />
+              </span>
+              <span className={styles.title}>{copilotTitle}</span>
+              <span className={styles.aiTag}>AI</span>
             </div>
-            <div className={styles.title}>{copilotTitle}</div>
+            <div className={styles.rightSection}>
+              <span className={styles.escHint}>ESC</span>
+              {onOpenChatPage && (
+                <button
+                  type="button"
+                  className={styles.actionBtn}
+                  onClick={onTransferChat}
+                  title="在新页面打开"
+                  aria-label="在新页面打开"
+                >
+                  <IconFont type="icon-weibiaoti-" className={styles.transfer} />
+                </button>
+              )}
+              <button
+                type="button"
+                className={styles.actionBtn}
+                onClick={onCloseChat}
+                title="关闭 (ESC)"
+                aria-label="关闭"
+              >
+                <CloseOutlined className={styles.close} />
+              </button>
+            </div>
           </div>
           <div className={styles.chat}>
             <Chat
@@ -136,6 +191,7 @@ const Copilot: ForwardRefRenderFunction<any, Props> = (
               isCopilot
               onCurrentAgentChange={setCurrentAgent}
               onReportMsgEvent={onReportMsgEvent}
+              onAddAgent={onAddAgent ? handleAddAgent : undefined}
               ref={chatRef}
             />
           </div>

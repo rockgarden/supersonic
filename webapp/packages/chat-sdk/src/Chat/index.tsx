@@ -40,6 +40,7 @@ type Props = {
   isCopilot?: boolean;
   onCurrentAgentChange?: (agent?: AgentType) => void;
   onReportMsgEvent?: (msg: string, valid: boolean) => void;
+  onAddAgent?: () => void;
 };
 
 const Chat: ForwardRefRenderFunction<any, Props> = (
@@ -54,6 +55,7 @@ const Chat: ForwardRefRenderFunction<any, Props> = (
     isCopilot,
     onCurrentAgentChange,
     onReportMsgEvent,
+    onAddAgent,
   },
   ref
 ) => {
@@ -65,7 +67,7 @@ const Chat: ForwardRefRenderFunction<any, Props> = (
   const [currentConversation, setCurrentConversation] = useState<
     ConversationDetailType | undefined
   >(isMobile ? { chatId: 0, chatName: '问答' } : undefined);
-  const [historyVisible, setHistoryVisible] = useState(false);
+  const [historyVisible, setHistoryVisible] = useState(!isMobile);
   const [agentList, setAgentList] = useState<AgentType[]>([]);
   const [agentListLoading, setAgentListLoading] = useState(false);
   const [currentAgent, setCurrentAgent] = useState<AgentType>();
@@ -398,6 +400,7 @@ const Chat: ForwardRefRenderFunction<any, Props> = (
               currentAgent={currentAgent}
               loading={agentListLoading}
               onSelectAgent={onSelectAgent}
+              onAddAgent={onAddAgent}
             />
           )}
           <div className={styles.chatApp}>

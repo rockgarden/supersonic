@@ -1,5 +1,6 @@
 import RightContent from '@/components/RightContent';
 import S2Icon, { ICON } from '@/components/S2Icon';
+import LogoRMark from '@/components/LogoRMark';
 import { Space, Spin, ConfigProvider } from 'antd';
 import ScaleLoader from 'react-spinners/ScaleLoader';
 import { history, RunTimeLayoutConfig } from '@umijs/max';
@@ -131,7 +132,10 @@ export const layout: RunTimeLayoutConfig = (params) => {
           style={{ display: 'inline-block', marginTop: 8 }}
         />
         <div className="logo" style={{ position: 'relative', top: '-2px' }}>
-          SuperSonic
+          <span style={{ position: 'relative', display: 'inline-block', lineHeight: 1 }}>
+            SuperSonic
+            <LogoRMark />
+          </span>
         </div>
       </Space>
     ),
@@ -150,7 +154,13 @@ export const layout: RunTimeLayoutConfig = (params) => {
             {/* <AppPage dom={dom} /> */}
             {dom}
             {history.location.pathname !== '/chat' && !isMobile && (
-              <Copilot token={getToken() || ''} isDeveloper />
+              <Copilot
+                token={getToken() || ''}
+                isDeveloper
+                onAddAgent={() => {
+                  history.push('/agent?action=create');
+                }}
+              />
             )}
           </div>
         </ConfigProvider>

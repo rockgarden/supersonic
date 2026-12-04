@@ -14,7 +14,7 @@ import styles from './style.module.less';
 import { AgentType, ConversationDetailType } from '../type';
 import { DEFAULT_CONVERSATION_NAME } from '../constants';
 import moment from 'moment';
-import { CloseOutlined, DeleteOutlined, SearchOutlined } from '@ant-design/icons';
+import { DeleteOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 
 type Props = {
   currentAgent?: AgentType;
@@ -124,15 +124,16 @@ const Conversation: ForwardRefRenderFunction<any, Props> = (
         <div className={styles.titleBar}>
           <div className={styles.title}>历史对话</div>
           <div className={styles.rightOperation}>
-            <div
+            <button
+              type="button"
               className={styles.newConversation}
               onClick={() => {
-                addConversation();
+                onAddConversation();
               }}
             >
-              新对话
-            </div>
-            <CloseOutlined className={styles.closeIcon} onClick={onCloseConversation} />
+              <PlusOutlined className={styles.newConversationIcon} />
+              <span>新对话</span>
+            </button>
           </div>
         </div>
         <div className={styles.searchConversation}>
