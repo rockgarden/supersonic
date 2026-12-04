@@ -79,6 +79,7 @@ export type ChatAppConfigItem = {
   enable: boolean;
   intercept?: boolean;
   chatModelId: number;
+  temperature?: number | null;
 };
 
 export type ChatAppConfig = Record<string, ChatAppConfigItem>;

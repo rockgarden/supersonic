@@ -97,6 +97,42 @@ public class AgentServiceImplTest {
         assertFalse(agent.getChatAppConfig().get("QUERY_DECOMPOSE").isEnable());
     }
 
+    @Test
+    public void convertAppliesStepTemperatureOverrideWithoutMutatingChatModelConfig()
+            throws Exception {
+        ChatAppConfigDO active = new ChatAppConfigDO();
+        active.setAppKey("S2SQL_PARSER");
+        active.setStatus("active");
+        active.setVersion(3);
+        active.setPrompt("published");
+        active.setChatModelId(22L);
+        active.setEnable(true);
+        active.setTemperature(0.4);
+
+        ChatAppConfigMapper configMapper = Mockito.mock(ChatAppConfigMapper.class);
+        when(configMapper.selectList(any())).thenReturn(List.of(active));
+
+        com.tencent.supersonic.common.pojo.ChatModelConfig sharedModelConfig =
+                com.tencent.supersonic.common.pojo.ChatModelConfig.builder().temperature(0.0)
+                        .build();
+        com.tencent.supersonic.common.config.ChatModel chatModel =
+                new com.tencent.supersonic.common.config.ChatModel();
+        chatModel.setId(22);
+        chatModel.setConfig(sharedModelConfig);
+        ChatModelService chatModelService = Mockito.mock(ChatModelService.class);
+        when(chatModelService.getChatModel(22)).thenReturn(chatModel);
+
+        AgentServiceImpl service = newService(configMapper);
+        setField(service, "chatModelService", chatModelService);
+
+        Agent agent = convert(service, "embedded");
+
+        ChatApp config = agent.getChatAppConfig().get("S2SQL_PARSER");
+        assertEquals(0.4, config.getTemperature());
+        assertEquals(0.4, config.getChatModelConfig().getTemperature());
+        assertEquals(0.0, sharedModelConfig.getTemperature());
+    }
+
     private AgentServiceImpl newService(ChatAppConfigMapper configMapper) throws Exception {
         TableInfoHelper.initTableInfo(
                 new MapperBuilderAssistant(new MybatisConfiguration(), ""), ChatAppConfigDO.class);

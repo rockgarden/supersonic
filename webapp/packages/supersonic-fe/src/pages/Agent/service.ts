@@ -77,6 +77,7 @@ export type ChatAppVersion = AgentVersion & {
   chatModelId?: number;
   enable?: boolean;
   intercept?: boolean;
+  temperature?: number | null;
 };
 
 export function listChatAppVersions(agentId: number, appKey: string) {
@@ -93,6 +94,7 @@ export function saveChatAppDraft(data: {
   chatModelId?: number;
   enable?: boolean;
   intercept?: boolean;
+  temperature?: number | null;
 }) {
   return request<Result<ChatAppVersion>>(`${process.env.APP_API_BASE_URL}chat/chatApp/saveDraft`, {
     method: 'POST',

@@ -240,6 +240,7 @@ public class AgentServiceImpl extends ServiceImpl<AgentDOMapper, AgentDO> implem
                     : activeApp.getChatModelId().intValue());
             app.setEnable(Boolean.TRUE.equals(activeApp.getEnable()));
             app.setIntercept(activeApp.getIntercept());
+            app.setTemperature(activeApp.getTemperature());
             app.setVersion(activeApp.getVersion());
             app.setStatus(activeApp.getStatus());
             chatAppConfig.put(activeApp.getAppKey(), app);
@@ -250,7 +251,16 @@ public class AgentServiceImpl extends ServiceImpl<AgentDOMapper, AgentDO> implem
             if (c.isEnable()) {// 优化，减少访问数据库的次数
                 ChatModel chatModel = chatModelService.getChatModel(c.getChatModelId());
                 if (Objects.nonNull(chatModel)) {
-                    c.setChatModelConfig(chatModel.getConfig());
+                    com.tencent.supersonic.common.pojo.ChatModelConfig modelConfig =
+                            chatModel.getConfig();
+                    if (Objects.nonNull(modelConfig) && Objects.nonNull(c.getTemperature())) {
+                        com.tencent.supersonic.common.pojo.ChatModelConfig overridden =
+                                new com.tencent.supersonic.common.pojo.ChatModelConfig();
+                        BeanUtils.copyProperties(modelConfig, overridden);
+                        overridden.setTemperature(c.getTemperature());
+                        modelConfig = overridden;
+                    }
+                    c.setChatModelConfig(modelConfig);
                 }
             }
         });

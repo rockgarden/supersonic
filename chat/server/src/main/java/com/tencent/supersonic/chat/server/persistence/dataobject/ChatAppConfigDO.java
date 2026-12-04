@@ -30,6 +30,8 @@ public class ChatAppConfigDO {
 
     private Boolean intercept;
 
+    private Double temperature;
+
     private String createdBy;
 
     private Date createdAt;

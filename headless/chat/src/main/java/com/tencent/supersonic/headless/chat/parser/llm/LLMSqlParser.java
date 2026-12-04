@@ -185,6 +185,7 @@ public class LLMSqlParser implements SemanticParser {
 
             ChatApp retryChatApp = new ChatApp();
             BeanUtils.copyProperties(chatApp, retryChatApp);
+            retryChatApp.setTemperature(null);
             retryChatApp.setChatModelConfig(retryModelConfig);
             Map<String, ChatApp> retryChatAppConfig =
                     new HashMap<>(llmReq.getChatAppConfig());

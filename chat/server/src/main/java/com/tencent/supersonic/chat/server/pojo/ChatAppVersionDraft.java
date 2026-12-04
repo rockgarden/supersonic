@@ -18,4 +18,6 @@ public class ChatAppVersionDraft {
     private Boolean enable;
 
     private Boolean intercept;
+
+    private Double temperature;
 }

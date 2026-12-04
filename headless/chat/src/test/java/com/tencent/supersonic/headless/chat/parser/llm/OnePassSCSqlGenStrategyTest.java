@@ -205,6 +205,39 @@ class OnePassSCSqlGenStrategyTest {
         assertEquals(originalExemplars, request.getDynamicExemplars());
     }
 
+    @Test
+    void appliesChatAppTemperatureOverrideWithoutMutatingSharedModelConfig() {
+        PromptHelper helper = mock(PromptHelper.class);
+        when(helper.getFewShotExemplars(any()))
+                .thenReturn(Collections.singletonList(Collections.emptyList()));
+        OnePassSCSqlGenStrategy strategy = strategy(helper);
+        OnePassSCSqlGenStrategy.SemanticSqlExtractor extractor =
+                mock(OnePassSCSqlGenStrategy.SemanticSqlExtractor.class);
+        OnePassSCSqlGenStrategy.SemanticSql sql = new OnePassSCSqlGenStrategy.SemanticSql();
+        sql.setSql("SELECT 1");
+        when(extractor.generateSemanticSql(anyString())).thenReturn(sql);
+
+        ChatModelConfig sharedConfig = ChatModelConfig.builder().temperature(0.0).build();
+        LLMReq request = new LLMReq();
+        request.setQueryText("question");
+        request.setChatAppConfig(Collections.singletonMap(OnePassSCSqlGenStrategy.APP_KEY,
+                ChatApp.builder().prompt("{{exemplar}} {{question}} {{schema}} {{information}}")
+                        .temperature(0.35).chatModelConfig(sharedConfig).build()));
+
+        org.mockito.ArgumentCaptor<ChatModelConfig> configCaptor =
+                org.mockito.ArgumentCaptor.forClass(ChatModelConfig.class);
+        try (MockedStatic<AiServices> services = mockStatic(AiServices.class)) {
+            services.when(() -> AiServices.create(
+                    eq(OnePassSCSqlGenStrategy.SemanticSqlExtractor.class),
+                    any(ChatLanguageModel.class))).thenReturn(extractor);
+            strategy.generate(request);
+        }
+
+        org.mockito.Mockito.verify(strategy).getChatLanguageModel(configCaptor.capture());
+        assertEquals(0.35, configCaptor.getValue().getTemperature());
+        assertEquals(0.0, sharedConfig.getTemperature());
+    }
+
     private String captureRenderedPrompt(String promptTemplate) {
         PromptHelper helper = mock(PromptHelper.class);
         when(helper.getFewShotExemplars(any()))

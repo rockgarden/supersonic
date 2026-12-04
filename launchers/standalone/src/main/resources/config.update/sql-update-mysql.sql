@@ -431,3 +431,6 @@ ALTER TABLE s2_dictionary_task MODIFY COLUMN `description` TEXT;
 
 --20261110
 ALTER TABLE s2_data_set MODIFY COLUMN `description` VARCHAR(1000);
+
+--20261205
+ALTER TABLE s2_chat_app_config ADD COLUMN `temperature` double DEFAULT NULL;

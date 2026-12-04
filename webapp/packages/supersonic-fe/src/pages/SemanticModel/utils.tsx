@@ -164,6 +164,68 @@ export const genneratorFormItemList = (itemList: ConfigParametersItem[]) => {
         defaultItem = <TextArea placeholder={placeholder} style={{ height: 100 }} />;
         break;
       case 'number':
+        if (name === 's2.parser.self-consistency.number') {
+          itemList.push(
+            <div key={name}>
+              <FormItem
+                name={name}
+                rules={[{ required: !!require, message: `请输入${comment}` }]}
+                label={comment}
+                tooltip={description}
+              >
+                <DisabledWheelNumberInput
+                  min={1}
+                  precision={0}
+                  placeholder={placeholder}
+                  style={{ width: '100%' }}
+                />
+              </FormItem>
+              <FormItem
+                noStyle
+                shouldUpdate={(prev, curr) => prev?.[name] !== curr?.[name]}
+              >
+                {({ getFieldValue }) => {
+                  const count = Number(getFieldValue(name));
+                  if (!Number.isFinite(count) || count <= 1) {
+                    return null;
+                  }
+                  return (
+                    <div
+                      style={{
+                        marginTop: -12,
+                        marginBottom: 16,
+                        padding: '8px 12px',
+                        borderRadius: 6,
+                        backgroundColor: '#fffbeb',
+                        border: '1px solid #fde68a',
+                        color: '#92400e',
+                        fontSize: 12,
+                        lineHeight: '20px',
+                      }}
+                    >
+                      多路投票需依赖采样差异：若缺少多样 few-shot 样例且模型 Temperature 为 0，多次输出可能一致。建议前往{' '}
+                      <a
+                        onClick={() => history.push('/agent')}
+                        style={{ color: '#296df3', fontWeight: 500 }}
+                      >
+                        助理管理
+                      </a>
+                      （选中目标助理 → 问题配置 → SQL 生成与修正 → 语义SQL解析）单独将 Temperature 设为 0.2～0.5，或在{' '}
+                      <a
+                        onClick={() => history.push('/llm')}
+                        style={{ color: '#296df3', fontWeight: 500 }}
+                      >
+                        模型管理
+                      </a>
+                      （编辑对应模型 → Temperature）调整模型连接；同时注意 Token 消耗约为设定值的 {count} 倍。
+                    </div>
+                  );
+                }}
+              </FormItem>
+            </div>,
+          );
+          return itemList;
+        }
         // defaultItem = <InputNumber placeholder={placeholder} style={{ width: '100%' }} />;
         defaultItem = (
           <DisabledWheelNumberInput placeholder={placeholder} style={{ width: '100%' }} />

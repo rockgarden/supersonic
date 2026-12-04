@@ -1,6 +1,7 @@
 import {
   Form,
   Input,
+  InputNumber,
   Button,
   Switch,
   Tabs,
@@ -350,6 +351,10 @@ const AgentForm: React.FC<Props> = ({
         chatModelId: config.chatModelId,
         enable: config.enable,
         intercept: config.intercept,
+        temperature:
+          config.temperature === undefined || config.temperature === null
+            ? null
+            : Number(config.temperature),
       });
       if (code === 200 && data) {
         await refreshChatAppVersions();
@@ -426,6 +431,7 @@ const AgentForm: React.FC<Props> = ({
           chatModelId: version.chatModelId,
           enable: version.enable,
           intercept: version.intercept,
+          temperature: version.temperature ?? null,
         },
       },
     });
@@ -439,6 +445,7 @@ const AgentForm: React.FC<Props> = ({
           chatModelId: version.chatModelId,
           enable: version.enable,
           intercept: version.intercept,
+          temperature: version.temperature ?? null,
         },
       },
     });
@@ -787,6 +794,22 @@ const AgentForm: React.FC<Props> = ({
                         options={llmConfigListOptions}
                       />
                     </FormItem>
+                    {item.value === 'S2SQL_PARSER' && (
+                      <FormItem
+                        name={['chatAppConfig', item.value, 'temperature']}
+                        label="Temperature（可选覆盖）"
+                        tooltip="留空时继承所选大模型连接的默认 Temperature；开启多路 self-consistency（> 1）且缺少多样 few-shot 样例时，建议在此单独设为 0.2～0.5，不影响其他步骤。"
+                      >
+                        <InputNumber
+                          min={0}
+                          max={1}
+                          step={0.1}
+                          precision={2}
+                          style={{ width: '100%' }}
+                          placeholder="留空则继承所选大模型的默认 Temperature"
+                        />
+                      </FormItem>
+                    )}
                     {item.value !== 'QUERY_PLANNER' && (
                       <FormItem
                         name={['chatAppConfig', item.value, 'prompt']}

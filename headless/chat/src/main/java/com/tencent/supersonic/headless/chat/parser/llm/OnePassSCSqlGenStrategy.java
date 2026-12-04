@@ -20,12 +20,14 @@ import org.apache.commons.lang.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -89,7 +91,13 @@ public class OnePassSCSqlGenStrategy extends SqlGenStrategy {
 
         // 2.generate sql generation prompt for each self-consistency inference
         ChatApp chatApp = llmReq.getChatAppConfig().get(APP_KEY);
-        ChatModelConfig chatModelConfig = chatApp.getChatModelConfig();
+        ChatModelConfig chatModelConfig = new ChatModelConfig();
+        if (chatApp.getChatModelConfig() != null) {
+            BeanUtils.copyProperties(chatApp.getChatModelConfig(), chatModelConfig);
+        }
+        if (chatApp.getTemperature() != null) {
+            chatModelConfig.setTemperature(chatApp.getTemperature());
+        }
         if (!StringUtils.isBlank(parserConfig.getParameterValue(PARSER_FORMAT_JSON_TYPE))) {
             chatModelConfig.setJsonFormat(true);
             chatModelConfig
@@ -135,11 +143,29 @@ public class OnePassSCSqlGenStrategy extends SqlGenStrategy {
             throw new IllegalStateException("SQL generation returned no valid SQL");
         }
         Pair<String, Map<String, Double>> sqlMapPair = ResponseHelper.selfConsistencyVote(outputs);
+        log.info("OnePassSCSqlGenStrategy self-consistency summary: query={}, runs={}, valid={}, "
+                + "temperature={}, winner=[{}], weights={}",
+                llmReq.getQueryText(), promptTasks.size(), outputs.size(),
+                chatModelConfig.getTemperature(), normalizeSqlForLog(sqlMapPair.getLeft()),
+                formatWeightsForLog(sqlMapPair.getRight()));
         llmResp.setSqlOutput(sqlMapPair.getLeft());
         List<Text2SQLExemplar> usedExemplars = output2Exemplars.get(sqlMapPair.getLeft());
         llmResp.setSqlRespMap(ResponseHelper.buildSqlRespMap(usedExemplars, sqlMapPair.getRight()));
 
         return llmResp;
+    }
+
+    private String normalizeSqlForLog(String sql) {
+        return sql == null ? "" : sql.replaceAll("\\s+", " ").trim();
+    }
+
+    private Map<String, Double> formatWeightsForLog(Map<String, Double> weights) {
+        Map<String, Double> formatted = new LinkedHashMap<>();
+        if (weights != null) {
+            weights.forEach((sql, weight) -> formatted.put(normalizeSqlForLog(sql),
+                    Math.round(weight * 1000.0) / 1000.0));
+        }
+        return formatted;
     }
 
     private Prompt generatePrompt(LLMReq llmReq, LLMResp llmResp, ChatApp chatApp) {

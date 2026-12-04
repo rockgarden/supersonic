@@ -156,6 +156,27 @@ public class ChatAppConfigServiceImplTest {
         verify(configMapper).insert(Mockito.<ChatAppConfigDO>any());
     }
 
+    @Test
+    public void saveDraftInsertsWhenTemperatureDiffersAndRejectsOutOfRange() {
+        ChatAppConfigDO active = version(1, "active", "prompt", 3L, true, true);
+        active.setTemperature(null);
+        when(configMapper.selectOne(any())).thenReturn(null).thenReturn(active);
+
+        ChatAppVersionDraft changed = draft();
+        changed.setTemperature(0.3);
+        ChatAppConfigDO result = service.saveDraft(changed, user);
+
+        assertEquals("draft", result.getStatus());
+        assertEquals(0.3, result.getTemperature());
+        verify(configMapper).insert(Mockito.<ChatAppConfigDO>any());
+
+        ChatAppVersionDraft invalid = draft();
+        invalid.setTemperature(2.5);
+        ResponseStatusException ex = assertThrows(ResponseStatusException.class,
+                () -> service.saveDraft(invalid, user));
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatusCode());
+    }
+
     private ChatAppConfigDO version(int version, String status, String prompt, Long chatModelId,
             Boolean enable) {
         return version(version, status, prompt, chatModelId, enable, null);

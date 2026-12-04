@@ -587,6 +587,7 @@ CREATE TABLE IF NOT EXISTS s2_chat_app_config (
     chat_model_id BIGINT,
     enable BOOLEAN,
     intercept BOOLEAN,
+    temperature DOUBLE,
     created_by VARCHAR(64),
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -594,3 +595,4 @@ CREATE TABLE IF NOT EXISTS s2_chat_app_config (
     CONSTRAINT uk_chat_app_version UNIQUE (agent_id, app_key, version),
     CONSTRAINT uk_chat_app_active UNIQUE (agent_id, app_key, active_flag)
 );
+ALTER TABLE s2_chat_app_config ADD COLUMN IF NOT EXISTS temperature DOUBLE;
