@@ -1,0 +1,16 @@
+{
+	"mcpServers": {
+		"browserpilot": {
+			"type": "stdio",
+			"command": "npx",
+			"args": [
+				"-y",
+				"@puxora/browserpilot",
+				"mcp"
+			],
+			"tools": [
+				"*"
+			]
+		}
+	}
+}
