@@ -40,6 +40,7 @@ public class QueryNLReq extends SemanticQueryReq implements Serializable {
     private boolean decompositionChild;
     private List<SubQuestion> pendingSubQuestions = Lists.newArrayList();
     private boolean preserveDataSetCandidates;
+    private boolean skipEmbeddingMapper;
     private boolean descriptionMapped;
     private boolean isAgentEnabled = false;
 

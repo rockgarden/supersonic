@@ -88,12 +88,19 @@ public class ParserConfig extends ParameterConfig {
             "true=Agent数据集路由确认真实无匹配时直接分流至OUT_OF_SCOPE拒答并返回简介；false=旁路继续原解析流程",
             "bool", "语义解析配置");
 
+    public static final Parameter SUBQUESTION_MAX_CONCURRENCY = new Parameter(
+            "s2.parser.subquestion.max-concurrency", "3", "子问题与多需求并发路数上限",
+            "控制多需求覆盖评估、独立子问题解析及子问题执行的最大并发路数；设为1时退化为串行，"
+                    + "若上游LLM网关容易限流或挂起建议调低至1~2",
+            "number", "语义解析配置");
+
     @Override
     public List<Parameter> getSysParameters() {
         return Lists.newArrayList(PARSER_LINKING_VALUE_ENABLE, PARSER_RULE_CORRECTOR_ENABLE,
                 PARSER_FEW_SHOT_NUMBER, PARSER_SELF_CONSISTENCY_NUMBER, PARSER_SHOW_COUNT,
                 PARSER_FIELDS_COUNT_THRESHOLD, INTENT_ANALYSIS_INTERCEPT,
                 INTENT_ANALYSIS_TIMEOUT_SECONDS, PARSER_SCHEMA_VALIDATE_RETRY_ENABLE,
-                NO_MATCH_DATASET_REJECT_ENABLE, AGENT_TOP1_FALLBACK_ENABLE);
+                NO_MATCH_DATASET_REJECT_ENABLE, AGENT_TOP1_FALLBACK_ENABLE,
+                SUBQUESTION_MAX_CONCURRENCY);
     }
 }

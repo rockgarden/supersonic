@@ -1,5 +1,8 @@
 package com.tencent.supersonic.headless.chat.parser.llm;
 
+import com.alibaba.fastjson2.JSON;
+import com.google.common.cache.Cache;
+import com.google.common.cache.CacheBuilder;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.common.pojo.Text2SQLExemplar;
@@ -19,16 +22,24 @@ import org.apache.commons.lang.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 
 @Service
 @Slf4j
 public class UnitCompletionSqlGenStrategy extends SqlGenStrategy {
 
     public static final String UNIT_COMPLETION_APP_KEY = "UNIT_COMPLETION_PARSER";
+    private static final String NO_UNIT_SENTINEL = "__NO_UNIT__";
+
+    private final Cache<String, String> unitCache = CacheBuilder.newBuilder()
+            .maximumSize(2000)
+            .expireAfterWrite(6, TimeUnit.HOURS)
+            .build();
 
     @Autowired
     private ParserConfig parserConfig;
@@ -89,11 +100,35 @@ public class UnitCompletionSqlGenStrategy extends SqlGenStrategy {
     }
 
     public List<Map<String, Object>> completeFieldUnits(List<Map<String, Object>> fields) {
-        // 创建LLM请求对象
-        LLMReq llmReq = new LLMReq();
+        if (fields == null || fields.isEmpty()) {
+            return fields;
+        }
 
-        // 构建需要处理的字段JSON字符串
-        String schemaJson = buildSchemaJson(fields);
+        // 先过滤出真正缺失单位的 NUMBER 列，优先命中本地缓存，避免纯维度列或重复查询调用 LLM
+        List<Integer> uncachedIndexes = new ArrayList<>();
+        List<Map<String, Object>> uncachedFields = new ArrayList<>();
+        for (int i = 0; i < fields.size(); i++) {
+            Map<String, Object> field = fields.get(i);
+            if (!needsUnitCompletion(field)) {
+                continue;
+            }
+            String cacheKey = buildUnitCacheKey(field);
+            String cachedUnit = unitCache.getIfPresent(cacheKey);
+            if (cachedUnit != null) {
+                if (!NO_UNIT_SENTINEL.equals(cachedUnit)) {
+                    field.put("unit", cachedUnit);
+                }
+                continue;
+            }
+            uncachedIndexes.add(i);
+            uncachedFields.add(field);
+        }
+        if (uncachedFields.isEmpty()) {
+            return fields;
+        }
+
+        // 构建需要处理的字段JSON字符串（仅发送待补全的未命中缓存列）
+        String schemaJson = buildSchemaJson(uncachedFields);
 
         // 获取聊天应用配置
         Optional<ChatApp> chatAppOptional = ChatAppManager.getApp(UNIT_COMPLETION_APP_KEY);
@@ -105,7 +140,8 @@ public class UnitCompletionSqlGenStrategy extends SqlGenStrategy {
         ChatApp chatApp = chatAppOptional.get();
 
         ChatModelConfig chatModelConfig = chatApp.getChatModelConfig();
-        if (!StringUtils.isBlank(parserConfig.getParameterValue(ParserConfig.PARSER_FORMAT_JSON_TYPE))) {
+        if (chatModelConfig != null && parserConfig != null
+                && !StringUtils.isBlank(parserConfig.getParameterValue(ParserConfig.PARSER_FORMAT_JSON_TYPE))) {
             chatModelConfig.setJsonFormat(true);
             chatModelConfig.setJsonFormatType(parserConfig.getParameterValue(ParserConfig.PARSER_FORMAT_JSON_TYPE));
         }
@@ -132,11 +168,24 @@ public class UnitCompletionSqlGenStrategy extends SqlGenStrategy {
             String resultStr = extractor.completeUnits(prompt.toUserMessage().singleText());
             log.info("Unit completion result string: {}", resultStr);
 
-            // 手动解析返回的JSON字符串
             if (resultStr != null && !resultStr.isEmpty()) {
-                // 这里需要引入JSON解析库，比如Jackson或Gson
-                // 临时使用简单的方式解析或添加相关依赖
-                return parseJsonResult(resultStr, fields);
+                List<Map<String, Object>> completedSubset = parseJsonResult(resultStr, uncachedFields);
+                if (completedSubset != null && completedSubset.size() == uncachedIndexes.size()) {
+                    for (int idx = 0; idx < uncachedIndexes.size(); idx++) {
+                        int targetIndex = uncachedIndexes.get(idx);
+                        Map<String, Object> completed = completedSubset.get(idx);
+                        Map<String, Object> original = fields.get(targetIndex);
+                        Object unitObj = completed == null ? null : completed.get("unit");
+                        String unitStr = unitObj == null ? null : String.valueOf(unitObj).trim();
+                        if (StringUtils.isNotBlank(unitStr)) {
+                            original.put("unit", unitStr);
+                            unitCache.put(buildUnitCacheKey(original), unitStr);
+                        } else {
+                            unitCache.put(buildUnitCacheKey(original), NO_UNIT_SENTINEL);
+                        }
+                    }
+                }
+                return fields;
             } else {
                 log.warn("No unit completion result returned");
                 return fields;
@@ -147,12 +196,31 @@ public class UnitCompletionSqlGenStrategy extends SqlGenStrategy {
         }
     }
 
-    private List<Map<String, Object>> parseJsonResult(String resultStr, List<Map<String, Object>> originalFields) {
-        // 这里需要根据实际情况实现JSON解析逻辑
-        // 如果无法解析则返回原始字段
-        try {
-            List<Map<String, Object>> listMap = com.alibaba.fastjson2.JSON.parseObject(resultStr, new com.alibaba.fastjson2.TypeReference<List<Map<String, Object>>>(){}.getType());
+    static boolean needsUnitCompletion(Map<String, Object> field) {
+        if (field == null) {
+            return false;
+        }
+        Object showType = field.get("showType");
+        Object unit = field.get("unit");
+        return "NUMBER".equals(showType)
+                && (unit == null || StringUtils.isBlank(String.valueOf(unit)));
+    }
 
+    static String buildUnitCacheKey(Map<String, Object> field) {
+        String modelId = field.get("modelId") == null ? "" : String.valueOf(field.get("modelId"));
+        String bizName = field.get("bizName") == null ? "" : String.valueOf(field.get("bizName"));
+        String name = field.get("name") == null ? "" : String.valueOf(field.get("name"));
+        return modelId + "|" + bizName + "|" + name;
+    }
+
+    void clearCache() {
+        unitCache.invalidateAll();
+    }
+
+    private List<Map<String, Object>> parseJsonResult(String resultStr, List<Map<String, Object>> originalFields) {
+        try {
+            List<Map<String, Object>> listMap = JSON.parseObject(resultStr,
+                    new com.alibaba.fastjson2.TypeReference<List<Map<String, Object>>>() {}.getType());
             return listMap;
         } catch (Exception e) {
             log.error("Failed to parse unit completion result: ", e);
@@ -160,29 +228,8 @@ public class UnitCompletionSqlGenStrategy extends SqlGenStrategy {
         }
     }
 
-    private String buildSchemaJson(List<Map<String, Object>> fields) {
-        // 将字段列表转换为JSON字符串
-        StringBuilder jsonBuilder = new StringBuilder();
-        jsonBuilder.append("[");
-        for (int i = 0; i < fields.size(); i++) {
-            if (i > 0) jsonBuilder.append(",");
-            jsonBuilder.append("{");
-            Map<String, Object> field = fields.get(i);
-            for (Map.Entry<String, Object> entry : field.entrySet()) {
-                if (entry.getValue() != null) {
-                    jsonBuilder.append("\"").append(entry.getKey()).append("\":\"");
-                    jsonBuilder.append(entry.getValue().toString()).append("\"");
-                } else {
-                    jsonBuilder.append("\"").append(entry.getKey()).append("\":null");
-                }
-                if (i < field.size() - 1) {
-                    jsonBuilder.append(",");
-                }
-            }
-            jsonBuilder.append("}");
-        }
-        jsonBuilder.append("]");
-        return jsonBuilder.toString();
+    String buildSchemaJson(List<Map<String, Object>> fields) {
+        return JSON.toJSONString(fields);
     }
 
     @Override

@@ -53,6 +53,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
+import java.util.concurrent.Executor;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static com.tencent.supersonic.headless.chat.parser.ParserConfig.PARSER_EXEMPLAR_RECALL_NUMBER;
@@ -1133,11 +1135,30 @@ public class NL2SQLParser implements ChatQueryParser {
         return parseSubQuestions(parseContext, originalRequest, subQuestions, chatLayerService);
     }
 
+    private static final class ChildParseOutcome {
+        private final SubQuestion subQuestion;
+        private final SubQuestionGroup group;
+        private final ParseResp response;
+        private final List<Text2SQLExemplar> exemplars;
+        private final Exception error;
+
+        private ChildParseOutcome(SubQuestion subQuestion, SubQuestionGroup group,
+                ParseResp response, List<Text2SQLExemplar> exemplars, Exception error) {
+            this.subQuestion = subQuestion;
+            this.group = group;
+            this.response = response;
+            this.exemplars = exemplars;
+            this.error = error;
+        }
+    }
+
     private boolean parseSubQuestions(ParseContext parseContext, QueryNLReq originalRequest,
             List<SubQuestion> subQuestions, ChatLayerService chatLayerService) {
         List<SubQuestionGroup> groups = new ArrayList<>();
         List<SemanticParseInfo> allParses = new ArrayList<>();
         long startTime = System.currentTimeMillis();
+        List<SubQuestion> runnableQuestions = new ArrayList<>();
+        List<SubQuestionGroup> runnableGroups = new ArrayList<>();
         for (SubQuestion subQuestion : subQuestions) {
             SubQuestionGroup group = new SubQuestionGroup();
             group.setSubQuestionId(subQuestion.getId());
@@ -1155,17 +1176,65 @@ public class NL2SQLParser implements ChatQueryParser {
                 group.setStatus(SubQuestionGroup.GroupStatus.PENDING);
                 continue;
             }
+            runnableQuestions.add(subQuestion);
+            runnableGroups.add(group);
+        }
+
+        int maxConcurrency = QueryPlanner.resolveSubQuestionMaxConcurrency();
+        Executor executor = runnableQuestions.size() > 1 && maxConcurrency > 1
+                ? QueryPlanner.resolvePlannerExecutor() : Runnable::run;
+        ExemplarServiceImpl exemplarManager = runnableQuestions.isEmpty()
+                ? null : ContextUtils.getBean(ExemplarServiceImpl.class);
+        EmbeddingConfig embeddingConfig = runnableQuestions.isEmpty()
+                ? null : ContextUtils.getBean(EmbeddingConfig.class);
+        ParserConfig parserConfig = runnableQuestions.isEmpty()
+                ? null : ContextUtils.getBean(ParserConfig.class);
+        List<Supplier<ChildParseOutcome>> tasks = new ArrayList<>(runnableQuestions.size());
+        for (int i = 0; i < runnableQuestions.size(); i++) {
+            SubQuestion subQuestion = runnableQuestions.get(i);
+            SubQuestionGroup group = runnableGroups.get(i);
+            QueryNLReq childRequest = copyQueryRequest(originalRequest);
+            childRequest.setQueryText(subQuestion.getRewrittenQuestion());
+            childRequest.setDataSetId(subQuestion.getDataSetId());
+            childRequest.setDataSetIds(Collections.singleton(subQuestion.getDataSetId()));
+            childRequest.setSelectedParseInfo(null);
+            childRequest.setContextParseInfo(null);
+            childRequest.setDecompositionChild(true);
+            childRequest.setPreserveDataSetCandidates(false);
+            childRequest.setSkipEmbeddingMapper(false);
+            tasks.add(() -> {
+                try {
+                    List<Text2SQLExemplar> exemplars = recallDynamicExemplars(
+                            parseContext, childRequest, exemplarManager, embeddingConfig,
+                            parserConfig);
+                    ParseResp childResponse = chatLayerService.parse(childRequest);
+                    return new ChildParseOutcome(subQuestion, group, childResponse, exemplars,
+                            null);
+                } catch (Exception e) {
+                    return new ChildParseOutcome(subQuestion, group, null,
+                            Collections.emptyList(), e);
+                }
+            });
+        }
+
+        List<ChildParseOutcome> outcomes =
+                QueryPlanner.runWithConcurrency(tasks, executor, maxConcurrency);
+        List<Text2SQLExemplar> mergedExemplars = new ArrayList<>();
+        for (ChildParseOutcome outcome : outcomes) {
+            SubQuestion subQuestion = outcome.subQuestion;
+            SubQuestionGroup group = outcome.group;
+            if (outcome.error != null) {
+                group.setStatus(SubQuestionGroup.GroupStatus.FAILED);
+                group.setErrorMsg("Subquestion parsing failed");
+                log.warn("QUERY_DECOMPOSE subquestion {} failed", subQuestion.getId(),
+                        outcome.error);
+                continue;
+            }
+            if (CollectionUtils.isNotEmpty(outcome.exemplars)) {
+                mergedExemplars.addAll(outcome.exemplars);
+            }
             try {
-                QueryNLReq childRequest = copyQueryRequest(originalRequest);
-                childRequest.setQueryText(subQuestion.getRewrittenQuestion());
-                childRequest.setDataSetId(subQuestion.getDataSetId());
-                childRequest.setDataSetIds(Collections.singleton(subQuestion.getDataSetId()));
-                childRequest.setSelectedParseInfo(null);
-                childRequest.setContextParseInfo(null);
-                childRequest.setDecompositionChild(true);
-                childRequest.setPreserveDataSetCandidates(false);
-                addDynamicExemplars(parseContext, childRequest);
-                ParseResp childResponse = chatLayerService.parse(childRequest);
+                ParseResp childResponse = outcome.response;
                 List<SemanticParseInfo> candidatesForQuestion = childResponse.getSelectedParses()
                         .stream()
                         .filter(parse -> Objects.equals(parse.getDataSetId(),
@@ -1206,6 +1275,9 @@ public class NL2SQLParser implements ChatQueryParser {
                 group.setErrorMsg("Subquestion parsing failed");
                 log.warn("QUERY_DECOMPOSE subquestion {} failed", subQuestion.getId(), e);
             }
+        }
+        if (CollectionUtils.isNotEmpty(mergedExemplars)) {
+            parseContext.getResponse().setUsedExemplars(mergedExemplars);
         }
 
         if (CollectionUtils.isEmpty(allParses)) {
@@ -1395,16 +1467,25 @@ public class NL2SQLParser implements ChatQueryParser {
     }
 
     private void addDynamicExemplars(ParseContext parseContext, QueryNLReq queryNLReq) {
-        ExemplarServiceImpl exemplarManager = ContextUtils.getBean(ExemplarServiceImpl.class);
-        EmbeddingConfig embeddingConfig = ContextUtils.getBean(EmbeddingConfig.class);
+        List<Text2SQLExemplar> exemplars = recallDynamicExemplars(parseContext, queryNLReq,
+                ContextUtils.getBean(ExemplarServiceImpl.class),
+                ContextUtils.getBean(EmbeddingConfig.class),
+                ContextUtils.getBean(ParserConfig.class));
+        parseContext.getResponse().setUsedExemplars(exemplars);
+    }
+
+    private List<Text2SQLExemplar> recallDynamicExemplars(ParseContext parseContext,
+            QueryNLReq queryNLReq, ExemplarServiceImpl exemplarManager,
+            EmbeddingConfig embeddingConfig, ParserConfig parserConfig) {
         String memoryCollectionName =
                 embeddingConfig.getMemoryCollectionName(parseContext.getAgent().getId());
-        ParserConfig parserConfig = ContextUtils.getBean(ParserConfig.class);
         int exemplarRecallNumber =
                 Integer.parseInt(parserConfig.getParameterValue(PARSER_EXEMPLAR_RECALL_NUMBER));
         List<Text2SQLExemplar> exemplars = exemplarManager.recallExemplars(memoryCollectionName,
                 queryNLReq.getQueryText(), exemplarRecallNumber);
-        queryNLReq.getDynamicExemplars().addAll(exemplars);
-        parseContext.getResponse().setUsedExemplars(exemplars);
+        if (CollectionUtils.isNotEmpty(exemplars)) {
+            queryNLReq.getDynamicExemplars().addAll(exemplars);
+        }
+        return exemplars == null ? Collections.emptyList() : exemplars;
     }
 }

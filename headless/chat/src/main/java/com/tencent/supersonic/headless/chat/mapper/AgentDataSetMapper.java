@@ -408,6 +408,18 @@ public class AgentDataSetMapper extends BaseMapper {
                 return Collections.emptyList();
             }
 
+            if (canShortCircuitChildSingleDataSet(context, allDataSets)) {
+                SchemaElement targetDs = allDataSets.get(0);
+                DataSetCandidate direct = new DataSetCandidate();
+                direct.setDataSetId(targetDs.getDataSetId());
+                direct.setDataSetName(targetDs.getName());
+                direct.setScore(100.0);
+                direct.setReason("Pre-assigned by decomposition planner");
+                log.info("AgentDataSetMapper short-circuited LLM routing for decomposition child "
+                        + "single dataset: {}", targetDs.getDataSetId());
+                return Collections.singletonList(direct);
+            }
+
             StringBuilder datasetInfo = buildDatasetInfo(allDataSets, semanticSchema);
             Map<String, Object> variable = new HashMap<>();
             variable.put("datasets", datasetInfo.toString());
@@ -567,6 +579,18 @@ public class AgentDataSetMapper extends BaseMapper {
             }
             return Collections.emptyList();
         }
+    }
+
+    private boolean canShortCircuitChildSingleDataSet(ChatQueryContext context,
+            List<SchemaElement> allDataSets) {
+        QueryNLReq request = context.getRequest();
+        return request != null
+                && request.isDecompositionChild()
+                && !request.isPreserveDataSetCandidates()
+                && allDataSets != null
+                && allDataSets.size() == 1
+                && allDataSets.get(0) != null
+                && allDataSets.get(0).getDataSetId() != null;
     }
 
     private DataSetCandidate buildFallbackCandidate(SchemaElement fallbackDs, String reason) {

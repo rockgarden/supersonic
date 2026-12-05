@@ -610,6 +610,44 @@ class AgentDataSetMapperTest {
         }
     }
 
+    @Test
+    void shortCircuitsLlmForDecompositionChildSingleDataSetWhilePreservingContextState() {
+        DataSetSchema schema = new DataSetSchema();
+        schema.setDataSet(SchemaElement.builder().id(2L).dataSetId(2L).name("企业数据集")
+                .bizName("CorporateData").type(SchemaElementType.DATASET).build());
+        schema.setMetrics(Collections.singleton(SchemaElement.builder().id(9L).dataSetId(2L)
+                .name("利润").bizName("profit").type(SchemaElementType.METRIC).build()));
+        schema.setDimensions(Collections.singleton(SchemaElement.builder().id(14L).dataSetId(2L)
+                .name("品牌名称").bizName("brand_name").type(SchemaElementType.DIMENSION).build()));
+
+        QueryNLReq request = new QueryNLReq();
+        request.setQueryText("利润最高的品牌top 3？");
+        request.setAgentEnabled(true);
+        request.setDecompositionChild(true);
+        request.setPreserveDataSetCandidates(false);
+        request.setDataSetId(2L);
+        request.setDataSetIds(Collections.singleton(2L));
+
+        ChatQueryContext context = new ChatQueryContext(request);
+        context.setAgentEnabled(true);
+        context.setSemanticSchema(new SemanticSchema(Collections.singletonList(schema)));
+
+        try (MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
+            new AgentDataSetMapper().doMap(context);
+
+            provider.verifyNoInteractions();
+            assertEquals(Collections.singleton(2L), context.getAgentSelectedDataSetIds());
+            assertFalse(context.isNoMatchingDataSet());
+            assertFalse(context.isDataSetRecallFailed());
+            assertEquals(1, context.getSimilarDataSets().size());
+            assertEquals(2L, context.getSimilarDataSets().get(0).getDataSet().getDataSetId());
+            List<SchemaElementMatch> matches = context.getMapInfo().getMatchedElements(2L);
+            assertTrue(matches.stream().anyMatch(m -> m.getElement().getType() == SchemaElementType.DATASET));
+            assertTrue(matches.stream().anyMatch(m -> m.getElement().getType() == SchemaElementType.METRIC
+                    && "利润".equals(m.getElement().getName())));
+        }
+    }
+
     private SchemaElement element(long id, String name, String bizName, SchemaElementType type) {
         return SchemaElement.builder().id(id).dataSetId(1L).name(name).bizName(bizName)
                 .type(type).build();

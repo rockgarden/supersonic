@@ -397,19 +397,14 @@ class NL2SQLParserTest {
                 .thenReturn(Collections.emptyList());
         ChatLanguageModel model = mock(ChatLanguageModel.class);
         when(model.generate(any(UserMessage.class)))
-                .thenReturn(Response.from(AiMessage.from("[{\"needs_decompose\": false, \"reason\": \"单数据集\"}]")))
                 .thenReturn(Response.from(AiMessage.from(
                         "[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"过去30天访问次数最高的部门top3\"},"
                         + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"周杰伦风格\"}]")))
-                .thenReturn(Response.from(AiMessage.from("[{\"needs_decompose\": true, \"reason\": \"跨数据集\"}]")))
                 .thenReturn(Response.from(AiMessage.from(
                         "[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"过去30天访问次数最高的部门top3\"}]")))
-                .thenReturn(Response.from(AiMessage.from("[{\"needs_decompose\": true, \"reason\": \"跨数据集\"}]")))
-                .thenReturn(Response.from(AiMessage.from("[{\"needs_decompose\": true, \"reason\": \"跨数据集\"}]")))
                 .thenReturn(Response.from(AiMessage.from(
                         "[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"访问次数\"},"
                         + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"播放量\"}]")))
-                .thenReturn(Response.from(AiMessage.from("[{\"needs_decompose\": true, \"reason\": \"跨数据集\"}]")))
                 .thenReturn(Response.from(AiMessage.from(
                         "[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"访问次数\"},"
                         + "{\"id\":2,\"dataSetId\":20,\"rewrittenQuestion\":\"播放量\"}]")));
@@ -425,8 +420,8 @@ class NL2SQLParserTest {
                     .thenReturn(model);
             parser.parse(context);
             ArgumentCaptor<UserMessage> prompt = ArgumentCaptor.forClass(UserMessage.class);
-            // 必要性判定 + 拆解计划共两次模型调用，最后一次为拆解计划
-            verify(model, times(2)).generate(prompt.capture());
+            // 多问句已由规则前置短路 NECESSITY，仅执行 1 次 DECOMPOSE 模型调用
+            verify(model, times(1)).generate(prompt.capture());
             pipeline.verify(() -> KeyPipelineLogUtils.logTimedCall(any(Logger.class),
                     eq("QUERY_DECOMPOSE"), eq(question), eq(prompt.getValue().singleText()),
                     eq("[{\"id\":1,\"dataSetId\":10,\"rewrittenQuestion\":\"过去30天访问次数最高的部门top3\"},"
@@ -2948,6 +2943,103 @@ class NL2SQLParserTest {
                     response.getSubQuestionGroups().get(1).getStatus());
             assertTrue(response.getSubQuestionGroups().get(1).getErrorMsg() != null
                     && !response.getSubQuestionGroups().get(1).getErrorMsg().isEmpty());
+        }
+    }
+
+    @Test
+    void parseSubQuestionsRunsIndependentChildrenInParallelPreservingOrderAndExemplars() {
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(3);
+        java.util.concurrent.CountDownLatch allStarted = new java.util.concurrent.CountDownLatch(3);
+        java.util.Set<String> observedTraceIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        List<Boolean> childSkipEmbeddingFlags = Collections.synchronizedList(
+                new java.util.ArrayList<>());
+
+        ChatLayerService service = mock(ChatLayerService.class);
+        when(service.parse(any(QueryNLReq.class))).thenAnswer(invocation -> {
+            QueryNLReq child = invocation.getArgument(0);
+            childSkipEmbeddingFlags.add(child.isSkipEmbeddingMapper());
+            String trace = org.slf4j.MDC.get("traceId");
+            if (trace != null) {
+                observedTraceIds.add(trace);
+            }
+            allStarted.countDown();
+            assertTrue(allStarted.await(3, java.util.concurrent.TimeUnit.SECONDS),
+                    "All 3 independent sub-questions should be parsed concurrently");
+            ParseResp resp = new ParseResp(child.getQueryText());
+            resp.setState(ParseResp.ParseState.COMPLETED);
+            resp.setSelectedParses(Collections.singletonList(
+                    executableParse(child.getDataSetId(), 1.0)));
+            return resp;
+        });
+
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_SHOW_COUNT)).thenReturn("1");
+        when(parserConfig.getParameterValue(ParserConfig.PARSER_EXEMPLAR_RECALL_NUMBER))
+                .thenReturn("1");
+        EmbeddingConfig embeddingConfig = mock(EmbeddingConfig.class);
+        when(embeddingConfig.getMemoryCollectionName(any())).thenReturn("mem");
+        ExemplarServiceImpl exemplarService = mock(ExemplarServiceImpl.class);
+        when(exemplarService.recallExemplars(anyString(), anyString(), anyInt()))
+                .thenAnswer(invocation -> {
+                    com.tencent.supersonic.common.pojo.Text2SQLExemplar ex =
+                            new com.tencent.supersonic.common.pojo.Text2SQLExemplar();
+                    ex.setQuestion(invocation.getArgument(1));
+                    return Collections.singletonList(ex);
+                });
+
+        Agent agent = new Agent();
+        agent.setId(1);
+        ChatParseResp response = new ChatParseResp(901L);
+        ParseContext context = new ParseContext(
+                ChatParseReq.builder().queryText("q1？q2？q3？").queryId(901L).build(), response);
+        context.setAgent(agent);
+        context.setAgentEnabled(true);
+
+        QueryNLReq originalReq = new QueryNLReq();
+        originalReq.setQueryText("q1？q2？q3？");
+        originalReq.setAgentEnabled(true);
+        originalReq.setSkipEmbeddingMapper(true);
+
+        SubQuestion sq1 = new SubQuestion();
+        sq1.setId(1);
+        sq1.setDataSetId(2L);
+        sq1.setRewrittenQuestion("q1");
+        SubQuestion sq2 = new SubQuestion();
+        sq2.setId(2);
+        sq2.setDataSetId(3L);
+        sq2.setRewrittenQuestion("q2");
+        SubQuestion sq3 = new SubQuestion();
+        sq3.setId(3);
+        sq3.setDataSetId(1L);
+        sq3.setRewrittenQuestion("q3");
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class)) {
+            beans.when(() -> ContextUtils.getBean("plannerExecutor",
+                    java.util.concurrent.Executor.class)).thenReturn(pool);
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            beans.when(() -> ContextUtils.getBean(EmbeddingConfig.class))
+                    .thenReturn(embeddingConfig);
+            beans.when(() -> ContextUtils.getBean(ExemplarServiceImpl.class))
+                    .thenReturn(exemplarService);
+
+            org.slf4j.MDC.put("traceId", "trace-subq-parallel");
+            try {
+                boolean ok = new NL2SQLParser().prepareOrParseSubQuestions(
+                        context, originalReq, Arrays.asList(sq1, sq2, sq3), service);
+                assertTrue(ok);
+            } finally {
+                org.slf4j.MDC.remove("traceId");
+            }
+
+            assertEquals(3, response.getSubQuestionGroups().size());
+            assertEquals(1, response.getSubQuestionGroups().get(0).getSubQuestionId());
+            assertEquals(2, response.getSubQuestionGroups().get(1).getSubQuestionId());
+            assertEquals(3, response.getSubQuestionGroups().get(2).getSubQuestionId());
+            assertEquals(Arrays.asList(false, false, false), childSkipEmbeddingFlags);
+            assertEquals(Collections.singleton("trace-subq-parallel"), observedTraceIds);
+            assertEquals(3, response.getUsedExemplars().size());
+        } finally {
+            pool.shutdownNow();
         }
     }
 }

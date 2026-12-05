@@ -50,6 +50,7 @@ public class S2ChatLayerService implements ChatLayerService {
                 queryCtx.getDataSetCandidates());
         mapResp.setDataSetRecallFailed(queryCtx.isDataSetRecallFailed());
         mapResp.setNoMatchingDataSet(queryCtx.isNoMatchingDataSet());
+        mapResp.setLightweightRouting(queryNLReq.isSkipEmbeddingMapper());
         return mapResp;
     }
 

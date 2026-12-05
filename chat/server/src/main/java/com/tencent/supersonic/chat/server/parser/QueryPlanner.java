@@ -35,7 +35,12 @@ import dev.langchain4j.model.input.PromptTemplate;
 import dev.langchain4j.model.output.Response;
 import com.tencent.supersonic.chat.server.pojo.ParseContext;
 import com.tencent.supersonic.chat.server.util.QueryReqConverter;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -51,6 +56,7 @@ import org.apache.commons.collections.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.BeanUtils;
 
 /** 把意图分析与拆解准备编排为一次规划，子问题解析仍由调用方执行。 */
@@ -61,6 +67,7 @@ class QueryPlanner {
             Pattern.compile("(?i)\\bhttps?://[a-z0-9._~:/?#\\[\\]@!$&'()*+,;=%-]+");
     private static final double INTENT_LOW_SCORE_THRESHOLD = 60.0;
     private static final double INTENT_NO_MATCH_SCORE_THRESHOLD = 20.0;
+    static final int DEFAULT_SUBQUESTION_MAX_CONCURRENCY = 3;
     private final Predicate<ParseContext> intentAnalysis;
     private final Predicate<ParseContext> decomposition;
 
@@ -842,12 +849,23 @@ class QueryPlanner {
         SchemaMapInfo mergedMapInfo = new SchemaMapInfo();
         boolean anyRecallFailed = false;
         boolean allNoMatch = true;
+        boolean skipEmbedding = queryNLReq.isAgentEnabled();
 
+        Executor executor = resolvePlannerExecutor();
+        int maxConcurrency = resolveSubQuestionMaxConcurrency();
+        List<Supplier<MapResp>> tasks = new ArrayList<>(requirements.size());
         for (IntentDecision.Requirement requirement : requirements) {
             String reqQueryText = resolveRequirementQueryText(requirement);
             QueryNLReq reqQuery = parser.copyQueryRequest(queryNLReq);
             reqQuery.setQueryText(reqQueryText);
-            MapResp reqMapResp = chatLayerService.map(reqQuery);
+            reqQuery.setSkipEmbeddingMapper(skipEmbedding);
+            tasks.add(() -> chatLayerService.map(reqQuery));
+        }
+
+        List<MapResp> mapResponses = runWithConcurrency(tasks, executor, maxConcurrency);
+
+        for (int i = 0; i < requirements.size(); i++) {
+            MapResp reqMapResp = mapResponses.get(i);
             List<DataSetCandidateInfo> rawCandidates =
                     reqMapResp == null || reqMapResp.getDataSetCandidates() == null
                             ? Collections.emptyList()
@@ -895,6 +913,7 @@ class QueryPlanner {
         mergedMapResp.setDataSetRecallFailed(mergedCandidates.isEmpty() && anyRecallFailed);
         mergedMapResp.setNoMatchingDataSet(
                 mergedCandidates.isEmpty() && !anyRecallFailed && allNoMatch);
+        mergedMapResp.setLightweightRouting(skipEmbedding);
         parseContext.cacheIntentMap(mergedMapResp, queryNLReq.getQueryText(), allowedDataSetIds);
         result.setUncertain(result.isUncertain() || anyRecallFailed);
 
@@ -906,6 +925,134 @@ class QueryPlanner {
                     perReqRecallFailed.get(i), multiDataSetScope));
         }
         result.setCoverages(coverages);
+    }
+
+    public static int resolveSubQuestionMaxConcurrency() {
+        try {
+            ParserConfig parserConfig = ContextUtils.getBean(ParserConfig.class);
+            if (parserConfig != null) {
+                String value = parserConfig.getParameterValue(
+                        ParserConfig.SUBQUESTION_MAX_CONCURRENCY);
+                if (StringUtils.isNotBlank(value)) {
+                    int parsed = Integer.parseInt(value.trim());
+                    if (parsed > 0) {
+                        return parsed;
+                    }
+                    LOGGER.warn("Invalid {} value: {}, fallback to default {}",
+                            ParserConfig.SUBQUESTION_MAX_CONCURRENCY.getName(), value,
+                            DEFAULT_SUBQUESTION_MAX_CONCURRENCY);
+                }
+            }
+        } catch (NumberFormatException e) {
+            LOGGER.warn("Failed to parse {}, fallback to default {}",
+                    ParserConfig.SUBQUESTION_MAX_CONCURRENCY.getName(),
+                    DEFAULT_SUBQUESTION_MAX_CONCURRENCY, e);
+        } catch (Exception e) {
+            LOGGER.debug("ParserConfig unavailable when resolving {}, fallback to default {}",
+                    ParserConfig.SUBQUESTION_MAX_CONCURRENCY.getName(),
+                    DEFAULT_SUBQUESTION_MAX_CONCURRENCY, e);
+        }
+        return DEFAULT_SUBQUESTION_MAX_CONCURRENCY;
+    }
+
+    @SuppressWarnings("unchecked")
+    static <T> List<T> runWithConcurrency(List<Supplier<T>> tasks, Executor executor,
+            int maxConcurrency) {
+        if (CollectionUtils.isEmpty(tasks)) {
+            return Collections.emptyList();
+        }
+        int effectiveConcurrency = Math.max(1, maxConcurrency);
+        if (effectiveConcurrency == 1 || tasks.size() <= 1 || executor == null) {
+            List<T> results = new ArrayList<>(tasks.size());
+            for (Supplier<T> task : tasks) {
+                results.add(task.get());
+            }
+            return results;
+        }
+        int workerCount = Math.min(effectiveConcurrency, tasks.size());
+        Object[] resultArray = new Object[tasks.size()];
+        AtomicInteger nextIndex = new AtomicInteger(0);
+        AtomicReference<RuntimeException> firstFailure = new AtomicReference<>();
+        List<CompletableFuture<Void>> workers = new ArrayList<>(workerCount);
+        for (int w = 0; w < workerCount; w++) {
+            workers.add(CompletableFuture.runAsync(withMdc(() -> {
+                while (firstFailure.get() == null) {
+                    int idx = nextIndex.getAndIncrement();
+                    if (idx >= tasks.size()) {
+                        break;
+                    }
+                    try {
+                        resultArray[idx] = tasks.get(idx).get();
+                    } catch (RuntimeException ex) {
+                        firstFailure.compareAndSet(null, ex);
+                        break;
+                    }
+                }
+            }), executor));
+        }
+        CompletableFuture.allOf(workers.toArray(new CompletableFuture[0])).join();
+        if (firstFailure.get() != null) {
+            throw firstFailure.get();
+        }
+        List<T> results = new ArrayList<>(tasks.size());
+        for (Object item : resultArray) {
+            results.add((T) item);
+        }
+        return results;
+    }
+
+    static Runnable withMdc(Runnable runnable) {
+        Map<String, String> callerMdc = MDC.getCopyOfContextMap();
+        return () -> {
+            Map<String, String> previousMdc = MDC.getCopyOfContextMap();
+            if (callerMdc != null) {
+                MDC.setContextMap(callerMdc);
+            } else {
+                MDC.clear();
+            }
+            try {
+                runnable.run();
+            } finally {
+                if (previousMdc != null) {
+                    MDC.setContextMap(previousMdc);
+                } else {
+                    MDC.clear();
+                }
+            }
+        };
+    }
+
+    static Executor resolvePlannerExecutor() {
+        try {
+            Executor executor = ContextUtils.getBean("plannerExecutor", Executor.class);
+            if (executor != null) {
+                return executor;
+            }
+        } catch (Exception e) {
+            LOGGER.debug("plannerExecutor bean unavailable, falling back to direct execution");
+        }
+        return Runnable::run;
+    }
+
+    static <T> Supplier<T> withMdc(Supplier<T> supplier) {
+        Map<String, String> callerMdc = MDC.getCopyOfContextMap();
+        return () -> {
+            Map<String, String> previousMdc = MDC.getCopyOfContextMap();
+            if (callerMdc != null) {
+                MDC.setContextMap(callerMdc);
+            } else {
+                MDC.clear();
+            }
+            try {
+                return supplier.get();
+            } finally {
+                if (previousMdc != null) {
+                    MDC.setContextMap(previousMdc);
+                } else {
+                    MDC.clear();
+                }
+            }
+        };
     }
 
     private static void mergeCandidateSnapshot(Map<Long, DataSetCandidateInfo> target,
@@ -1099,6 +1246,34 @@ class QueryPlanner {
         return true;
     }
 
+    static boolean shouldShortCircuitNecessity(String question,
+            IntentDecision.IntentAnalysisResult intentResult) {
+        if (StringUtils.isNotBlank(question) && hasMultipleQuestions(question)) {
+            return true;
+        }
+        if (intentResult == null || intentResult.isUncertain()
+                || CollectionUtils.isEmpty(intentResult.getCoverages())) {
+            return false;
+        }
+        List<Set<Long>> supportedSets = intentResult.getCoverages().stream()
+                .filter(coverage -> coverage != null
+                        && coverage.getState() == IntentDecision.CoverageState.SUPPORTED
+                        && CollectionUtils.isNotEmpty(coverage.getSupportedDataSetIds()))
+                .map(coverage -> new HashSet<>(coverage.getSupportedDataSetIds()))
+                .collect(Collectors.toList());
+        if (supportedSets.size() < 2) {
+            return false;
+        }
+        Set<Long> intersection = new HashSet<>(supportedSets.get(0));
+        for (int i = 1; i < supportedSets.size(); i++) {
+            intersection.retainAll(supportedSets.get(i));
+            if (intersection.isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean hasMultipleQuestions(String question) {
         int segments = 0;
         String withoutUrls = URL_PATTERN.matcher(question).replaceAll(" ");
@@ -1221,8 +1396,14 @@ class QueryPlanner {
                         candidates.size());
                 if (!candidates.isEmpty() && !candidates.get(0).isFallback()) {
                     attachSingleMatchedParse(parseContext, mapResp, candidates.get(0));
-                    singleNeedsPlan = parser.checkDecomposeNecessity(parseContext, decomposeApp,
-                            modelConfig, queryNLReq.getQueryText(), candidates);
+                    if (hasMultipleQuestions(queryNLReq.getQueryText())) {
+                        LOGGER.info("QUERY_DECOMPOSE single-candidate necessity short-circuited: "
+                                + "multiple question segments");
+                        singleNeedsPlan = true;
+                    } else {
+                        singleNeedsPlan = parser.checkDecomposeNecessity(parseContext, decomposeApp,
+                                modelConfig, queryNLReq.getQueryText(), candidates);
+                    }
                     if (!singleNeedsPlan) {
                         parseContext.setSingleStep(true);
                         parseContext.setDecompositionWarning(null);
@@ -1240,7 +1421,13 @@ class QueryPlanner {
             }
 
             // 第一步：判断必要性。仅在确实跨数据集 / 多步推理时才放行进入拆解计划，避免简单问题白走一轮 LLM。
-            if (!singleNeedsPlan && !partialUnsupportedIntent
+            boolean necessityShortCircuited = !singleNeedsPlan && !partialUnsupportedIntent
+                    && shouldShortCircuitNecessity(queryNLReq.getQueryText(),
+                            parseContext.getIntentResult());
+            if (necessityShortCircuited) {
+                LOGGER.info("QUERY_DECOMPOSE necessity short-circuited: multiple questions or "
+                        + "disjoint requirement datasets");
+            } else if (!singleNeedsPlan && !partialUnsupportedIntent
                     && !parser.checkDecomposeNecessity(parseContext, decomposeApp, modelConfig,
                             queryNLReq.getQueryText(), candidates)) {
                 // 必要性判定明确“无需拆解”，属干净回退，清除“拆解未完成”提示以免误导用户

@@ -147,6 +147,41 @@ public class S2SemanticLayerService implements SemanticLayerService {
                 }
             }
 
+            // 4.5 从sql中获取字段名称和queryStatement中的semanticSchema的metrics做对比获取指标单位（需在写入缓存前完成）
+            if (Objects.nonNull(queryResp) && StringUtils.isNotEmpty(queryStatement.getSql())) {
+                List<SqlFieldMapping> sqlFieldMappings =
+                        hybridSqlParserService.parseSql(queryStatement.getSql());
+                List<MetricSchemaResp> metricSchemaResps =
+                        queryStatement.getSemanticSchema().getMetrics();
+                log.info("解析SQl字段和别名对应：{}", sqlFieldMappings);
+                if (sqlFieldMappings != null && metricSchemaResps != null) {
+                    List<QueryColumn> metricColumns = queryResp.getMetricColumns();
+                    if (metricColumns != null && !metricColumns.isEmpty()) {
+                        for (QueryColumn queryColumn : metricColumns) {
+                            String name = queryColumn.getName();
+                            Optional<SqlFieldMapping> sqlFieldMappingOptional =
+                                    sqlFieldMappings.stream()
+                                            .filter(e -> e.getAlias() != null
+                                                    && e.getAlias().equals(name))
+                                            .findFirst();
+                            if (sqlFieldMappingOptional.isPresent()) {
+                                SqlFieldMapping sqlFieldMapping = sqlFieldMappingOptional.get();
+                                Optional<MetricSchemaResp> metricSchemaRespOptional =
+                                        metricSchemaResps.stream()
+                                                .filter(e -> e.getBizName()
+                                                        .equals(sqlFieldMapping.getField()))
+                                                .findFirst();
+                                if (metricSchemaRespOptional.isPresent()) {
+                                    MetricSchemaResp metricSchemaResp =
+                                            metricSchemaRespOptional.get();
+                                    queryColumn.setUnit(metricSchemaResp.getUnit());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // 5.reset cache and set stateInfo
             Boolean setCacheSuccess = queryCache.put(cacheKey, queryResp);
             if (setCacheSuccess) {
@@ -157,30 +192,6 @@ public class S2SemanticLayerService implements SemanticLayerService {
                 state = TaskStatusEnum.ERROR;
             } else {
                 queryResp.appendErrorMsg(queryStatement.getErrMsg());
-            }
-
-            //从sql中获取字段名称和queryStatement中的semanticSchema的metrics做对比获取字表的单位
-            if(StringUtils.isNotEmpty(queryStatement.getSql())) {
-                List<SqlFieldMapping> sqlFieldMappings =   hybridSqlParserService.parseSql(queryStatement.getSql());
-                List<MetricSchemaResp> metricSchemaResps = queryStatement.getSemanticSchema().getMetrics();
-                log.info("解析SQl字段和别名对应：{}",sqlFieldMappings);
-                if(sqlFieldMappings!=null&&metricSchemaResps!=null){
-                    List<QueryColumn>  metricColumns = queryResp.getMetricColumns();
-                    if(metricColumns!=null&&metricColumns.size()>0){
-                        for(QueryColumn queryColumn:metricColumns){
-                           String name = queryColumn.getName();
-                          Optional<SqlFieldMapping> sqlFieldMappingOptional =  sqlFieldMappings.stream().filter(e->e.getAlias()!=null&&e.getAlias().equals(name)).findFirst();
-                          if(sqlFieldMappingOptional.isPresent()){
-                              SqlFieldMapping sqlFieldMapping = sqlFieldMappingOptional.get();
-                              Optional<MetricSchemaResp> metricSchemaRespOptional = metricSchemaResps.stream().filter(e->e.getBizName().equals(sqlFieldMapping.getField())).findFirst();
-                              if(metricSchemaRespOptional.isPresent()){
-                                  MetricSchemaResp metricSchemaResp = metricSchemaRespOptional.get();
-                                  queryColumn.setUnit(metricSchemaResp.getUnit());
-                              }
-                          }
-                        }
-                    }
-                }
             }
 
             return queryResp;

@@ -22,14 +22,24 @@ import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.model.output.Response;
+import com.tencent.supersonic.headless.server.facade.service.ChatLayerService;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
+import org.slf4j.MDC;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -275,6 +285,192 @@ class QueryPlannerTest {
             beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
             assertEquals(NL2SQLParser.MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS,
                     QueryPlanner.resolveIntentAnalysisTimeoutSeconds());
+        }
+    }
+
+    @Test
+    void shouldShortCircuitNecessityCoversMultipleQuestionsDisjointAndSharedDataSets() {
+        assertTrue(QueryPlanner.shouldShortCircuitNecessity("问题一？问题二？", null));
+
+        IntentDecision.IntentAnalysisResult disjoint = new IntentDecision.IntentAnalysisResult();
+        IntentDecision.RequirementCoverage cov1 = new IntentDecision.RequirementCoverage();
+        cov1.setState(IntentDecision.CoverageState.SUPPORTED);
+        cov1.setSupportedDataSetIds(Collections.singletonList(1L));
+        IntentDecision.RequirementCoverage cov2 = new IntentDecision.RequirementCoverage();
+        cov2.setState(IntentDecision.CoverageState.SUPPORTED);
+        cov2.setSupportedDataSetIds(Collections.singletonList(2L));
+        disjoint.setCoverages(Arrays.asList(cov1, cov2));
+        assertTrue(QueryPlanner.shouldShortCircuitNecessity("同时查利润和歌手数", disjoint));
+
+        IntentDecision.IntentAnalysisResult shared = new IntentDecision.IntentAnalysisResult();
+        IntentDecision.RequirementCoverage s1 = new IntentDecision.RequirementCoverage();
+        s1.setState(IntentDecision.CoverageState.SUPPORTED);
+        s1.setSupportedDataSetIds(Arrays.asList(2L, 3L));
+        IntentDecision.RequirementCoverage s2 = new IntentDecision.RequirementCoverage();
+        s2.setState(IntentDecision.CoverageState.SUPPORTED);
+        s2.setSupportedDataSetIds(Collections.singletonList(2L));
+        shared.setCoverages(Arrays.asList(s1, s2));
+        assertFalse(QueryPlanner.shouldShortCircuitNecessity("对比利润和营收", shared));
+
+        disjoint.setUncertain(true);
+        assertFalse(QueryPlanner.shouldShortCircuitNecessity("同时查利润和歌手数", disjoint));
+    }
+
+    @Test
+    void evaluateMultiRequirementCoverageRunsInParallelWithSkipEmbeddingAndMdcPropagation() {
+        ExecutorService pool = Executors.newFixedThreadPool(3);
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class)) {
+            beans.when(() -> ContextUtils.getBean("plannerExecutor", Executor.class))
+                    .thenReturn(pool);
+
+            CountDownLatch allStarted = new CountDownLatch(3);
+            Set<String> observedTraceIds = ConcurrentHashMap.newKeySet();
+            List<Boolean> skipFlags = Collections.synchronizedList(new java.util.ArrayList<>());
+
+            ChatLayerService chatLayerService = mock(ChatLayerService.class);
+            when(chatLayerService.map(any(QueryNLReq.class))).thenAnswer(invocation -> {
+                QueryNLReq req = invocation.getArgument(0);
+                skipFlags.add(req.isSkipEmbeddingMapper());
+                String trace = MDC.get("traceId");
+                if (trace != null) {
+                    observedTraceIds.add(trace);
+                }
+                allStarted.countDown();
+                assertTrue(allStarted.await(3, TimeUnit.SECONDS),
+                        "All 3 requirement map calls should run concurrently");
+                long dsId = req.getQueryText().contains("利润") ? 2L
+                        : req.getQueryText().contains("歌手") ? 3L : 1L;
+                DataSetCandidateInfo c = new DataSetCandidateInfo();
+                c.setDataSetId(dsId);
+                c.setDataSetName("ds-" + dsId);
+                c.setScore(95.0);
+                DataSetSchema schema = new DataSetSchema();
+                schema.setDataSet(SchemaElement.builder().id(dsId).dataSetId(dsId)
+                        .name("ds-" + dsId).build());
+                c.setDataSetSchema(schema);
+                return new MapResp(req.getQueryText(), new SchemaMapInfo(),
+                        Collections.singletonList(c));
+            });
+
+            IntentDecision.IntentAnalysisResult intent = new IntentDecision.IntentAnalysisResult();
+            intent.setIntent(IntentDecision.IntentType.DATA_QUERY);
+            IntentDecision.Requirement r1 = new IntentDecision.Requirement();
+            r1.setId(1);
+            r1.setDescription("查询利润");
+            IntentDecision.Requirement r2 = new IntentDecision.Requirement();
+            r2.setId(2);
+            r2.setDescription("统计歌手数");
+            IntentDecision.Requirement r3 = new IntentDecision.Requirement();
+            r3.setId(3);
+            r3.setDescription("查询部门");
+            intent.setRequirements(Arrays.asList(r1, r2, r3));
+
+            QueryNLReq queryNLReq = new QueryNLReq();
+            queryNLReq.setQueryText("查利润？查歌手数？查部门？");
+            queryNLReq.setAgentEnabled(true);
+            queryNLReq.setDataSetIds(new HashSet<>(Arrays.asList(1L, 2L, 3L)));
+
+            ParseContext parseContext = new ParseContext(
+                    ChatParseReq.builder().queryText(queryNLReq.getQueryText()).build(),
+                    new ChatParseResp(1L));
+
+            MDC.put("traceId", "trace-parallel-001");
+            try {
+                QueryPlanner.evaluateMultiRequirementCoverage(new NL2SQLParser(), parseContext,
+                        queryNLReq, queryNLReq.getDataSetIds(), intent, chatLayerService);
+            } finally {
+                MDC.remove("traceId");
+            }
+
+            assertEquals(3, intent.getCoverages().size());
+            assertEquals(Collections.singletonList(2L),
+                    intent.getCoverages().get(0).getSupportedDataSetIds());
+            assertEquals(Collections.singletonList(3L),
+                    intent.getCoverages().get(1).getSupportedDataSetIds());
+            assertEquals(Collections.singletonList(1L),
+                    intent.getCoverages().get(2).getSupportedDataSetIds());
+            assertEquals(Arrays.asList(true, true, true), skipFlags);
+            assertEquals(Collections.singleton("trace-parallel-001"), observedTraceIds);
+            assertTrue(parseContext.getIntentMapResp().isLightweightRouting());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void resolveSubQuestionMaxConcurrencyReadsConfigAndFallsBackOnInvalidValues() {
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+
+            when(parserConfig.getParameterValue(ParserConfig.SUBQUESTION_MAX_CONCURRENCY))
+                    .thenReturn("2");
+            assertEquals(2, QueryPlanner.resolveSubQuestionMaxConcurrency());
+
+            when(parserConfig.getParameterValue(ParserConfig.SUBQUESTION_MAX_CONCURRENCY))
+                    .thenReturn("0");
+            assertEquals(QueryPlanner.DEFAULT_SUBQUESTION_MAX_CONCURRENCY,
+                    QueryPlanner.resolveSubQuestionMaxConcurrency());
+
+            when(parserConfig.getParameterValue(ParserConfig.SUBQUESTION_MAX_CONCURRENCY))
+                    .thenReturn("invalid");
+            assertEquals(QueryPlanner.DEFAULT_SUBQUESTION_MAX_CONCURRENCY,
+                    QueryPlanner.resolveSubQuestionMaxConcurrency());
+        }
+    }
+
+    @Test
+    void runWithConcurrencyStrictlyCapsInFlightTasksAndPreservesOrder() {
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            AtomicInteger active = new AtomicInteger(0);
+            AtomicInteger maxObserved = new AtomicInteger(0);
+            CountDownLatch twoConcurrent = new CountDownLatch(2);
+            List<java.util.function.Supplier<Integer>> tasks = new java.util.ArrayList<>();
+            for (int i = 0; i < 5; i++) {
+                final int index = i;
+                tasks.add(() -> {
+                    int current = active.incrementAndGet();
+                    maxObserved.accumulateAndGet(current, Math::max);
+                    try {
+                        twoConcurrent.countDown();
+                        twoConcurrent.await(2, TimeUnit.SECONDS);
+                        Thread.sleep(20);
+                        return index * 10;
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException(e);
+                    } finally {
+                        active.decrementAndGet();
+                    }
+                });
+            }
+
+            List<Integer> bounded = QueryPlanner.runWithConcurrency(tasks, pool, 2);
+            assertEquals(Arrays.asList(0, 10, 20, 30, 40), bounded);
+            assertEquals(2, maxObserved.get());
+
+            // maxConcurrency = 1 时严格串行执行，最大并发数必为 1
+            AtomicInteger serialMax = new AtomicInteger(0);
+            AtomicInteger serialActive = new AtomicInteger(0);
+            List<java.util.function.Supplier<Integer>> serialTasks = new java.util.ArrayList<>();
+            for (int i = 0; i < 3; i++) {
+                final int index = i;
+                serialTasks.add(() -> {
+                    int current = serialActive.incrementAndGet();
+                    serialMax.accumulateAndGet(current, Math::max);
+                    try {
+                        return index + 1;
+                    } finally {
+                        serialActive.decrementAndGet();
+                    }
+                });
+            }
+            List<Integer> serialResults = QueryPlanner.runWithConcurrency(serialTasks, pool, 1);
+            assertEquals(Arrays.asList(1, 2, 3), serialResults);
+            assertEquals(1, serialMax.get());
+        } finally {
+            pool.shutdownNow();
         }
     }
 }

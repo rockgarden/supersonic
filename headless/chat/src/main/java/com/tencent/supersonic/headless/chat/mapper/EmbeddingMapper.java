@@ -28,6 +28,10 @@ public class EmbeddingMapper extends BaseMapper {
 
     @Override
     public boolean accept(ChatQueryContext chatQueryContext) {
+        if (chatQueryContext.getRequest() != null
+                && chatQueryContext.getRequest().isSkipEmbeddingMapper()) {
+            return false;
+        }
         boolean b0 = MapModeEnum.LOOSE.equals(chatQueryContext.getRequest().getMapModeEnum());
         boolean b1 = chatQueryContext.getRequest().getText2SQLType() == Text2SQLType.LLM_OR_RULE;
         return b0 || b1;

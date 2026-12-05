@@ -73,60 +73,63 @@ public class EmbeddingMatchStrategy extends BatchMatchStrategy<EmbeddingResult> 
             return Collections.emptyList();
         }
 
-        // 1. Base detection
-        List<EmbeddingResult> baseResults = super.detect(chatQueryContext, terms, detectDataSetIds);
+        String queryText = chatQueryContext.getRequest().getQueryText();
+        if (StringUtils.isBlank(queryText)) {
+            return Collections.emptyList();
+        }
 
         boolean useLLM =
                 Boolean.parseBoolean(mapperConfig.getParameterValue(EMBEDDING_MAPPER_USE_LLM));
 
-        // 2. LLM enhanced detection
+        // 1. 收集滑窗切片与（启用 LLM 时）HanLP 分词片段，先合并去重再统一向量召回与至多 1 次 LLM 过滤，
+        // 避免滑窗和分词各自触发一次 LLM Filter 导致双重串行调用。
+        Set<String> mergedSegments = extractSlidingWindowSegments(queryText);
         if (useLLM) {
-            List<EmbeddingResult> llmResults = detectWithLLM(chatQueryContext, detectDataSetIds);
-            if (!CollectionUtils.isEmpty(llmResults)) {
-                baseResults.addAll(llmResults);
+            try {
+                Set<String> hanlpSegments = extractValidSegments(queryText);
+                if (!CollectionUtils.isEmpty(hanlpSegments)) {
+                    mergedSegments.addAll(hanlpSegments);
+                }
+            } catch (Exception e) {
+                log.error("Error extracting HanLP segments for context: {}", chatQueryContext, e);
             }
         }
+        if (CollectionUtils.isEmpty(mergedSegments)) {
+            return Collections.emptyList();
+        }
 
-        // 3. Deduplicate results   修改成根据id去重，取similarity最高的
-        // 去重并择优：同 id 保留 similarity 更高的
+        List<EmbeddingResult> baseResults =
+                detectByBatch(chatQueryContext, detectDataSetIds, mergedSegments, useLLM);
+
+        // 2. 去重并择优：同 id 优先保留 LLM 匹配的，否则保留 similarity 更高的
         return new ArrayList<>(
                 baseResults.stream()
                         .collect(Collectors.toMap(
-                                EmbeddingResult::getId,           // key = id
-                                Function.identity(),              // value = 自身
+                                EmbeddingResult::getId,
+                                Function.identity(),
                                 (existing, replacement) ->
                                         existing.isLlmMatched() != replacement.isLlmMatched()
-                                                ? (existing.isLlmMatched() ? existing : replacement)    // 优先保留 LLM 匹配的
-                                                : (existing.getSimilarity() >= replacement.getSimilarity() ? existing : replacement)  // 否则取相似度高的
+                                                ? (existing.isLlmMatched() ? existing : replacement)
+                                                : (existing.getSimilarity() >= replacement.getSimilarity() ? existing : replacement)
                         ))
                         .values()
         );
-       // return baseResults.stream().distinct().collect(Collectors.toList());
     }
 
-    /**
-     * Perform enhanced detection using LLM
-     */
-    private List<EmbeddingResult> detectWithLLM(ChatQueryContext chatQueryContext,
-            Set<Long> detectDataSetIds) {
-        try {
-            String queryText = chatQueryContext.getRequest().getQueryText();
-            if (StringUtils.isBlank(queryText)) {
-                return Collections.emptyList();
+    private Set<String> extractSlidingWindowSegments(String text) {
+        Set<String> detectSegments = new LinkedHashSet<>();
+        int embeddingTextSize = Integer
+                .parseInt(mapperConfig.getParameterValue(MapperConfig.EMBEDDING_MAPPER_TEXT_SIZE));
+        int embeddingTextStep = Integer
+                .parseInt(mapperConfig.getParameterValue(MapperConfig.EMBEDDING_MAPPER_TEXT_STEP));
+        for (int startIndex = 0; startIndex < text.length(); startIndex += embeddingTextStep) {
+            int endIndex = Math.min(startIndex + embeddingTextSize, text.length());
+            String detectSegment = text.substring(startIndex, endIndex).trim();
+            if (StringUtils.isNotBlank(detectSegment)) {
+                detectSegments.add(detectSegment);
             }
-
-            // Get segmentation results
-            Set<String> detectSegments = extractValidSegments(queryText);
-            if (CollectionUtils.isEmpty(detectSegments)) {
-                log.info("No valid segments found for text: {}", queryText);
-                return Collections.emptyList();
-            }
-
-            return detectByBatch(chatQueryContext, detectDataSetIds, detectSegments, true);
-        } catch (Exception e) {
-            log.error("Error in LLM detection for context: {}", chatQueryContext, e);
-            return Collections.emptyList();
         }
+        return detectSegments;
     }
 
     /**
@@ -143,8 +146,9 @@ public class EmbeddingMatchStrategy extends BatchMatchStrategy<EmbeddingResult> 
     @Override
     public List<EmbeddingResult> detectByBatch(ChatQueryContext chatQueryContext,
             Set<Long> detectDataSetIds, Set<String> detectSegments) {
-        return detectByBatch(chatQueryContext, detectDataSetIds, detectSegments, true);
-        //return detectByBatch(chatQueryContext, detectDataSetIds, detectSegments, false);
+        boolean useLLM =
+                Boolean.parseBoolean(mapperConfig.getParameterValue(EMBEDDING_MAPPER_USE_LLM));
+        return detectByBatch(chatQueryContext, detectDataSetIds, detectSegments, useLLM);
     }
 
     /**
@@ -192,8 +196,8 @@ public class EmbeddingMatchStrategy extends BatchMatchStrategy<EmbeddingResult> 
       //  log.info("dataset:{},results: {}", detectDataSetIds, results);
 
 
-        // Apply LLM filtering if enabled
-        if (useLlm) {
+        // Apply LLM filtering if enabled and candidates are non-empty
+        if (useLlm && CollectionUtils.isNotEmpty(results)) {
             Map<String, Object> variable = new HashMap<>();
             variable.put("userText", chatQueryContext.getRequest().getQueryText());
             variable.put("retrievedInfo", JSONObject.toJSONString(results));

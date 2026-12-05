@@ -88,16 +88,21 @@ import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.stream.Collectors;
+import com.tencent.supersonic.common.util.ContextUtils;
+import com.tencent.supersonic.headless.chat.parser.ParserConfig;
 import com.tencent.supersonic.headless.chat.utils.UnitCompletionHelper;
 import com.fasterxml.jackson.core.type.TypeReference;
+import org.slf4j.MDC;
 
 @Slf4j
 @Service
 public class ChatQueryServiceImpl implements ChatQueryService {
     private static final int MAX_DEPENDENCY_DEPTH = 2;
     private static final int MAX_DEPENDENCY_SLOT_LENGTH = 512;
+    private static final ObjectMapper UNIT_OBJECT_MAPPER = new ObjectMapper();
 
     @Autowired
     private ChatManageService chatManageService;
@@ -260,18 +265,30 @@ public class ChatQueryServiceImpl implements ChatQueryService {
             }
             saveQueryResult(chatExecuteReq, queryResult);
         }
-        ObjectMapper mapper = new ObjectMapper();
-        List<Map<String, Object>> resultList = queryResult.getQueryColumns().stream()
-                .map(bean -> mapper.convertValue(bean, new TypeReference<Map<String, Object>>() {}))
-                .collect(Collectors.toList());
-
-            List<Map<String, Object>> completedFields = UnitCompletionHelper.completeFieldUnits(resultList);
-            List<QueryColumn> beanList = completedFields.stream()
-                    .map(map -> mapper.convertValue(map, QueryColumn.class))
-                    .collect(Collectors.toList());
-            // 使用补全后的字段
-            queryResult.setQueryColumns(beanList);
+        completeQueryColumnUnits(queryResult);
         return queryResult;
+    }
+
+    private void completeQueryColumnUnits(QueryResult queryResult) {
+        if (queryResult == null || CollectionUtils.isEmpty(queryResult.getQueryColumns())) {
+            return;
+        }
+        List<Map<String, Object>> resultList = queryResult.getQueryColumns().stream()
+                .map(bean -> UNIT_OBJECT_MAPPER.convertValue(bean,
+                        new TypeReference<Map<String, Object>>() {}))
+                .collect(Collectors.toList());
+        if (!UnitCompletionHelper.hasFieldsNeedUnitCompletion(resultList)) {
+            return;
+        }
+        List<Map<String, Object>> completedFields =
+                UnitCompletionHelper.completeFieldUnits(resultList);
+        if (CollectionUtils.isEmpty(completedFields)) {
+            return;
+        }
+        List<QueryColumn> beanList = completedFields.stream()
+                .map(map -> UNIT_OBJECT_MAPPER.convertValue(map, QueryColumn.class))
+                .collect(Collectors.toList());
+        queryResult.setQueryColumns(beanList);
     }
 
     List<DataSetSchema> normalizeSimilarDataSets(List<DataSetSchema> schemas) {
@@ -550,20 +567,59 @@ public class ChatQueryServiceImpl implements ChatQueryService {
         List<CompletableFuture<QueryResult>> futures = new ArrayList<>();
         List<QueryResult> branchResults = new ArrayList<>();
         List<SubQuestionGroup> groups = parseResp.getSubQuestionGroups();
+        Map<String, String> callerMdc = MDC.getCopyOfContextMap();
+        int maxConcurrency = resolveSubQuestionMaxConcurrency();
+        Semaphore concurrencyLimiter = maxConcurrency > 1 ? new Semaphore(maxConcurrency) : null;
         for (SubQuestionGroup group : groups) {
             if (group.getStatus() != SubQuestionGroup.GroupStatus.SUCCEEDED
                     || CollectionUtils.isEmpty(group.getCandidateParses())) {
                 continue;
             }
             SemanticParseInfo parseInfo = group.getCandidateParses().get(0);
+            if (maxConcurrency <= 1) {
+                try {
+                    branchResults.add(executeSubQuestion(chatParseReq, parseResp.getQueryId(),
+                            group, parseInfo, dependencyDepth));
+                } catch (Exception e) {
+                    log.warn("Subquestion {} processing failed", group.getSubQuestionId(), e);
+                    branchResults.add(
+                            failedSubQuestionResult(group, "Subquestion processing failed"));
+                }
+                continue;
+            }
             try {
                 futures.add(CompletableFuture.supplyAsync(() -> {
+                    Map<String, String> previousMdc = MDC.getCopyOfContextMap();
+                    if (callerMdc != null) {
+                        MDC.setContextMap(callerMdc);
+                    } else {
+                        MDC.clear();
+                    }
+                    boolean acquired = false;
                     try {
+                        if (concurrencyLimiter != null) {
+                            concurrencyLimiter.acquire();
+                            acquired = true;
+                        }
                         return executeSubQuestion(chatParseReq, parseResp.getQueryId(), group,
                                 parseInfo, dependencyDepth);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        log.warn("Subquestion {} interrupted while waiting for concurrency slot",
+                                group.getSubQuestionId(), e);
+                        return failedSubQuestionResult(group, "Subquestion processing interrupted");
                     } catch (Exception e) {
                         log.warn("Subquestion {} processing failed", group.getSubQuestionId(), e);
                         return failedSubQuestionResult(group, "Subquestion processing failed");
+                    } finally {
+                        if (acquired) {
+                            concurrencyLimiter.release();
+                        }
+                        if (previousMdc != null) {
+                            MDC.setContextMap(previousMdc);
+                        } else {
+                            MDC.clear();
+                        }
                     }
                 }, chatExecutor));
             } catch (RuntimeException e) {
@@ -639,6 +695,26 @@ public class ChatQueryServiceImpl implements ChatQueryService {
         saveReq.setSaveAnswer(chatParseReq.isSaveAnswer());
         saveQueryResult(saveReq, primary);
         return primary;
+    }
+
+    private int resolveSubQuestionMaxConcurrency() {
+        try {
+            ParserConfig parserConfig = ContextUtils.getBean(ParserConfig.class);
+            if (parserConfig != null) {
+                String value = parserConfig.getParameterValue(
+                        ParserConfig.SUBQUESTION_MAX_CONCURRENCY);
+                if (StringUtils.isNotBlank(value)) {
+                    int parsed = Integer.parseInt(value.trim());
+                    if (parsed > 0) {
+                        return parsed;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.debug("ParserConfig unavailable when resolving {}, fallback to default 3",
+                    ParserConfig.SUBQUESTION_MAX_CONCURRENCY.getName());
+        }
+        return 3;
     }
 
     private QueryResult executeSubQuestion(ChatParseReq chatParseReq, Long queryId,
@@ -1550,19 +1626,9 @@ public class ChatQueryServiceImpl implements ChatQueryService {
             }
            // saveQueryResult(chatExecuteReq, queryResult);
         }
-        ObjectMapper mapper = new ObjectMapper();
-        List<Map<String, Object>> resultList = queryResult.getQueryColumns().stream()
-                .map(bean -> mapper.convertValue(bean, new TypeReference<Map<String, Object>>() {}))
-                .collect(Collectors.toList());
+        completeQueryColumnUnits(queryResult);
 
-        List<Map<String, Object>> completedFields = UnitCompletionHelper.completeFieldUnits(resultList);
-        List<QueryColumn> beanList = completedFields.stream()
-                .map(map -> mapper.convertValue(map, QueryColumn.class))
-                .collect(Collectors.toList());
-        // 使用补全后的字段
-        queryResult.setQueryColumns(beanList);
-
-       return  queryResult;
+        return queryResult;
 
     }
 

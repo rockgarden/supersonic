@@ -38,7 +38,15 @@ public class ThreadPoolConfig {
     public ThreadPoolExecutor getChatExecutor() {
         return new ThreadPoolExecutor(8, 16, 60 * 3, TimeUnit.SECONDS,
                 new LinkedBlockingQueue<>(1024),
-                new ThreadFactoryBuilder().setNameFormat("supersonic-chat-pool-").build(),
+                new ThreadFactoryBuilder().setNameFormat("supersonic-chat-pool-%d").build(),
+                new ThreadPoolExecutor.CallerRunsPolicy());
+    }
+
+    @Bean("plannerExecutor")
+    public ThreadPoolExecutor getPlannerExecutor() {
+        return new ThreadPoolExecutor(16, 32, 60 * 3, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(64),
+                new ThreadFactoryBuilder().setNameFormat("supersonic-planner-pool-%d").build(),
                 new ThreadPoolExecutor.CallerRunsPolicy());
     }
 }
