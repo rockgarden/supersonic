@@ -610,7 +610,7 @@ const ChatItem: React.FC<Props> = ({
     <ChartItemContext.Provider value={{ register, call }}>
       <div className={prefixCls}>
         {!isMobile && <CopilotAvatar className={`${prefixCls}-avatar`} />}
-        <div className={isMobile ? `${prefixCls}-mobile-msg-card` : ''}>
+        <div className={isMobile ? `${prefixCls}-mobile-msg-card` : `${prefixCls}-body`}>
           <div className={`${prefixCls}-time`}>
             {parseTimeCost?.parseStartTime
               ? dayjs(parseTimeCost.parseStartTime).format('M月D日 HH:mm')

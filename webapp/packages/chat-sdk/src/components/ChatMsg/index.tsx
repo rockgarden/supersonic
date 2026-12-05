@@ -169,14 +169,16 @@ const ChatMsg: React.FC<Props> = ({
       return;
     }
     if (type === MsgContentTypeEnum.METRIC_BAR) {
-      return {
-        [queryResults.length > 5 ? 'width' : 'minWidth']: queryResults.length * 150,
-      };
+      const targetWidth = queryResults.length * 150;
+      return queryResults.length > 5
+        ? { width: targetWidth }
+        : { minWidth: `min(${targetWidth}px, 100%)` };
     }
     if (type === MsgContentTypeEnum.TABLE) {
-      return {
-        [queryColumns.length > 5 ? 'width' : 'minWidth']: queryColumns.length * 150,
-      };
+      const targetWidth = queryColumns.length * 150;
+      return queryColumns.length > 5
+        ? { width: targetWidth }
+        : { minWidth: `min(${targetWidth}px, 100%)` };
     }
     if (type === MsgContentTypeEnum.METRIC_TREND || type === MsgContentTypeEnum.METRIC_PIE) {
       return { width: 'calc(100vw - 410px)' };

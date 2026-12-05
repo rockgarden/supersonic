@@ -157,8 +157,15 @@
     color: var(--text-color-fourth);
   }
 
+  &-body {
+    min-width: 0;
+    max-width: calc(100% - 46px);
+  }
+
   &-mobile-msg-card {
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
   }
 
   &-content {
@@ -214,7 +221,8 @@
     border: 1px solid var(--border-color-base) !important;
     border-radius: 4px !important;
     background: #f5f8fb !important;
-    max-width: calc(100vw - 410px);
+    max-width: 100%;
+    box-sizing: border-box;
   }
 
   &-execute-title-bar {
