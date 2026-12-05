@@ -17,6 +17,7 @@ import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.common.pojo.Text2SQLExemplar;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
 import com.tencent.supersonic.common.pojo.enums.Text2SQLType;
+import com.tencent.supersonic.common.prompt.PromptRegistry;
 import com.tencent.supersonic.common.service.impl.ExemplarServiceImpl;
 import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.common.util.ContextUtils;
@@ -80,59 +81,16 @@ public class NL2SQLParser implements ChatQueryParser {
     static final int MAX_INTENT_ANALYSIS_PROMPT_LENGTH = 4000;
     static final long MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS = 30L;
     static final int MAX_PLANNER_ATTEMPTS = 2;
-    static final String QUERY_DECOMPOSE_INSTRUCTION = ""
-            + "将用户问题拆解成可独立查询的子问题。只返回 JSON 数组，每项包含从 1 开始连续编号的 id、dataSetId、"
-            + "rewrittenQuestion；依赖项可包含 dependsOn（前序子问题 id）和 dependencySlot，"
-            + "dependsOn 必须是整数或 null，禁止使用数组；不能输出 []；"
-            + "rewrittenQuestion 中依赖占位符必须且只能使用 {{slot}}，禁止使用 {{1}}、{{2}} 等编号占位符；"
-            + "dependencySlot 必须填写上游查询结果中真实存在的列名，例如 page、页面；"
-            + "仅当后续问题确实需要上游结果且对应相同业务字段时才设置依赖；互不相关的问题必须独立查询。"
-            + "完整覆盖用户提出的每一个独立问题，不得只拆解其中一部分。"
-            + "只能使用候选数据集，"
-            + "保留用户的指标、过滤、时间、粒度和语言，不补造条件或字段。"
-            + "\n用户问题：{{question}}\n候选数据集：\n{{candidate_datasets}}\nJSON：";
+    static final String QUERY_DECOMPOSE_INSTRUCTION =
+            PromptRegistry.getInstance().getTemplate(APP_KEY_QUERY_DECOMPOSE);
     static final int MAX_DECOMPOSE_NECESSITY_PROMPT_LENGTH = 4000;
     static final long MAX_DECOMPOSE_NECESSITY_TIMEOUT_SECONDS = 30L;
-    static final String DECOMPOSE_NECESSITY_INSTRUCTION = ""
-            + "#任务：判断完整用户请求是否需要拆成多个查询步骤。逐项检查用户要求，不得忽略任何部分。"
-            + "\n#规则："
-            + "\n1. 多个需要分别查询的独立问题，即使不合并结果，或后续查询依赖前一查询结果，返回 true。"
-            + "\n2. 仅当可以确认现有普通解析能用一个数据集的一次查询覆盖全部要求时，返回 false。"
-            + "同一数据集的多个指标、筛选条件或时间范围若可在一次查询中完成，不应仅因项目数量而拆解。"
-            + "\n3. 无法确认完整覆盖、候选缺失或字段是否支持时返回 true。"
-            + "候选分数仅表示相关性，不代表低分数据集无关或候选已完整。"
-            + "\n4. 不得虚构数据集、字段或跨数据集 JOIN；判断需要拆解不代表系统能够合并或完成该请求。"
-            + "\n5. 只返回 JSON：{\"needs_decompose\": true或false, \"reason\": \"简述覆盖的要求和判断依据\"}。"
-            + "\n用户问题：{{question}}\n候选数据集：\n{{candidate_datasets}}\nJSON：";
-    static final String INTENT_ANALYSIS_INSTRUCTION = ""
-            + "#任务：判断用户输入是否包含需要执行实际数据查询的需求，若包含则将其中的所有独立诉求拆解为原子需求清单。"
-            + "\n#规则："
-            + "\n1. 严格区分“执行实际数据查询”与“询问能力/元信息”："
-            + "\n   - DATA_QUERY：用户要求实际查询、统计或筛选出具体数据结果（例如“查昨天各部门访问次数”“利润最高的品牌 Top 3”）。"
-            + "\n   - NON_DATA_QUERY：整个用户输入完全不包含实际查数需求，包括：①纯闲聊、问候、写作、代码等无关内容；"
-            + "②询问助理能力、功能边界、是否支持某类计算/操作/外部能力，或询问支持哪些数据集/指标/维度/时间字段/提问示例等元信息咨询"
-            + "（例如“你能做什么”“你能查哪些数据”“某数据集有哪些指标”“支持跨表关联计算吗”“支持查实时天气吗”）。"
-            + "凡是询问“能不能/支不支持某能力或功能”而非请求返回具体数据结果的，一律归为 NON_DATA_QUERY，且 requirements 必须为 []。"
-            + "\n2. 只要用户输入中包含至少一个数据查询需求，即使同时夹杂其他非数据查询或外部信息诉求（如查天气、查新闻等可能超出当前数据范围的问题），整体仍必须返回 intent=DATA_QUERY，切勿因为包含其他诉求而整体判为 NON_DATA_QUERY。"
-            + "\n3. 无法确认是否为数据查询（如措辞含糊、缺少主体或追问指代，"
-            + "例如‘按部门呢？’‘去年呢？’）时返回 intent=UNCERTAIN，不要猜测。"
-            + "\n4. 当 intent=DATA_QUERY 时，必须将用户输入中所有独立的查询/信息诉求拆成原子需求（包括疑似外部或超出数据范围的诉求，例如‘顺便查一下杭州的天气’，交由后续步骤判断数据覆盖；纯礼貌寒暄如‘你好’无需作为需求），每项需求包含：id（从 1 开始连续编号）、source（原文中非重复连续子串，禁止拼凑或编造）、description（该需求的完整描述）。"
-            + "\n5. 只返回合法 JSON 对象，禁止输出思考推演或重复键；reason 必须为一句简述（不超过 30 字）："
-            + "{\"intent\": \"DATA_QUERY\"或\"NON_DATA_QUERY\"或\"UNCERTAIN\","
-            + " \"requirements\": [{\"id\": 1, \"source\": \"原文子串\", \"description\": \"需求描述\"}], \"reason\": \"简短判断依据\"}。"
-            + "\n用户输入：{{question}}\nJSON：";
-    private static final String REWRITE_MULTI_TURN_INSTRUCTION = ""
-            + "#Role: You are a data product manager experienced in data requirements."
-            + "#Task: Your will be provided with current and history questions asked by a user,"
-            + "along with their mapped schema elements(metric, dimension and value),"
-            + "please try understanding the semantics and rewrite a question." + "#Rules: "
-            + "1.ALWAYS keep relevant entities, metrics, dimensions, values and date ranges."
-            + "2.ONLY respond with the rewritten question."
-            + "#Current Question: {{current_question}}"
-            + "#Current Mapped Schema: {{current_schema}}"
-            + "#History Question: {{history_question}}"
-            + "#History Mapped Schema: {{history_schema}}" + "#History SQL: {{history_sql}}"
-            + "#Rewritten Question: ";
+    static final String DECOMPOSE_NECESSITY_INSTRUCTION =
+            PromptRegistry.getInstance().getTemplate(APP_KEY_DECOMPOSE_NECESSITY);
+    static final String INTENT_ANALYSIS_INSTRUCTION =
+            PromptRegistry.getInstance().getTemplate(APP_KEY_INTENT_ANALYSIS);
+    private static final String REWRITE_MULTI_TURN_INSTRUCTION =
+            PromptRegistry.getInstance().getTemplate(APP_KEY_MULTI_TURN);
 
     public NL2SQLParser() {
         ChatAppManager.register(APP_KEY_MULTI_TURN,
@@ -612,7 +570,9 @@ public class NL2SQLParser implements ChatQueryParser {
         variables.put("history_schema", histMapStr);
         variables.put("history_sql", histSQL);
 
-        Prompt prompt = PromptTemplate.from(chatApp.getPrompt()).apply(variables);
+        Prompt prompt = PromptRegistry.getInstance()
+                .render(APP_KEY_MULTI_TURN, null, chatApp.getPrompt(), variables)
+                .toLangChainPrompt();
         ChatLanguageModel chatLanguageModel = ModelProvider.getChatModel(modelConfig);
         long startTime = System.currentTimeMillis();
         Response<AiMessage> response = chatLanguageModel.generate(prompt.toUserMessage());
@@ -651,7 +611,9 @@ public class NL2SQLParser implements ChatQueryParser {
             String instruction, String question, String logTag) {
         Map<String, Object> variables = new HashMap<>();
         variables.put("question", question);
-        Prompt prompt = PromptTemplate.from(instruction).apply(variables);
+        Prompt prompt = PromptRegistry.getInstance()
+                .render(APP_KEY_INTENT_ANALYSIS, null, instruction, variables)
+                .toLangChainPrompt();
         if (prompt.text().length() > MAX_INTENT_ANALYSIS_PROMPT_LENGTH) {
             return parseIntentOutput(question, null);
         }
@@ -722,7 +684,9 @@ public class NL2SQLParser implements ChatQueryParser {
             variables.put("history_schema", histMapStr);
             variables.put("history_sql",
                     lastParseInfo.getSqlInfo().getCorrectedS2SQL());
-            Prompt prompt = PromptTemplate.from(chatApp.getPrompt()).apply(variables);
+            Prompt prompt = PromptRegistry.getInstance()
+                    .render(APP_KEY_MULTI_TURN, null, chatApp.getPrompt(), variables)
+                    .toLangChainPrompt();
             ChatLanguageModel chatLanguageModel = ModelProvider.getChatModel(modelConfig);
             long startTime = System.currentTimeMillis();
             Response<AiMessage> response =

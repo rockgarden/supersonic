@@ -7,6 +7,8 @@ import com.tencent.supersonic.common.util.ContextUtils;
 import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
+import com.tencent.supersonic.common.prompt.PromptRegistry;
+import com.tencent.supersonic.common.prompt.RenderedPrompt;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.DataSetCandidateInfo;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
@@ -65,106 +67,10 @@ public class AgentDataSetMapper extends BaseMapper {
     /** 无明确匹配依据的分数上限（与评分规则 0~19 档及意图覆盖判定阈值对齐）。 */
     static final double NO_MATCH_SCORE_THRESHOLD = 20.0;
 
-    private static final String DATASET_MATCH_PROMPT = ""
-            + "# 角色\n你是一名数据集路由分析师。根据用户查询和可用数据集列表，选择最可能支持回答查询的候选数据集。"
-            + "\n\n# 匹配规则"
-            + "\n1. 识别查询中的目标指标、实体、业务领域、时间范围和过滤条件。如果查询包含多个子问题，分别考虑各子问题的数据需求。"
-            + "\n2. 综合数据集名称、描述、指标和维度判断相关性。指标或同义词匹配是重要依据，但也要考虑实体、业务领域和过滤条件是否匹配。"
-            + "\n3. 对多子问题查询，在候选名额允许时兼顾不同子问题，避免候选全部集中于同一个子问题。"
-            + "\n4. 优先选择有明确相关依据的数据集。同领域或上位类别的数据集只有在与查询存在实际语义关联时才作为候选，不要仅为凑数添加。"
-            + "\n5. 数据集缺少查询中的某个过滤维度时，不必立即排除，但应降低匹配程度并在 reason 中说明不确定性；"
-            + "不要声称它一定能支持该过滤条件。缺失的 schema 信息不能视为支持或不支持的证据。"
-            + "\n6. 最多返回 4 个候选，按 score 从高到低排序。同分时，优先保留对查询关键指标、实体和过滤条件支持更明确的数据集；"
-            + "仍无法区分时，按数据集列表中的原始顺序排列。"
-            + "\n7. 仅返回列表中真实存在的数据集，每个 dataSetId 最多出现一次。dataSetId 和 dataSetName 必须与列表一致，不得编造。"
-            + "\n8. 如果查询包含多个子问题，只要其中任意子问题或核心指标在可用数据集中有明确对应的数据集，"
-            + "就必须返回对应的数据集，不要因其他子问题无匹配而整体返回 []。"
-            + "仅当查询中的全部需求在可用数据集中均无相关数据集，或可用列表为空时，才直接返回 []，不要强行凑数。"
-            + "\n\n# 评分规则"
-            + "\nscore 为 0～100 的整数，表示相对于当前查询的匹配程度，而非概率："
-            + "\n- 80～100：核心指标或同义词、实体及业务领域高度匹配，主要条件有明确支持。"
-            + "\n- 50～79：核心需求部分匹配，但指标、实体或主要条件存在差异或不确定性。"
-            + "\n- 20～49：存在可说明的业务关联，但对核心需求的支持较弱。"
-            + "\n- 0～19：没有明确相关依据，不应作为有效匹配。"
-            + "\n分数应反映实际差异；不要为了制造分差而虚构依据。"
-            + "\n\n# 输出格式"
-            + "\n只输出 JSON 数组，不要输出 Markdown 或数组以外的解释。每个对象包含："
-            + "\n- dataSetId：列表中的数字 ID"
-            + "\n- dataSetName：列表中的数据集名称"
-            + "\n- score：0～100 的整数"
-            + "\n- reason：简短中文说明，指出匹配依据及重要的不确定性"
-            + "\n\n下面仅为格式示例，示例中的 ID 和名称不代表实际可用数据集；实际输出只能使用下方可用列表中的数据："
-            + "\n示例列表：DataSet #21，Name: 数据集A，Metrics: 示例指标"
-            + "\n示例查询：示例指标是多少？"
-            + "\n示例输出：[{\"dataSetId\":21,\"dataSetName\":\"数据集A\",\"score\":90,\"reason\":\"核心指标直接匹配\"}]"
-            + "\n\n# 可用数据集\n{{datasets}}"
-            + "\n\n# 用户查询\n{{query}}"
-            + "\n\n# 输出";
-
-    private static final String DECOMPOSE_DATASET_MATCH_PROMPT = ""
-            + "# 角色\n你是一名数据集路由分析师。为完整用户请求召回可能支持各项需求的数据集，供后续拆解判断使用。"
-            + "\n\n# 匹配规则"
-            + "\n1. 先逐项识别用户请求中的独立需求、时间范围、筛选条件及依赖关系，再分别检查可用数据集。"
-            + "\n2. 根据数据集名称、描述、指标和维度，为每项需求寻找有明确语义依据的候选；"
-            + "在候选名额允许时优先覆盖不同需求，不要只选择最容易匹配的一个需求。"
-            + "\n3. 同一数据集可能支持多个需求；多个数据集也可能是同一需求的替代候选。"
-            + "不要仅因需求数量或候选数量而判断需要拆解，也不要为凑数添加无关数据集。"
-            + "\n4. 数据集缺少所需字段或信息不足时，应降低匹配程度并在 reason 中说明不确定性；"
-            + "缺失的 schema 信息不能视为支持或不支持的证据。实体数量需求可考虑实体维度，"
-            + "但不能仅凭维度名称断言计数一定可执行或结果正确。"
-            + "\n5. 仅返回列表中真实存在的数据集，每个 dataSetId 最多出现一次，"
-            + "dataSetId 和 dataSetName 必须与列表一致，不得虚构字段或跨数据集 JOIN。"
-            + "\n6. 最多返回 4 个候选，按 score 从高到低排序。名额不足时优先保留覆盖不同需求的候选，"
-            + "并在 reason 中说明无法覆盖的需求或不确定性。如果没有任何数据集与查询存在明确语义关联，"
-            + "或可用列表为空，必须直接返回 []，不得凑数。"
-            + "\n7. score 为 0～100 的整数，表示相对于当前查询的匹配程度而非概率；"
-            + "reason 简要说明该候选对应的需求、依据和重要不确定性。"
-            + "\n\n# 输出格式"
-            + "\n只输出 JSON 数组，不要输出 Markdown 或数组以外的解释。每个对象包含"
-            + " dataSetId、dataSetName、score 和 reason。"
-            + "\n以下仅为格式与覆盖示例，实际输出只能使用可用列表中的数据："
-            + "\n示例列表：DataSet #21，Name: 销售数据，Metrics: 销售额；"
-            + "DataSet #22，Name: 访问数据，Metrics: 访问次数；"
-            + "DataSet #23，Name: 销售汇总，Metrics: 销售额（与销售数据口径相同）。"
-            + "\n示例查询：销售额是多少？访问次数是多少？歌曲播放量是多少？"
-            + "\n示例输出：[{\"dataSetId\":21,\"dataSetName\":\"销售数据\",\"score\":90,"
-            + "\"reason\":\"支持销售额；销售汇总是可替代候选，未找到歌曲播放量候选\"},"
-            + "{\"dataSetId\":22,\"dataSetName\":\"访问数据\",\"score\":90,"
-            + "\"reason\":\"支持访问次数\"}]"
-            + "\n\n# 可用数据集\n{{datasets}}"
-            + "\n\n# 用户查询\n{{query}}"
-            + "\n\n# 输出";
-
-    private static final String METRIC_DIMENSION_MATCH_PROMPT = ""
-            + "#Role: You are a professional data analyst."
-            + "\n#Task: Given a user query and a dataset with its metrics and dimensions, "
-            + "return ALL metrics and dimensions relevant to the user query "
-            + "with their match similarity scores."
-            + "\n#Rules:"
-            + "1. Analyze the user query, consider synonyms and related concepts."
-            + "2. For each metric/dimension, assign a similarity score between 0.0 and 1.0."
-            + "3. Include ALL elements with similarity > 0.9 (be generous, include partial matches)."
-            + "4. Output as a JSON object:"
-            + "   {\"metrics\":[{\"id\":123,\"similarity\":0.95},...],"
-            + "    \"dimensions\":[{\"id\":456,\"similarity\":0.92},...]}"
-            + "5. If none match, output empty arrays."
-            + "6. Return JSON content directly without markdown formatting."
-            + "\n#Dataset: {{dataset}}"
-            + "\n#User Query: {{query}}"
-            + "\n#Output:";
-
-    private static final String REFINE_DATASET_PROMPT = ""
-            + "#Role: You are a professional data analyst."
-            + "\n#Task: Based on the user query, determine which dataset is the BEST match "
-            + "by analyzing their metrics and dimensions and dimensionValues."
-            + "\n#Rules:"
-            + "1. Output only the dataSetId of the best-matching dataset."
-            + "2. Return as a number, no other text."
-            + "3. You MUST return a dataSetId. Never return empty or null."
-            + "4. If no dataset is a perfect match, return the datasetId of the dataset that is most relevant among the candidates."
-            + "\n#Candidates: {{candidates}}"
-            + "\n#User Query: {{query}}"
-            + "\n#Output:";
+    public static final String PROMPT_DATASET_MATCH = "DATASET_MATCH";
+    public static final String PROMPT_DECOMPOSE_DATASET_MATCH = "DECOMPOSE_DATASET_MATCH";
+    public static final String PROMPT_METRIC_DIMENSION_MATCH = "METRIC_DIMENSION_MATCH";
+    public static final String PROMPT_REFINE_DATASET = "REFINE_DATASET";
 
     @Override
     public boolean accept(ChatQueryContext chatQueryContext) {
@@ -425,9 +331,9 @@ public class AgentDataSetMapper extends BaseMapper {
             variable.put("datasets", datasetInfo.toString());
             variable.put("query", queryText);
 
-            String prompt = context.getRequest().isPreserveDataSetCandidates()
-                    ? DECOMPOSE_DATASET_MATCH_PROMPT : DATASET_MATCH_PROMPT;
-            String response = callLLM(prompt, variable, context);
+            String promptId = context.getRequest().isPreserveDataSetCandidates()
+                    ? PROMPT_DECOMPOSE_DATASET_MATCH : PROMPT_DATASET_MATCH;
+            String response = callManagedPrompt(promptId, variable, context);
             List<DataSetCandidate> candidates = new ArrayList<>();
 
             // 区分"真实无匹配"与"召回失败"：
@@ -772,7 +678,7 @@ public class AgentDataSetMapper extends BaseMapper {
             variable.put("dataset", datasetInfo.toString());
             variable.put("query", queryText);
 
-            String response = callLLM(METRIC_DIMENSION_MATCH_PROMPT, variable, context);
+            String response = callManagedPrompt(PROMPT_METRIC_DIMENSION_MATCH, variable, context);
             if (StringUtils.isBlank(response)) {
                 return;
             }
@@ -943,7 +849,7 @@ public class AgentDataSetMapper extends BaseMapper {
             variable.put("candidates", candidateInfo.toString());
             variable.put("query", queryText);
 
-            String response = callLLM(REFINE_DATASET_PROMPT, variable, context);
+            String response = callManagedPrompt(PROMPT_REFINE_DATASET, variable, context);
             log.info("Agent refine response: {}", response);
 
             if (StringUtils.isNotBlank(response)) {
@@ -1018,9 +924,19 @@ public class AgentDataSetMapper extends BaseMapper {
 
     // ==================== LLM invocation ====================
 
+    String callManagedPrompt(String promptId, Map<String, Object> variables,
+            ChatQueryContext context) {
+        RenderedPrompt rendered = PromptRegistry.getInstance().render(promptId, variables);
+        return invokeLLM(rendered.toLangChainPrompt(), context);
+    }
+
     String callLLM(String promptTemplate, Map<String, Object> variables,
             ChatQueryContext context) {
         Prompt prompt = PromptTemplate.from(promptTemplate).apply(variables);
+        return invokeLLM(prompt, context);
+    }
+
+    private String invokeLLM(Prompt prompt, ChatQueryContext context) {
         QueryNLReq request = context.getRequest();
         ChatApp app = resolveRoutingApp(request.getChatAppConfig());
         ChatLanguageModel chatLanguageModel;

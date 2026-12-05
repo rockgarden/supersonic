@@ -66,6 +66,10 @@ public class Agent extends RecordInfo {
         return memoryReviewApp != null && memoryReviewApp.isEnable();
     }
 
+    public String getPromptProfile() {
+        return visualConfig == null ? null : visualConfig.getPromptProfile();
+    }
+
     public static boolean containsAllModel(Set<Long> detectViewIds) {
         return !CollectionUtils.isEmpty(detectViewIds) && detectViewIds.contains(-1L);
     }

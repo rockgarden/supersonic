@@ -24,8 +24,10 @@ import com.tencent.supersonic.chat.server.processor.execute.DataInterpretProcess
 import com.tencent.supersonic.chat.server.processor.execute.ExecuteResultProcessor;
 import com.tencent.supersonic.chat.server.processor.parse.ParseResultProcessor;
 import com.tencent.supersonic.chat.server.service.*;
+import com.tencent.supersonic.chat.server.util.AgentPromptProfileResolver;
 import com.tencent.supersonic.chat.server.util.ComponentFactory;
 import com.tencent.supersonic.chat.server.util.QueryReqConverter;
+import com.tencent.supersonic.common.prompt.PromptScopeContext;
 import com.tencent.supersonic.common.jsqlparser.FieldExpression;
 import com.tencent.supersonic.common.jsqlparser.FieldAndValueAcquireVisitor;
 import com.tencent.supersonic.common.jsqlparser.SqlAddHelper;
@@ -120,6 +122,8 @@ public class ChatQueryServiceImpl implements ChatQueryService {
 
     @Autowired
     private ExportService exportService;
+    @Autowired(required = false)
+    private AgentPromptProfileResolver agentPromptProfileResolver;
     @Autowired
     @Qualifier("chatExecutor")
     private ThreadPoolExecutor chatExecutor;
@@ -189,15 +193,18 @@ public class ChatQueryServiceImpl implements ChatQueryService {
         ParseContext parseContext =
                 buildParseContext(chatParseReq, new ChatParseResp(queryId), agent);
         parseContext.setAgentEnabled(isAgentEnabled);
-        for (ChatQueryParser parser : chatQueryParsers) {
-            if (parser.accept(parseContext)) {
-                parser.parse(parseContext);
+        try (PromptScopeContext.Scope ignored =
+                openPromptScope(agent, chatParseReq.getDataSetId())) {
+            for (ChatQueryParser parser : chatQueryParsers) {
+                if (parser.accept(parseContext)) {
+                    parser.parse(parseContext);
+                }
             }
-        }
 
-        for (ParseResultProcessor processor : parseResultProcessors) {
-            if (processor.accept(parseContext)) {
-                processor.process(parseContext);
+            for (ParseResultProcessor processor : parseResultProcessors) {
+                if (processor.accept(parseContext)) {
+                    processor.process(parseContext);
+                }
             }
         }
 
@@ -220,53 +227,67 @@ public class ChatQueryServiceImpl implements ChatQueryService {
     public QueryResult execute(ChatExecuteReq chatExecuteReq) {
         QueryResult queryResult = new QueryResult();
         ExecuteContext executeContext = buildExecuteContext(chatExecuteReq);
-        //根据不同的模式，选择不同的执行类
-        for (ChatQueryExecutor chatQueryExecutor : chatQueryExecutors) {
-            if (chatQueryExecutor.accept(executeContext)) {
-                queryResult = chatQueryExecutor.execute(executeContext);
-                if (queryResult != null) {
-                    break;
-                }
-            }
-        }
-
-        executeContext.setResponse(queryResult);
-        if (queryResult != null) {
-            List<DataSetSchema> similarDataSets = null;
-            if (executeContext.getParseInfo() != null
-                    && !CollectionUtils.isEmpty(executeContext.getParseInfo().getSimilarDataSets())) {
-                similarDataSets = executeContext.getParseInfo().getSimilarDataSets();
-            } else if (chatExecuteReq.getQueryId() != null) {
-                List<SemanticParseInfo> parseInfos = chatManageService.getParseInfos(chatExecuteReq.getQueryId());
-                if (!CollectionUtils.isEmpty(parseInfos)) {
-                    for (SemanticParseInfo p : parseInfos) {
-                        if (!CollectionUtils.isEmpty(p.getSimilarDataSets())) {
-                            similarDataSets = p.getSimilarDataSets();
-                            break;
-                        }
+        Long targetDataSetId = executeContext.getParseInfo() == null
+                ? null : executeContext.getParseInfo().getDataSetId();
+        try (PromptScopeContext.Scope ignored =
+                openPromptScope(executeContext.getAgent(), targetDataSetId)) {
+            //根据不同的模式，选择不同的执行类
+            for (ChatQueryExecutor chatQueryExecutor : chatQueryExecutors) {
+                if (chatQueryExecutor.accept(executeContext)) {
+                    queryResult = chatQueryExecutor.execute(executeContext);
+                    if (queryResult != null) {
+                        break;
                     }
                 }
             }
-            if (!CollectionUtils.isEmpty(similarDataSets)) {
-                queryResult.setSimilarDataSets(normalizeSimilarDataSets(similarDataSets));
-            }
-            if (executeContext.getParseInfo() != null
-                    && executeContext.getParseInfo().getProperties() != null) {
-                Object warning = executeContext.getParseInfo().getProperties()
-                        .get("decompositionWarning");
-                if (warning instanceof String) {
-                    queryResult.setDecompositionWarning((String) warning);
+
+            executeContext.setResponse(queryResult);
+            if (queryResult != null) {
+                List<DataSetSchema> similarDataSets = null;
+                if (executeContext.getParseInfo() != null
+                        && !CollectionUtils.isEmpty(executeContext.getParseInfo().getSimilarDataSets())) {
+                    similarDataSets = executeContext.getParseInfo().getSimilarDataSets();
+                } else if (chatExecuteReq.getQueryId() != null) {
+                    List<SemanticParseInfo> parseInfos = chatManageService.getParseInfos(chatExecuteReq.getQueryId());
+                    if (!CollectionUtils.isEmpty(parseInfos)) {
+                        for (SemanticParseInfo p : parseInfos) {
+                            if (!CollectionUtils.isEmpty(p.getSimilarDataSets())) {
+                                similarDataSets = p.getSimilarDataSets();
+                                break;
+                            }
+                        }
+                    }
                 }
-            }
-            for (ExecuteResultProcessor processor : executeResultProcessors) {
-                if (processor.accept(executeContext)) {
-                    processor.process(executeContext);
+                if (!CollectionUtils.isEmpty(similarDataSets)) {
+                    queryResult.setSimilarDataSets(normalizeSimilarDataSets(similarDataSets));
                 }
+                if (executeContext.getParseInfo() != null
+                        && executeContext.getParseInfo().getProperties() != null) {
+                    Object warning = executeContext.getParseInfo().getProperties()
+                            .get("decompositionWarning");
+                    if (warning instanceof String) {
+                        queryResult.setDecompositionWarning((String) warning);
+                    }
+                }
+                for (ExecuteResultProcessor processor : executeResultProcessors) {
+                    if (processor.accept(executeContext)) {
+                        processor.process(executeContext);
+                    }
+                }
+                saveQueryResult(chatExecuteReq, queryResult);
             }
-            saveQueryResult(chatExecuteReq, queryResult);
+            completeQueryColumnUnits(queryResult);
         }
-        completeQueryColumnUnits(queryResult);
         return queryResult;
+    }
+
+    private PromptScopeContext.Scope openPromptScope(Agent agent, Long targetDataSetId) {
+        if (agentPromptProfileResolver != null) {
+            return agentPromptProfileResolver.openScope(agent, targetDataSetId);
+        }
+        String configured = agent == null ? null : agent.getPromptProfile();
+        return PromptScopeContext.open(configured,
+                PromptScopeContext.AUTO_PROFILE.equalsIgnoreCase(StringUtils.trimToEmpty(configured)));
     }
 
     private void completeQueryColumnUnits(QueryResult queryResult) {
@@ -588,7 +609,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
                 continue;
             }
             try {
-                futures.add(CompletableFuture.supplyAsync(() -> {
+                futures.add(CompletableFuture.supplyAsync(PromptScopeContext.wrap(() -> {
                     Map<String, String> previousMdc = MDC.getCopyOfContextMap();
                     if (callerMdc != null) {
                         MDC.setContextMap(callerMdc);
@@ -621,7 +642,7 @@ public class ChatQueryServiceImpl implements ChatQueryService {
                             MDC.clear();
                         }
                     }
-                }, chatExecutor));
+                }), chatExecutor));
             } catch (RuntimeException e) {
                 log.warn("Subquestion {} could not be scheduled", group.getSubQuestionId(), e);
                 branchResults.add(

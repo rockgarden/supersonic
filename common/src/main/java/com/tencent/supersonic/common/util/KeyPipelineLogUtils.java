@@ -1,5 +1,7 @@
 package com.tencent.supersonic.common.util;
 
+import com.tencent.supersonic.common.prompt.PromptTraceContext;
+import com.tencent.supersonic.common.prompt.RenderedPrompt;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.function.Supplier;
@@ -57,7 +59,17 @@ public final class KeyPipelineLogUtils {
         if (queryText != null) {
             message.append("\nqueryText: ").append(queryText);
         }
-        message.append("\nmodelReq:\n").append(modelReq).append("\nmodelResp:\n").append(modelResp).append("\n")
+        if (modelReq instanceof RenderedPrompt renderedPrompt) {
+            message.append("\npromptMeta: ").append(renderedPrompt.metaSummary());
+            message.append("\nmodelReq:\n").append(renderedPrompt.getText());
+        } else {
+            RenderedPrompt matched = PromptTraceContext.consumeIfMatches(modelReq);
+            if (matched != null) {
+                message.append("\npromptMeta: ").append(matched.metaSummary());
+            }
+            message.append("\nmodelReq:\n").append(modelReq);
+        }
+        message.append("\nmodelResp:\n").append(modelResp).append("\n")
                 .append(endLine);
         return message.toString();
     }

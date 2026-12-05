@@ -11,6 +11,9 @@ import com.tencent.supersonic.chat.server.service.MemoryService;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.User;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
+import com.tencent.supersonic.common.prompt.PromptRegistry;
+import com.tencent.supersonic.common.prompt.PromptScopeContext;
+import com.tencent.supersonic.common.prompt.SchemaLanguageDetector;
 import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
 import com.tencent.supersonic.headless.server.utils.ModelConfigHelper;
@@ -38,14 +41,8 @@ public class MemoryReviewTask {
     private static final Logger keyPipelineLog = LoggerFactory.getLogger("keyPipeline");
 
     public static final String APP_KEY = "MEMORY_REVIEW";
-    private static final String INSTRUCTION = ""
-            + "#Role: You are a senior data engineer experienced in writing SQL."
-            + "\n#Task: Your will be provided with a user question and the SQL written by a junior engineer,"
-            + "please take a review and give your opinion." + "\n#Rules: "
-            + "\n1.ALWAYS follow the output format: `opinion=(POSITIVE|NEGATIVE),comment=(your comment)`."
-            + "\n2.NO NEED to check date filters as the junior engineer seldom makes mistakes in this regard."
-            + "\n#Question: %s" + "\n#Schema: %s" + "\n#SideInfo: %s" + "\n#SQL: %s"
-            + "\n#Response: ";
+    private static final String INSTRUCTION =
+            PromptRegistry.getInstance().getTemplate(APP_KEY);
 
     private static final Pattern OUTPUT_PATTERN = Pattern.compile("opinion=(.*),.*comment=(.*)");
 
@@ -97,8 +94,19 @@ public class MemoryReviewTask {
             return;
         }
 
-        String promptStr = createPromptString(m, chatApp.getPrompt());
-        Prompt prompt = PromptTemplate.from(promptStr).apply(Collections.EMPTY_MAP);
+        String agentProfile = agent.getPromptProfile();
+        boolean autoDetect = PromptScopeContext.AUTO_PROFILE.equalsIgnoreCase(
+                agentProfile == null ? "" : agentProfile.trim());
+        String resolvedProfile = autoDetect
+                ? SchemaLanguageDetector.detectProfile(
+                        m.getDbSchema() == null ? Collections.emptyList()
+                                : Collections.singletonList(m.getDbSchema()))
+                : agentProfile;
+        Prompt prompt;
+        try (PromptScopeContext.Scope ignored = PromptScopeContext.open(resolvedProfile, autoDetect)) {
+            prompt = createPrompt(m, chatApp.getPrompt());
+        }
+        String promptStr = prompt.text();
 
         ChatLanguageModel chatLanguageModel =
                 ModelProvider.getChatModel(ModelConfigHelper.getChatModelConfig(chatApp));
@@ -112,9 +120,21 @@ public class MemoryReviewTask {
         }
     }
 
-    private String createPromptString(ChatMemory m, String promptTemplate) {
-        return String.format(promptTemplate, m.getQuestion(), m.getDbSchema(), m.getSideInfo(),
-                m.getS2sql());
+    Prompt createPrompt(ChatMemory m, String promptTemplate) {
+        if (promptTemplate != null && promptTemplate.contains("%s")
+                && !promptTemplate.contains("{{")) {
+            String formatted = String.format(promptTemplate, m.getQuestion(), m.getDbSchema(),
+                    m.getSideInfo(), m.getS2sql());
+            return Prompt.from(formatted);
+        }
+        java.util.Map<String, Object> variables = new java.util.HashMap<>();
+        variables.put("question", m.getQuestion() == null ? "" : m.getQuestion());
+        variables.put("schema", m.getDbSchema() == null ? "" : m.getDbSchema());
+        variables.put("side_info", m.getSideInfo() == null ? "" : m.getSideInfo());
+        variables.put("sql", m.getS2sql() == null ? "" : m.getS2sql());
+        return PromptRegistry.getInstance()
+                .render(APP_KEY, null, promptTemplate, variables)
+                .toLangChainPrompt();
     }
 
     private void processResponse(String response, ChatMemory m) {

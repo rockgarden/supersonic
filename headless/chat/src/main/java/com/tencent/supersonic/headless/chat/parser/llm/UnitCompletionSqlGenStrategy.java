@@ -7,6 +7,7 @@ import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.common.pojo.Text2SQLExemplar;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
+import com.tencent.supersonic.common.prompt.PromptRegistry;
 import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.headless.chat.parser.ParserConfig;
 import com.tencent.supersonic.headless.chat.query.llm.s2sql.LLMReq;
@@ -44,25 +45,8 @@ public class UnitCompletionSqlGenStrategy extends SqlGenStrategy {
     @Autowired
     private ParserConfig parserConfig;
 
-    public static final String UNIT_COMPLETION_INSTRUCTION ="#Role: You are an expert in data field unit identification and completion.\n"
-            + "#Task: Given a JSON list of data fields, identify which ones need units added based on their names, and return the updated JSON list.\n"
-            + "#Rules:\n"
-            + "1. **Target Condition**: Only assign units to fields where `showType` is 'NUMBER' AND `unit` is null or empty string (\"\").\n"
-            + "2. **Unit Inference**: Analyze the field `name` to determine the most appropriate Chinese unit. Common units include: '个', '台', '辆', '件', '万元', '吨', '公里', '%', '人', '次', '座', '公顷', '平方米', etc.\n"
-            + "3. **Format Constraint**: You MUST return a valid JSON array that has the EXACT SAME structure and properties as the input schema. Do NOT add any extra fields, do NOT remove any existing fields, and do NOT change the data types of existing fields.\n"
-            + "4. **Output Constraint**: Return ONLY the raw JSON array. Do NOT include any markdown formatting (like ```json), explanations, greetings, or any other text outside the JSON structure.\n"
-            + "\n#Input Schema:\n{{schema}}\n"
-            + "\n#Output: Complete the missing units for NUMBER type fields and return the updated JSON list.";
-           /* "#Role: You are an expert in data field unit identification and completion."
-                    + "\n#Task: Given a list of data fields, identify which ones need units added based on their names."
-                    + "\n#Rules:"
-                    + "\n1. Only assign units to fields with showType 'NUMBER' and empty/null unit value."
-                    + "\n2. Analyze the field name to determine the most appropriate unit."
-                    + "\n3. Common units: '个', '台', '辆', '件', '万元', '吨', '公里', '%', '人', '次', etc."
-                    + "\n4. Return the updated list with units filled for NUMBER type fields."
-                    + "\n5. Keep all other field properties unchanged."
-                    + "\n\nExample Input Schema: {{schema}}"
-                    + "\nComplete the missing units for NUMBER type fields.";*/
+    public static final String UNIT_COMPLETION_INSTRUCTION =
+            PromptRegistry.getInstance().getTemplate(UNIT_COMPLETION_APP_KEY);
 
     public UnitCompletionSqlGenStrategy() {
         ChatAppManager.register(UNIT_COMPLETION_APP_KEY, ChatApp.builder()
@@ -161,7 +145,9 @@ public class UnitCompletionSqlGenStrategy extends SqlGenStrategy {
 
         // 生成提示
         String promptTemplate = chatApp.getPrompt();
-        Prompt prompt = PromptTemplate.from(promptTemplate).apply(variables);
+        Prompt prompt = PromptRegistry.getInstance()
+                .render(UNIT_COMPLETION_APP_KEY, null, promptTemplate, variables)
+                .toLangChainPrompt();
 
         // 调用LLM进行单位补全
         try {

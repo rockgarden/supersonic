@@ -4,6 +4,11 @@ import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.common.pojo.Text2SQLExemplar;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
+import com.tencent.supersonic.common.prompt.PromptRegistry;
+import com.tencent.supersonic.common.prompt.PromptScopeContext;
+import com.tencent.supersonic.common.prompt.PromptTraceContext;
+import com.tencent.supersonic.common.prompt.RenderedPrompt;
+import com.tencent.supersonic.common.prompt.SchemaLanguageDetector;
 import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
 import com.tencent.supersonic.headless.chat.parser.ParserConfig;
@@ -47,21 +52,7 @@ public class OnePassSCSqlGenStrategy extends SqlGenStrategy {
     private ParserConfig parserConfig;
 
     public static final String INSTRUCTION =
-            "#Role: You are a data analyst experienced in SQL languages."
-                    + "\n#Task: You will be provided with a natural language question asked by users,"
-                    + "please convert it to a SQL query so that relevant data could be returned "
-                    + "by executing the SQL query against underlying database." + "\n#Rules:"
-                    + "\n1.SQL columns and values must be mentioned in the `Schema`, DO NOT hallucinate."
-                    + "\n2.ALWAYS specify time range using `>`,`<`,`>=`,`<=` operator."
-                    + "\n3.DO NOT include time range in the where clause if not explicitly expressed in the `Question`."
-                    + "\n4.DO NOT calculate date range using functions."
-                    + "\n5.ALWAYS use `with` statement if nested aggregation is needed."
-                    + "\n6.ALWAYS enclose alias declared by `AS` command in underscores."
-                    + "\n7.Alias created by `AS` command must be in the same language as the `Question`."
-                    + "\n8.Always use the exact standard table and column names declared in `Schema` (e.g. from <FieldName ALIAS '...'> use `FieldName`). NEVER translate non-English/Chinese table or column names into English, NEVER use the ALIAS string as column name in SQL, and ALWAYS wrap non-ASCII table/column names in backticks (e.g. `数据日期`, `访问次数`)."
-                    + "\n9.DO NOT fabricate `WHERE` or `LIKE` filter conditions using the dataset/table name or subject described in `Table`/`TableDescription` (the table already represents that subject), and DO NOT invent unverified dimension filter values not present in `Values`."
-                    + "\n#Exemplars: {{exemplar}}"
-                    + "\n#Query: Question:{{question}},Schema:{{schema}},SideInfo:{{information}}";
+            PromptRegistry.getInstance().getTemplate(APP_KEY);
 
     public OnePassSCSqlGenStrategy() {
         ChatAppManager.register(APP_KEY, ChatApp.builder().prompt(INSTRUCTION).name("语义SQL解析")
@@ -187,13 +178,14 @@ public class OnePassSCSqlGenStrategy extends SqlGenStrategy {
         variable.put("schema", dataSemantics);
         variable.put("information", sideInformation);
 
-        // use custom prompt template if provided.
+        // use custom prompt template if provided; otherwise resolve from PromptRegistry.
         String promptTemplate = chatApp.getPrompt();
         if (StringUtils.isNotBlank(promptTemplate)) {
             String zhRuleToAdd = "\n【字段命名严格规范】：SQL中的表名、指标和维度列名必须严格使用Schema中 '<' 紧跟的原始标准名称（例如 '<公路隧道里程 ALIAS ...>' 中必须且只能使用 '公路隧道里程'），严禁将中文字段名或表名翻译、改写为英文，严禁使用 ALIAS 中的别名、同义词或自造缩写作为 SQL 列名，非英文表名和列名请使用反引号包裹（如 `数据日期`）。";
             String enRuleToAdd = "9.ALWAYS keep the exact original table and column names from `Schema` (including Chinese characters) and wrap non-ASCII identifiers in backticks. NEVER translate column or table names into English.";
             boolean hasNamingRule = promptTemplate.contains("【字段命名严格规范】")
-                    || promptTemplate.contains("NEVER translate");
+                    || promptTemplate.contains("NEVER translate")
+                    || promptTemplate.contains("NEVER use the ALIAS string");
             if (!hasNamingRule) {
                 promptTemplate = injectRuleBeforeInput(promptTemplate, zhRuleToAdd, enRuleToAdd);
             }
@@ -206,11 +198,44 @@ public class OnePassSCSqlGenStrategy extends SqlGenStrategy {
                         injectRuleBeforeInput(promptTemplate, zhFilterRuleToAdd, enFilterRuleToAdd);
             }
         }
-        Prompt prompt = PromptTemplate.from(promptTemplate).apply(variable);
+        String datasetProfile = resolveDatasetProfile(llmReq);
+        RenderedPrompt renderedPrompt = PromptRegistry.getInstance()
+                .render(APP_KEY, datasetProfile, promptTemplate, variable);
+        Prompt prompt = renderedPrompt.toLangChainPrompt();
         if (StringUtils.isNotBlank(llmReq.getRetryFeedback())) {
-            prompt = Prompt.from(prompt.text() + "\n" + llmReq.getRetryFeedback());
+            String withFeedback = prompt.text() + "\n" + llmReq.getRetryFeedback();
+            renderedPrompt.setText(withFeedback);
+            PromptTraceContext.record(renderedPrompt);
+            prompt = Prompt.from(withFeedback);
         }
         return prompt;
+    }
+
+    private String resolveDatasetProfile(LLMReq llmReq) {
+        if (!PromptScopeContext.isAutoDetectBySchema() || llmReq == null
+                || llmReq.getSchema() == null) {
+            return null;
+        }
+        List<String> terms = new ArrayList<>();
+        LLMReq.LLMSchema schema = llmReq.getSchema();
+        if (StringUtils.isNotBlank(schema.getDataSetName())) {
+            terms.add(schema.getDataSetName());
+        }
+        if (schema.getMetrics() != null) {
+            schema.getMetrics().forEach(m -> {
+                if (m != null && StringUtils.isNotBlank(m.getName())) {
+                    terms.add(m.getName());
+                }
+            });
+        }
+        if (schema.getDimensions() != null) {
+            schema.getDimensions().forEach(d -> {
+                if (d != null && StringUtils.isNotBlank(d.getName())) {
+                    terms.add(d.getName());
+                }
+            });
+        }
+        return SchemaLanguageDetector.detectProfile(terms);
     }
 
     private String injectRuleBeforeInput(String promptTemplate, String zhRuleToAdd,

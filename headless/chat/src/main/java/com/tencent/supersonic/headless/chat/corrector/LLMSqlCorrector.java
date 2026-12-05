@@ -5,6 +5,9 @@ import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.Constants;
 import com.tencent.supersonic.common.pojo.Text2SQLExemplar;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
+import com.tencent.supersonic.common.prompt.PromptRegistry;
+import com.tencent.supersonic.common.prompt.PromptScopeContext;
+import com.tencent.supersonic.common.prompt.SchemaLanguageDetector;
 import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
@@ -35,14 +38,8 @@ public class LLMSqlCorrector extends BaseSemanticCorrector {
     private static final Logger keyPipelineLog = LoggerFactory.getLogger("keyPipeline");
 
     public static final String APP_KEY = "S2SQL_CORRECTOR";
-    private static final String INSTRUCTION = ""
-            + "#Role: You are a senior data engineer experienced in writing SQL."
-            + "\n#Task: Your will be provided with a user question and the SQL written by a junior engineer,"
-            + "please take a review and help correct it if necessary." + "\n#Rules: "
-            + "1.ALWAYS specify time range using `>`,`<`,`>=`,`<=` operator."
-            + "2.DO NOT calculate date range using functions."
-            + "3.SQL columns and values must be mentioned in the `#Schema`."
-            + "\n#Question:{{question}} #Schema:{{schema}} #InputSQL:{{sql}} #Response:";
+    private static final String INSTRUCTION =
+            PromptRegistry.getInstance().getTemplate(APP_KEY);
 
     public LLMSqlCorrector() {
         ChatAppManager.register(APP_KEY, ChatApp.builder().prompt(INSTRUCTION).name("语义SQL修正")
@@ -203,10 +200,6 @@ public class LLMSqlCorrector extends BaseSemanticCorrector {
             }
         }
 
-        if (StringUtils.isBlank(promptTemplate)) {
-            promptTemplate = INSTRUCTION;
-        }
-
         Map<String, Object> variable = new HashMap<>();
         variable.put("question", queryText);
         variable.put("query", queryText);
@@ -215,13 +208,53 @@ public class LLMSqlCorrector extends BaseSemanticCorrector {
         variable.put("input_sql", currentSql);
         variable.put("schema", schema);
 
-        boolean hasSql = promptTemplate.contains("{{sql}}") || promptTemplate.contains("{sql}")
-                || promptTemplate.contains("{{inputSql}}") || promptTemplate.contains("{{input_sql}}");
-        if (!hasSql) {
-            promptTemplate = promptTemplate + "\n\n# 输入\n- **用户问题**：{{question}}\n- **Schema**：{{schema}}\n- **待修正SQL**：{{sql}}\n";
+        String effectiveTemplate = promptTemplate;
+        if (StringUtils.isNotBlank(effectiveTemplate)) {
+            boolean hasSql = effectiveTemplate.contains("{{sql}}")
+                    || effectiveTemplate.contains("{sql}")
+                    || effectiveTemplate.contains("{{inputSql}}")
+                    || effectiveTemplate.contains("{{input_sql}}");
+            if (!hasSql) {
+                effectiveTemplate = effectiveTemplate
+                        + "\n\n# 输入\n- **用户问题**：{{question}}\n- **Schema**：{{schema}}\n- **待修正SQL**：{{sql}}\n";
+            }
         }
 
-        return PromptTemplate.from(promptTemplate).apply(variable);
+        String datasetProfile = resolveDatasetProfile(chatQueryContext, semanticParseInfo);
+        return PromptRegistry.getInstance()
+                .render(APP_KEY, datasetProfile, effectiveTemplate, variable)
+                .toLangChainPrompt();
+    }
+
+    private String resolveDatasetProfile(ChatQueryContext chatQueryContext,
+            SemanticParseInfo semanticParseInfo) {
+        if (!PromptScopeContext.isAutoDetectBySchema() || semanticParseInfo == null
+                || semanticParseInfo.getDataSetId() == null) {
+            return null;
+        }
+        DataSetSchema dsSchema = chatQueryContext.getDataSetSchema(semanticParseInfo.getDataSetId());
+        if (dsSchema == null) {
+            return null;
+        }
+        java.util.List<String> terms = new java.util.ArrayList<>();
+        if (dsSchema.getDataSet() != null && StringUtils.isNotBlank(dsSchema.getDataSet().getName())) {
+            terms.add(dsSchema.getDataSet().getName());
+        }
+        if (dsSchema.getMetrics() != null) {
+            dsSchema.getMetrics().forEach(m -> {
+                if (m != null && StringUtils.isNotBlank(m.getName())) {
+                    terms.add(m.getName());
+                }
+            });
+        }
+        if (dsSchema.getDimensions() != null) {
+            dsSchema.getDimensions().forEach(d -> {
+                if (d != null && StringUtils.isNotBlank(d.getName())) {
+                    terms.add(d.getName());
+                }
+            });
+        }
+        return SchemaLanguageDetector.detectProfile(terms);
     }
 
     private String cleanTableName(String table) {

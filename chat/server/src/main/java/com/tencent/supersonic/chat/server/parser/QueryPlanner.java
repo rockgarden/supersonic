@@ -18,6 +18,10 @@ import com.tencent.supersonic.headless.api.pojo.DataSetCandidateInfo;
 import com.tencent.supersonic.headless.api.pojo.request.QueryNLReq;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
+import com.tencent.supersonic.common.prompt.PromptRegistry;
+import com.tencent.supersonic.common.prompt.PromptScopeContext;
+import com.tencent.supersonic.common.prompt.PromptTraceContext;
+import com.tencent.supersonic.common.prompt.RenderedPrompt;
 import com.tencent.supersonic.common.langchain4j.provider.ModelProvider;
 import com.tencent.supersonic.common.util.ContextUtils;
 import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
@@ -446,23 +450,26 @@ class QueryPlanner {
         Map<String, Object> variables = new HashMap<>();
         variables.put("question", question);
         variables.put("candidate_datasets", candidateSummary);
-        variables.put("slot", "{{slot}}");
-        // Keep the numbered examples in existing prompts as literal text.
-        variables.put("1", "{{1}}");
-        variables.put("2", "{{2}}");
-        String effectiveInstruction = StringUtils.defaultIfBlank(
-                instruction, NL2SQLParser.QUERY_DECOMPOSE_INSTRUCTION);
+        RenderedPrompt rendered = PromptRegistry.getInstance().render(
+                NL2SQLParser.APP_KEY_QUERY_DECOMPOSE, null, instruction, variables);
+        String text = rendered.getText();
         if (StringUtils.isNotBlank(requirementCoverageSummary)) {
-            effectiveInstruction = effectiveInstruction
-                    + "\n以下为已确认可覆盖的需求清单，拆解结果必须完整覆盖这些需求：\n"
-                    + requirementCoverageSummary;
+            String coverageSuffix = PromptRegistry.getInstance()
+                    .render("DECOMPOSE_COVERAGE_SUFFIX",
+                            Collections.singletonMap("requirements", requirementCoverageSummary))
+                    .getText();
+            text = text + "\n" + coverageSuffix;
         }
         if (StringUtils.isNotBlank(unsupportedRequirementSummary)) {
-            effectiveInstruction = effectiveInstruction
-                    + "\n以下需求已确认超出当前数据范围，无需为其生成子问题，系统将单独向用户说明：\n"
-                    + unsupportedRequirementSummary;
+            String unsupportedSuffix = PromptRegistry.getInstance()
+                    .render("DECOMPOSE_UNSUPPORTED_SUFFIX",
+                            Collections.singletonMap("requirements", unsupportedRequirementSummary))
+                    .getText();
+            text = text + "\n" + unsupportedSuffix;
         }
-        return PromptTemplate.from(effectiveInstruction).apply(variables);
+        rendered.setText(text);
+        PromptTraceContext.record(rendered);
+        return rendered.toLangChainPrompt();
     }
 
     /** 汇总意图分析中 UNSUPPORTED 的需求清单文本，避免拆解模型把超范围需求强行塞进现有数据集。 */
@@ -1017,6 +1024,7 @@ class QueryPlanner {
 
     static Runnable withMdc(Runnable runnable) {
         Map<String, String> callerMdc = MDC.getCopyOfContextMap();
+        Runnable scopedRunnable = PromptScopeContext.wrap(runnable);
         return () -> {
             Map<String, String> previousMdc = MDC.getCopyOfContextMap();
             if (callerMdc != null) {
@@ -1025,7 +1033,7 @@ class QueryPlanner {
                 MDC.clear();
             }
             try {
-                runnable.run();
+                scopedRunnable.run();
             } finally {
                 if (previousMdc != null) {
                     MDC.setContextMap(previousMdc);
@@ -1040,7 +1048,7 @@ class QueryPlanner {
         try {
             Executor executor = ContextUtils.getBean("plannerExecutor", Executor.class);
             if (executor != null) {
-                return executor;
+                return PromptScopeContext.wrap(executor);
             }
         } catch (Exception e) {
             LOGGER.debug("plannerExecutor bean unavailable, falling back to direct execution");
@@ -1050,6 +1058,7 @@ class QueryPlanner {
 
     static <T> Supplier<T> withMdc(Supplier<T> supplier) {
         Map<String, String> callerMdc = MDC.getCopyOfContextMap();
+        Supplier<T> scopedSupplier = PromptScopeContext.wrap(supplier);
         return () -> {
             Map<String, String> previousMdc = MDC.getCopyOfContextMap();
             if (callerMdc != null) {
@@ -1058,7 +1067,7 @@ class QueryPlanner {
                 MDC.clear();
             }
             try {
-                return supplier.get();
+                return scopedSupplier.get();
             } finally {
                 if (previousMdc != null) {
                     MDC.setContextMap(previousMdc);
@@ -1219,12 +1228,12 @@ class QueryPlanner {
                 }
             }
         }
-        String instruction =
-                StringUtils.defaultIfBlank(necessityPrompt, NL2SQLParser.DECOMPOSE_NECESSITY_INSTRUCTION);
         Map<String, Object> variables = new HashMap<>();
         variables.put("question", question);
         variables.put("candidate_datasets", parser.buildCandidateSummary(candidates));
-        Prompt prompt = PromptTemplate.from(instruction).apply(variables);
+        Prompt prompt = PromptRegistry.getInstance()
+                .render(NL2SQLParser.APP_KEY_DECOMPOSE_NECESSITY, null, necessityPrompt, variables)
+                .toLangChainPrompt();
         if (prompt.text().length() > NL2SQLParser.MAX_DECOMPOSE_NECESSITY_PROMPT_LENGTH) {
             LOGGER.warn("QUERY_DECOMPOSE necessity prompt too long ({}), proceed to plan",
                     prompt.text().length());
@@ -1555,8 +1564,7 @@ class QueryPlanner {
                 return false;
             }
 
-            String instruction = StringUtils.defaultIfBlank(intentApp.getPrompt(),
-                    NL2SQLParser.INTENT_ANALYSIS_INSTRUCTION);
+            String instruction = intentApp.getPrompt();
             ChatModelConfig boundedModelConfig = boundedModelConfig(
                     modelConfig, resolveIntentAnalysisTimeoutSeconds());
             if (boundedModelConfig == null) {

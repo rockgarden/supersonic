@@ -11,6 +11,7 @@ import com.tencent.supersonic.common.langchain4j.provider.ModelProvider;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
+import com.tencent.supersonic.common.prompt.PromptRegistry;
 import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.common.util.ContextUtils;
 import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
@@ -48,23 +49,7 @@ public class PlainTextExecutor implements ChatQueryExecutor {
     private static final int HISTORY_TURNS = 3;
     private static final int MAX_HISTORY_ANSWER_CHARS = 300;
 
-    static final String INSTRUCTION = "#角色：你是「{{agent_name}}」，一名专业的数据查询助理。"
-            + "\n#助理简介：{{agent_description}}"
-            + "\n#可查询数据范围：\n{{data_scope}}"
-            + "\n#可用扩展工具：\n{{plugins}}"
-            + "\n#示例问题：\n{{examples}}"
-            + "\n#能力边界："
-            + "\n1. 支持基于上述已配置数据集进行指标统计、趋势分析、明细查询、维度分组与条件筛选，也支持将复杂问题拆解为多步独立查询。"
-            + "\n2. 暂不支持跨数据集直接关联（JOIN）计算，不提供外部实时互联网信息。"
-            + "\n#回复规则："
-            + "\n1. 始终使用与「当前输入」相同的语言回复。"
-            + "\n2. 当用户询问你的能力、可查询的数据范围、有哪些数据集/指标/维度/时间粒度或如何提问时，"
-            + "严格依据上面的「可查询数据范围」「可用扩展工具」「示例问题」清晰、有条理地作答（可使用 Markdown 列表）。"
-            + "\n3. 严禁编造上述信息中未出现的数据集、指标、维度、工具或任何具体数据数值；若未配置数据集则如实说明。"
-            + "\n4. 若用户只是问候或提出与数据查询无关的闲聊/请求，请礼貌回应，并简洁说明你的核心数据查询能力及可参考的提问示例，引导用户发起数据查询。"
-            + "\n#历史对话：\n{{history_dialogue}}"
-            + "\n#当前输入：{{current_input}}"
-            + "\n#回复：";
+    static final String INSTRUCTION = PromptRegistry.getInstance().getTemplate(APP_KEY);
 
     private final AgentCapabilityContextBuilder capabilityContextBuilder;
 
@@ -167,7 +152,7 @@ public class PlainTextExecutor implements ChatQueryExecutor {
             AgentCapabilityContextBuilder.CapabilityContext capabilityContext,
             String historyDialogue, String currentInput) {
         // 兼容历史数据库中沿用 %s 位置占位符的自定义 SMALL_TALK 模板
-        if (template.contains("%s") && !template.contains("{{")) {
+        if (StringUtils.isNotBlank(template) && template.contains("%s") && !template.contains("{{")) {
             String safeHistory = StringUtils.defaultString(historyDialogue);
             String safeInput = StringUtils.defaultString(currentInput);
             String formatted = String.format(template, safeHistory, safeInput);
@@ -182,7 +167,9 @@ public class PlainTextExecutor implements ChatQueryExecutor {
         variables.put("history_dialogue",
                 StringUtils.defaultIfBlank(historyDialogue, "无"));
         variables.put("current_input", StringUtils.defaultString(currentInput));
-        return PromptTemplate.from(template).apply(variables);
+        return PromptRegistry.getInstance()
+                .render(APP_KEY, null, template, variables)
+                .toLangChainPrompt();
     }
 
     ChatModelConfig resolveModelConfig(ChatApp chatApp) {

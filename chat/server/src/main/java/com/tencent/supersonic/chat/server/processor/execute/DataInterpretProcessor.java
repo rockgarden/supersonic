@@ -10,6 +10,7 @@ import com.tencent.supersonic.chat.server.persistence.repository.ChatQueryReposi
 import com.tencent.supersonic.chat.server.pojo.ExecuteContext;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
+import com.tencent.supersonic.common.prompt.PromptRegistry;
 import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.common.util.ContextUtils;
 import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
@@ -40,13 +41,8 @@ public class DataInterpretProcessor implements ExecuteResultProcessor {
     private static Map<Long, StringBuffer> resultCache = new HashMap<>();
 
     public static final String APP_KEY = "DATA_INTERPRETER";
-    private static final String INSTRUCTION = ""
-            + "#Role: You are a data expert who communicates with business users everyday."
-            + "\n#Task: Your will be provided with a question asked by a user and the relevant "
-            + "result data queried from the databases, please interpret the data and organize a brief answer."
-            + "\n#Rules: " + "\n1.ALWAYS respond in the use the same language as the `#Question`."
-            + "\n2.ALWAYS reference some key data in the `#Answer`."
-            + "\n#Question:{{question}} #Data:{{data}} #Answer:";
+    private static final String INSTRUCTION =
+            PromptRegistry.getInstance().getTemplate(APP_KEY);
 
     public DataInterpretProcessor() {
         ChatAppManager.register(APP_KEY, ChatApp.builder().prompt(INSTRUCTION).name("结果数据解读")
@@ -99,7 +95,9 @@ public class DataInterpretProcessor implements ExecuteResultProcessor {
         variable.put("question", question);
         variable.put("data", queryResult.getTextResult());
 
-        Prompt prompt = PromptTemplate.from(chatApp.getPrompt()).apply(variable);
+        Prompt prompt = PromptRegistry.getInstance()
+                .render(APP_KEY, null, chatApp.getPrompt(), variable)
+                .toLangChainPrompt();
         if (executeContext.getRequest().isStreamingResult()) {
             StreamingChatLanguageModel chatLanguageModel =
                     ModelProvider.getChatStreamingModel(chatApp.getChatModelConfig());

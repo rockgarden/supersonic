@@ -41,6 +41,7 @@ from prompts import (
     REQUIREMENT_COVERAGE_INSTRUCTION,
     build_candidate_summary,
     has_multiple_questions,
+    load_eval_prompts,
     render,
     strip_fences,
 )
@@ -129,13 +130,26 @@ class StubModel(object):
                  "各部门访问次数和访客数分别是多少？", "上周销售额是多少？",
                  "你好，请问你是谁？", "帮我写一首关于夏天的诗"]
 
-    def __init__(self, cases_by_question, intent_cases_by_question):
+    def __init__(self, cases_by_question, intent_cases_by_question, prompt_templates=None):
         self.cases = cases_by_question
         self.intent_cases = intent_cases_by_question
+        self.prompt_templates = prompt_templates or {
+            "QUERY_DECOMPOSE_NECESSITY": DECOMPOSE_NECESSITY_INSTRUCTION,
+            "QUERY_DECOMPOSE": QUERY_DECOMPOSE_INSTRUCTION,
+            "INTENT_ANALYSIS": INTENT_ANALYSIS_INSTRUCTION,
+            "REQUIREMENT_COVERAGE": REQUIREMENT_COVERAGE_INSTRUCTION,
+        }
+
+    @staticmethod
+    def _extract_question(user_message):
+        for marker in ("\n用户问题：", "\n用户输入：", "\nUser Question: ", "\nUser Input: "):
+            if marker in user_message:
+                return user_message.split(marker)[-1].split("\n")[0].strip()
+        return user_message.strip()
 
     def complete(self, system_instruction, user_message):
-        question = user_message.split("\n用户问题：")[-1].split("\n")[0].strip()
-        if system_instruction == DECOMPOSE_NECESSITY_INSTRUCTION:
+        question = self._extract_question(user_message)
+        if system_instruction == self.prompt_templates.get("QUERY_DECOMPOSE_NECESSITY"):
             case = self.cases.get(question)
             if case is None:
                 return json.dumps({"needs_decompose": True,
@@ -143,10 +157,10 @@ class StubModel(object):
             needs = case["expected"]["needsDecompose"]
             return json.dumps({"needs_decompose": needs,
                                "reason": "stub decision for %s" % case["id"]}, ensure_ascii=False)
-        if system_instruction == QUERY_DECOMPOSE_INSTRUCTION:
+        if system_instruction == self.prompt_templates.get("QUERY_DECOMPOSE"):
             case = self.cases.get(question)
             return self._stub_plan(case)
-        if system_instruction == INTENT_ANALYSIS_INSTRUCTION:
+        if system_instruction == self.prompt_templates.get("INTENT_ANALYSIS"):
             case = self.intent_cases.get(question)
             if case is None:
                 return json.dumps({"intent": "UNCERTAIN", "requirements": [],
@@ -159,7 +173,7 @@ class StubModel(object):
                                      "description": req.get("description", "")})
             return json.dumps({"intent": expected["intent"], "requirements": requirements,
                                "reason": "stub intent for %s" % case["id"]}, ensure_ascii=False)
-        if system_instruction == REQUIREMENT_COVERAGE_INSTRUCTION:
+        if system_instruction == self.prompt_templates.get("REQUIREMENT_COVERAGE"):
             case = self.intent_cases.get(question)
             coverages = []
             if case is not None:
@@ -277,20 +291,21 @@ def validate_sub_questions(sub_questions, allowed_dataset_ids):
 # ---------------------------------------------------------------------------
 # 计量
 # ---------------------------------------------------------------------------
-def run_necessity(client, datasets, case):
+def run_necessity(client, datasets, case, instruction=None):
     """离线重放必要性判定：返回 (decision, raw, error)。decision 为最终分支（True=拆解）。"""
+    effective_instruction = instruction or DECOMPOSE_NECESSITY_INSTRUCTION
     candidate_ids = case.get("candidateDataSetIds", [])
     candidates = build_candidate_list(datasets, candidate_ids)
     variables = {
         "question": case["question"],
         "candidate_datasets": build_candidate_summary(candidates),
     }
-    prompt = render(DECOMPOSE_NECESSITY_INSTRUCTION, variables)
+    prompt = render(effective_instruction, variables)
     raw = None
     error = None
     parsed = None
     try:
-        raw = client.complete(DECOMPOSE_NECESSITY_INSTRUCTION, prompt)
+        raw = client.complete(effective_instruction, prompt)
     except Exception as exc:  # noqa: BLE001 - 任何异常都被记录并保守处理
         error = "%s: %s" % (type(exc).__name__, exc)
     if error is None:
@@ -308,23 +323,22 @@ def run_necessity(client, datasets, case):
     }
 
 
-def run_plan(client, datasets, case):
+def run_plan(client, datasets, case, instruction=None, literal_placeholders=None):
     """离线重放拆解计划生成：返回 (plan, validationError, raw, error)。"""
+    effective_instruction = instruction or QUERY_DECOMPOSE_INSTRUCTION
+    literals = literal_placeholders if literal_placeholders is not None else ("slot", "1", "2")
     candidate_ids = case.get("candidateDataSetIds", [])
     candidates = build_candidate_list(datasets, candidate_ids)
     variables = {
         "question": case["question"],
         "candidate_datasets": build_candidate_summary(candidates),
-        "slot": "{{slot}}",
-        "1": "{{1}}",
-        "2": "{{2}}",
     }
-    prompt = render(QUERY_DECOMPOSE_INSTRUCTION, variables)
+    prompt = render(effective_instruction, variables, literal_placeholders=literals)
     raw = None
     error = None
     plan = None
     try:
-        raw = client.complete(QUERY_DECOMPOSE_INSTRUCTION, prompt)
+        raw = client.complete(effective_instruction, prompt)
     except Exception as exc:  # noqa: BLE001
         error = "%s: %s" % (type(exc).__name__, exc)
     validation_error = None
@@ -344,21 +358,23 @@ def run_plan(client, datasets, case):
     }
 
 
-def run_intent(client, datasets, case):
+def run_intent(client, datasets, case, instruction=None, coverage_instruction=None):
     """离线重放意图分析 + 需求覆盖判定。"""
+    effective_instruction = instruction or INTENT_ANALYSIS_INSTRUCTION
+    effective_coverage = coverage_instruction or REQUIREMENT_COVERAGE_INSTRUCTION
     candidate_ids = case.get("candidateDataSetIds", [])
     candidates = build_candidate_list(datasets, candidate_ids)
     variables = {
         "question": case["question"],
         "candidate_datasets": build_candidate_summary(candidates),
     }
-    prompt = render(INTENT_ANALYSIS_INSTRUCTION, variables)
+    prompt = render(effective_instruction, variables)
     raw = None
     error = None
     intent = None
     requirements = []
     try:
-        raw = client.complete(INTENT_ANALYSIS_INSTRUCTION, prompt)
+        raw = client.complete(effective_instruction, prompt)
     except Exception as exc:  # noqa: BLE001
         error = "%s: %s" % (type(exc).__name__, exc)
     if error is None:
@@ -371,13 +387,13 @@ def run_intent(client, datasets, case):
     coverages = None
     coverage_raw = None
     if error is None and intent == "DATA_QUERY" and requirements:
-        coverage_prompt = render(REQUIREMENT_COVERAGE_INSTRUCTION, {
+        coverage_prompt = render(effective_coverage, {
             "question": case["question"],
             "requirements": json.dumps(requirements, ensure_ascii=False),
             "candidate_datasets": build_candidate_summary(candidates),
         })
         try:
-            coverage_raw = client.complete(REQUIREMENT_COVERAGE_INSTRUCTION, coverage_prompt)
+            coverage_raw = client.complete(effective_coverage, coverage_prompt)
             coverage_result = json.loads(strip_fences(coverage_raw))
             coverages = coverage_result.get("coverages") or []
         except Exception as exc:  # noqa: BLE001
@@ -624,13 +640,20 @@ def fmt_frac(numerator, denominator):
 
 
 def build_markdown_report(scope, necessity, rates, separate, recall, intent,
-                          final_cov, timestamp, dry_run):
+                          final_cov, timestamp, dry_run, prompt_profile="default",
+                          prompt_meta=None):
     lines = []
     lines.append("# 真实模型评估报告")
     lines.append("")
     lines.append("- 生成时间：%s" % timestamp)
     lines.append("- 运行模式：%s" % ("dry-run 桩模型（未调用外部端点）" if dry_run else "离线直连 LLM"))
     lines.append("- 评估范围：%s" % scope)
+    lines.append("- 提示词 Profile：%s" % prompt_profile)
+    if prompt_meta:
+        fingerprints = ", ".join(
+            meta["fingerprint"] for _, meta in sorted(prompt_meta.items())
+        )
+        lines.append("- 提示词指纹：%s" % fingerprints)
     lines.append("")
     if necessity:
         lines.append("## 拆解必要性判定")
@@ -738,29 +761,36 @@ def main():
     parser.add_argument("--outdir", default="outputs", help="输出目录")
     parser.add_argument("--dry-run", action="store_true",
                         help="使用内置确定性桩模型，不调用外部端点")
+    parser.add_argument("--profile", default="default",
+                        help="提示词语言/语义 Profile（如 default / en-us）")
+    parser.add_argument("--prompt-override-dir", default=None,
+                        help="可选外部提示词覆盖目录，用于 A/B 对比实验")
     parser.add_argument("--skip-sync-check", action="store_true",
-                        help="跳过 prompts.py 与 NL2SQLParser.java 的提示词同步检查")
+                        help="跳过共享提示词契约校验")
     parser.add_argument("--annotate", action="store_true",
                         help="生成待人工核验的最终覆盖率标注文件（JSONL）")
     parser.add_argument("--final-coverage", metavar="FILE",
                         help="读取已回填 verdict 的标注文件并计算最终问题覆盖率")
     args = parser.parse_args()
 
-    # 提示词同步检查：Java 常量更新后 prompts.py 必须同步，否则评估结果不反映线上行为
+    # 共享提示词契约校验（Java 与 Python 共享 common/src/main/resources/prompts）
     sync = None
-    if args.scope in ("necessity", "plan", "all") and not args.skip_sync_check \
-            and os.path.exists(JAVA_PARSER):
-        sync_ok, sync_results = check_sync(Path(JAVA_PARSER))
-        sync = {"ok": sync_ok, "constants": sync_results, "checked": True}
+    if not args.skip_sync_check:
+        sync_ok, sync_results = check_sync(
+            profile=args.profile, override_dir=args.prompt_override_dir)
+        sync = {"ok": sync_ok, "profile": args.profile,
+                "constants": sync_results, "checked": True}
         if not sync_ok:
-            print("错误：提示词与线上 Java 常量不一致，请先同步（见 check_prompt_sync.py）。")
+            print("错误：共享提示词契约校验未通过（见 check_prompt_sync.py）。")
             for item in sync_results:
                 if item["status"] != "ok":
-                    print("  [%s] %s" % (item["status"], item["constant"]))
-            print("跳过评估；如确需在提示词未同步时运行，请加 --skip-sync-check。")
+                    print("  [%s] %s %s" % (
+                        item["status"], item["constant"], item.get("detail", "")))
+            print("跳过评估；如确需继续运行，请加 --skip-sync-check。")
             return
-    elif not os.path.exists(JAVA_PARSER):
-        print("警告：未找到 %s，跳过提示词同步检查。" % JAVA_PARSER)
+
+    prompt_templates, prompt_meta = load_eval_prompts(
+        profile=args.profile, override_dir=args.prompt_override_dir)
 
     base_dir = BASE_DIR
     cases_path = os.path.join(base_dir, args.cases) \
@@ -785,7 +815,8 @@ def main():
     intent_cases, intent_cases_by_question = load_cases_by_question(intent_cases_path)
 
     if args.dry_run:
-        client = StubModel(cases_by_question, intent_cases_by_question)
+        client = StubModel(cases_by_question, intent_cases_by_question,
+                           prompt_templates=prompt_templates)
     else:
         client = LLMClient(config)
 
@@ -800,7 +831,9 @@ def main():
     intent_results = []
     if need_necessity:
         for case in cases:
-            entry = run_necessity(client, datasets, case)
+            entry = run_necessity(
+                client, datasets, case,
+                instruction=prompt_templates["QUERY_DECOMPOSE_NECESSITY"])
             necessity_results.append(entry)
         # 必要性与计划阶段需一致：仅在最终决策为拆解且候选数量合法时执行计划
         if need_plan:
@@ -809,7 +842,10 @@ def main():
                 minimum_candidates = 1 if args.mode == "planner" else 2
                 if entry["decision"] and not entry["error"] \
                         and minimum_candidates <= entry["candidateCount"] <= MAX_DECOMPOSE_DATASETS:
-                    plan_results[entry["caseId"]] = run_plan(client, datasets, case)
+                    plan_results[entry["caseId"]] = run_plan(
+                        client, datasets, case,
+                        instruction=prompt_templates["QUERY_DECOMPOSE"],
+                        literal_placeholders=prompt_meta["QUERY_DECOMPOSE"]["literalPlaceholders"])
                 else:
                     reason = None
                     if not entry["decision"]:
@@ -825,7 +861,10 @@ def main():
                     }
     if need_intent:
         for case in intent_cases:
-            entry = run_intent(client, datasets, case)
+            entry = run_intent(
+                client, datasets, case,
+                instruction=prompt_templates["INTENT_ANALYSIS"],
+                coverage_instruction=prompt_templates["REQUIREMENT_COVERAGE"])
             entry["expected"] = case["expected"]
             intent_results.append(entry)
 
@@ -838,6 +877,9 @@ def main():
         "config": sanitize(config),
         "mode": args.mode,
         "dryRun": args.dry_run,
+        "promptProfile": args.profile,
+        "promptOverrideDir": args.prompt_override_dir,
+        "prompts": prompt_meta,
         "promptSyncCheck": sync,
         "necessity": necessity_results if need_necessity else None,
         "plan": plan_results if need_plan else None,
@@ -871,7 +913,8 @@ def main():
     markdown = build_markdown_report(
         args.scope,
         rates is not None, rates, separate, recall, intent_metrics_result,
-        final_cov, timestamp, args.dry_run)
+        final_cov, timestamp, args.dry_run,
+        prompt_profile=args.profile, prompt_meta=prompt_meta)
     report_path = os.path.join(output_dir, "report_%s.md" % timestamp)
     with open(report_path, "w", encoding="utf-8") as handle:
         handle.write(markdown)

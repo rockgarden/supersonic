@@ -68,7 +68,10 @@ export type MultiTurnConfig = {
   enableMultiTurn: boolean;
 };
 export type VisualConfig = {
-  defaultShowType: string;
+  defaultShowType?: string;
+  enableSimpleMode?: boolean;
+  showDebugInfo?: boolean;
+  promptProfile?: string;
 };
 
 export type ChatAppConfigItem = {

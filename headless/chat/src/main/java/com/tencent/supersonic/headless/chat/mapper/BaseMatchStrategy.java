@@ -1,6 +1,7 @@
 package com.tencent.supersonic.headless.chat.mapper;
 
 import com.tencent.supersonic.headless.api.pojo.enums.MapModeEnum;
+import com.tencent.supersonic.common.prompt.PromptScopeContext;
 import com.tencent.supersonic.headless.api.pojo.response.S2Term;
 import com.tencent.supersonic.headless.chat.ChatQueryContext;
 import com.tencent.supersonic.headless.chat.knowledge.MapResult;
@@ -82,10 +83,14 @@ public abstract class BaseMatchStrategy<T extends MapResult> implements MatchStr
         Function<Supplier<List<T>>, Supplier<List<T>>> decorator = taskDecorator();
         List<CompletableFuture<List<T>>> futures;
         if (decorator == null) {
-            futures = tasks.stream().map(t -> CompletableFuture.supplyAsync(t, executor)).toList();
+            futures = tasks.stream()
+                    .map(t -> CompletableFuture.supplyAsync(PromptScopeContext.wrap(t), executor))
+                    .toList();
         } else {
             futures = tasks.stream()
-                    .map(t -> CompletableFuture.supplyAsync(decorator.apply(t), executor)).toList();
+                    .map(t -> CompletableFuture.supplyAsync(
+                            PromptScopeContext.wrap(decorator.apply(t)), executor))
+                    .toList();
         }
 
         CompletableFuture<List<T>> listCompletableFuture =

@@ -48,6 +48,13 @@ import {
 } from './service';
 
 const FormItem = Form.Item;
+
+const PROMPT_PROFILE_OPTIONS = [
+  { label: '跟随系统全局配置', value: '' },
+  { label: '自动按数据集语言识别 (auto)', value: 'auto' },
+  { label: '中文 Schema / 语义 (zh-cn)', value: 'zh-cn' },
+  { label: '英文 Schema / 语义 (en-us)', value: 'en-us' },
+];
 const { TextArea } = Input;
 
 const CHAT_APP_PIPELINE_GROUPS: { title: string; description: string; appKeys: string[] }[] = [
@@ -155,6 +162,7 @@ const AgentForm: React.FC<Props> = ({
   const [llmConfigListOptions, setLlmConfigListOptions] = useState<OptionsItem[]>([]);
   const [currentChatModel, setCurrentChatModel] = useState<string>('');
   const [defaultChatAppConfig, setDefaultChatAppConfig] = useState<ChatAppConfig>({});
+  const [systemDefaultPrompts, setSystemDefaultPrompts] = useState<Record<string, string>>({});
   const [agentVersions, setAgentVersions] = useState<AgentVersion[]>([]);
   const [activeAgentVersion, setActiveAgentVersion] = useState<number>();
   const [draftAgentVersion, setDraftAgentVersion] = useState<number>();
@@ -266,6 +274,10 @@ const AgentForm: React.FC<Props> = ({
         enableSearch: editAgent.enableSearch !== 0,
         enableFeedback: editAgent.enableFeedback !== 0,
         toolConfig: { ...defaultAgentConfig, ...config },
+        visualConfig: {
+          ...(editAgent.visualConfig || {}),
+          promptProfile: editAgent.visualConfig?.promptProfile || '',
+        },
       };
 
       form.setFieldsValue(initData);
@@ -275,6 +287,11 @@ const AgentForm: React.FC<Props> = ({
       }
     } else {
       form.resetFields();
+      form.setFieldsValue({
+        visualConfig: {
+          promptProfile: '',
+        },
+      });
     }
     queryModelTypeList(editAgent?.chatAppConfig);
     queryLlmList();
@@ -352,9 +369,21 @@ const AgentForm: React.FC<Props> = ({
       if (firstOption) {
         setCurrentChatModel(firstOption.value);
       }
+      const defaultPromptMap = Object.keys(data).reduce(
+        (acc: Record<string, string>, key: string) => {
+          acc[key] = data[key]?.prompt || '';
+          return acc;
+        },
+        {},
+      );
+      setSystemDefaultPrompts(defaultPromptMap);
       const initChatModelConfig = Object.keys(data).reduce(
         (modelConfig: ChatAppConfig, key: string) => {
-          let config = data[key];
+          let config = {
+            ...data[key],
+            // 新建助理默认留空 prompt，自动跟随系统 .md 模板与提示词语言套件
+            prompt: '',
+          };
           if (currentAgentChatConfig[key]) {
             config = currentAgentChatConfig[key];
           }
@@ -396,6 +425,11 @@ const AgentForm: React.FC<Props> = ({
           ...values.toolConfig,
           debugMode: values.toolConfig?.simpleMode === true ? false : values.toolConfig?.debugMode,
         }) as any,
+        visualConfig: {
+          ...(editAgent?.visualConfig || {}),
+          ...(values.visualConfig || {}),
+          promptProfile: values.visualConfig?.promptProfile || '',
+        },
         examples: examples.map((example) => example.question),
         enableSearch: values.enableSearch ? 1 : 0,
         enableFeedback: values.enableFeedback ? 1 : 0,
@@ -705,6 +739,13 @@ const AgentForm: React.FC<Props> = ({
             >
               <Switch />
             </FormItem>
+            <FormItem
+              name={['visualConfig', 'promptProfile']}
+              label="提示词语言套件"
+              tooltip="控制未自定义提示词的场景加载哪套语言模板；选择「自动按数据集语言识别」时，将根据数据集名称、指标和维度语言自动选择中文(zh-cn)或英文(en-us)模板"
+            >
+              <Select options={PROMPT_PROFILE_OPTIONS} placeholder="跟随系统全局配置" />
+            </FormItem>
             <FormItem name="description" label="描述">
               <TextArea placeholder="请输入助理描述" />
             </FormItem>
@@ -1003,32 +1044,78 @@ const AgentForm: React.FC<Props> = ({
                         />
                       </FormItem>
                     )}
-                    {item.value !== 'QUERY_PLANNER' && (
-                      <FormItem
-                        name={['chatAppConfig', item.value, 'prompt']}
-                        label={
-                          <>
-                            <Space>
-                              提示词模板
-                              <Tooltip
-                                overlayInnerStyle={{ width: 400 }}
-                                title={
-                                  <>
-                                    {tips.map((tip) => (
-                                      <div key={tip}>{tip}</div>
-                                    ))}
-                                  </>
-                                }
-                              >
-                                <QuestionCircleOutlined />
-                              </Tooltip>
-                            </Space>
-                          </>
-                        }
-                      >
-                        <Input.TextArea style={{ minHeight: 600 }} />
-                      </FormItem>
-                    )}
+                    {item.value !== 'QUERY_PLANNER' && (() => {
+                      const currentPromptValue =
+                        watchedChatAppConfig?.[item.value]?.prompt ?? '';
+                      const sysDefaultPrompt = systemDefaultPrompts[item.value] || '';
+                      const isFollowingSystem =
+                        !currentPromptValue.trim() ||
+                        (Boolean(sysDefaultPrompt) && currentPromptValue === sysDefaultPrompt);
+                      const setPromptValue = (nextPrompt: string) => {
+                        const curItem = form.getFieldValue(['chatAppConfig', item.value]) || {};
+                        form.setFieldsValue({
+                          chatAppConfig: {
+                            [item.value]: {
+                              ...curItem,
+                              prompt: nextPrompt,
+                            },
+                          },
+                        });
+                      };
+                      return (
+                        <FormItem
+                          name={['chatAppConfig', item.value, 'prompt']}
+                          label={
+                            <>
+                              <Space size={6} wrap>
+                                提示词模板
+                                <Tag color={isFollowingSystem ? 'green' : 'blue'} style={{ marginRight: 0 }}>
+                                  {isFollowingSystem ? '跟随系统默认' : '已自定义覆盖'}
+                                </Tag>
+                                {currentPromptValue.trim() ? (
+                                  <Button
+                                    type="link"
+                                    size="small"
+                                    style={{ padding: 0, height: 'auto' }}
+                                    onClick={() => setPromptValue('')}
+                                  >
+                                    恢复跟随系统默认
+                                  </Button>
+                                ) : (
+                                  sysDefaultPrompt && (
+                                    <Button
+                                      type="link"
+                                      size="small"
+                                      style={{ padding: 0, height: 'auto' }}
+                                      onClick={() => setPromptValue(sysDefaultPrompt)}
+                                    >
+                                      载入系统模板并自定义
+                                    </Button>
+                                  )
+                                )}
+                                <Tooltip
+                                  overlayInnerStyle={{ width: 400 }}
+                                  title={
+                                    <>
+                                      {tips.map((tip) => (
+                                        <div key={tip}>{tip}</div>
+                                      ))}
+                                    </>
+                                  }
+                                >
+                                  <QuestionCircleOutlined />
+                                </Tooltip>
+                              </Space>
+                            </>
+                          }
+                        >
+                          <Input.TextArea
+                            style={{ minHeight: 600 }}
+                            placeholder="留空即跟随系统默认模板（随提示词语言套件与外部 .md 热重载自动生效）；如需为当前助理单独定制，请直接输入或点击上方「载入系统模板并自定义」。"
+                          />
+                        </FormItem>
+                      );
+                    })()}
                   </div>
                 );
               })}

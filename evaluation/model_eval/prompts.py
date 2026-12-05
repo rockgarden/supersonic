@@ -1,58 +1,27 @@
 # -*- coding: utf-8 -*-
-"""与 NL2SQLParser.java 中 LLM 调用保持一致的 Prompt 模板。
+"""与 Java PromptRegistry 同源的 Prompt 加载与渲染工具。
 
-- DECOMPOSE_NECESSITY_INSTRUCTION / QUERY_DECOMPOSE_INSTRUCTION
-  逐字复制自 chat/server/.../parser/NL2SQLParser.java 第 76-94 行的常量，
-  用于离线重放线上完全相同的提示词；
-- INTENT/COVERAGE prompt 依据 intent-recognition-coverage 技能定义的
-  输出契约（JSON：intent / requirements[source] / coverages[SUPPORTED|UNSUPPORTED|UNCERTAIN]）撰写，
-  该节点在代码中尚未实现，评估时如需对应未来实现请同步维护。
+- DECOMPOSE_NECESSITY_INSTRUCTION / QUERY_DECOMPOSE_INSTRUCTION / INTENT_ANALYSIS_INSTRUCTION
+  直接从 ``common/src/main/resources/prompts`` 读取，与线上 Java 服务保持单一事实源，
+  不再手工复制 Java 常量；
+- REQUIREMENT_COVERAGE_INSTRUCTION 为离线评测专用设计契约提示词，保留在本地。
 """
 
 import re
 
-# ---------- 拆解必要性判定（与 Java DECOMPOSE_NECESSITY_INSTRUCTION 一致） ----------
-DECOMPOSE_NECESSITY_INSTRUCTION = (
-    "#任务：判断完整用户请求是否需要拆成多个查询步骤。逐项检查用户要求，不得忽略任何部分。"
-    "\n#规则："
-    "\n1. 多个需要分别查询的独立问题，即使不合并结果，或后续查询依赖前一查询结果，返回 true。"
-    "\n2. 仅当可以确认现有普通解析能用一个数据集的一次查询覆盖全部要求时，返回 false。"
-    "同一数据集的多个指标、筛选条件或时间范围若可在一次查询中完成，不应仅因项目数量而拆解。"
-    "\n3. 无法确认完整覆盖、候选缺失或字段是否支持时返回 true。"
-    "候选分数仅表示相关性，不代表低分数据集无关或候选已完整。"
-    "\n4. 不得虚构数据集、字段或跨数据集 JOIN；判断需要拆解不代表系统能够合并或完成该请求。"
-    "\n5. 只返回 JSON：{\"needs_decompose\": true或false, \"reason\": \"简述覆盖的要求和判断依据\"}。"
-    "\n用户问题：{{question}}\n候选数据集：\n{{candidate_datasets}}\nJSON："
-)
+from prompt_loader import DEFAULT_PROFILE, PromptStore, render_template, short_sha256
 
-# ---------- 拆解计划生成（与 Java QUERY_DECOMPOSE_INSTRUCTION 一致） ----------
-QUERY_DECOMPOSE_INSTRUCTION = (
-    "将用户问题拆解成可独立查询的子问题。只返回 JSON 数组，每项包含从 1 开始连续编号的 id、dataSetId、"
-    "rewrittenQuestion；依赖项可包含 dependsOn（前序子问题 id）和 dependencySlot，"
-    "dependsOn 必须是整数或 null，禁止使用数组；不能输出 []；"
-    "rewrittenQuestion 中依赖占位符必须且只能使用 {{slot}}，禁止使用 {{1}}、{{2}} 等编号占位符；"
-    "dependencySlot 必须填写上游查询结果中真实存在的列名，例如 page、页面；"
-    "仅当后续问题确实需要上游结果且对应相同业务字段时才设置依赖；互不相关的问题必须独立查询。"
-    "完整覆盖用户提出的每一个独立问题，不得只拆解其中一部分。"
-    "只能使用候选数据集，"
-    "保留用户的指标、过滤、时间、粒度和语言，不补造条件或字段。"
-    "\n用户问题：{{question}}\n候选数据集：\n{{candidate_datasets}}\nJSON："
-)
+_DEFAULT_STORE = PromptStore()
 
-# ---------- 意图与需求分析（依据 intent-recognition-coverage 技能契约） ----------
-INTENT_ANALYSIS_INSTRUCTION = (
-    "#任务：判断用户输入是否为数据查询。"
-    "\n#规则："
-    "\n1. 非数据查询（问候、闲聊、写作、代码等）返回 NON_DATA_QUERY，requirements 为空数组。"
-    "\n2. 数据查询：抽取每个不可再分的原子需求，requirements 每项包含 id（从 1 开始连续）、"
-    "source（用户原文中的连续子串）、description。"
-    "\n3. 无法判断时返回 UNCERTAIN。"
-    "\n4. 只返回 JSON：{\"intent\": \"DATA_QUERY|NON_DATA_QUERY|UNCERTAIN\", "
-    "\"requirements\": [{\"id\":1,\"source\":\"...\",\"description\":\"...\"}], \"reason\":\"...\"}。"
-    "\n用户问题：{{question}}\n候选数据集：\n{{candidate_datasets}}\nJSON："
-)
+# ---------- 从单一事实源加载默认基线提示词 ----------
+DECOMPOSE_NECESSITY_INSTRUCTION = _DEFAULT_STORE.resolve(
+    "QUERY_DECOMPOSE_NECESSITY", DEFAULT_PROFILE)["template"]
+QUERY_DECOMPOSE_INSTRUCTION = _DEFAULT_STORE.resolve(
+    "QUERY_DECOMPOSE", DEFAULT_PROFILE)["template"]
+INTENT_ANALYSIS_INSTRUCTION = _DEFAULT_STORE.resolve(
+    "INTENT_ANALYSIS", DEFAULT_PROFILE)["template"]
 
-# ---------- 需求级覆盖判断（三态，依据 intent-recognition-coverage 技能） ----------
+# ---------- 需求级覆盖判断（三态，离线评测契约） ----------
 REQUIREMENT_COVERAGE_INSTRUCTION = (
     "#任务：基于候选数据集对每个原子需求判定覆盖状态。"
     "\n#规则："
@@ -71,12 +40,46 @@ QUESTION_SPLIT_PATTERN = re.compile(r"[?？]+")
 MARKDOWN_FENCE_PATTERN = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
 
 
-def render(instruction, variables):
-    """等价于 langchain4j PromptTemplate.from(instruction).apply(variables)。"""
-    text = instruction
-    for key, value in variables.items():
-        text = text.replace("{{" + key + "}}", str(value))
-    return text
+def load_eval_prompts(profile=DEFAULT_PROFILE, override_dir=None):
+    """按 profile 与可选外部覆盖目录加载评测所需提示词及其指纹元数据。"""
+    store = PromptStore(override_dir=override_dir)
+    defs = {
+        "QUERY_DECOMPOSE_NECESSITY": store.resolve("QUERY_DECOMPOSE_NECESSITY", profile),
+        "QUERY_DECOMPOSE": store.resolve("QUERY_DECOMPOSE", profile),
+        "INTENT_ANALYSIS": store.resolve("INTENT_ANALYSIS", profile),
+    }
+    templates = {k: v["template"] for k, v in defs.items()}
+    templates["REQUIREMENT_COVERAGE"] = REQUIREMENT_COVERAGE_INSTRUCTION
+    metadata = {
+        k: {
+            "id": v["id"],
+            "profile": v["profile"],
+            "source": v["source"],
+            "location": v["location"],
+            "revision": v["revision"],
+            "contentHash": v["contentHash"],
+            "fingerprint": v["fingerprint"],
+            "literalPlaceholders": v["literalPlaceholders"],
+        }
+        for k, v in defs.items()
+    }
+    metadata["REQUIREMENT_COVERAGE"] = {
+        "id": "REQUIREMENT_COVERAGE",
+        "profile": DEFAULT_PROFILE,
+        "source": "EVAL_LOCAL",
+        "location": "evaluation/model_eval/prompts.py",
+        "revision": 1,
+        "contentHash": short_sha256(REQUIREMENT_COVERAGE_INSTRUCTION),
+        "fingerprint": "REQUIREMENT_COVERAGE@default:eval_local#%s" % short_sha256(
+            REQUIREMENT_COVERAGE_INSTRUCTION),
+        "literalPlaceholders": [],
+    }
+    return templates, metadata
+
+
+def render(instruction, variables, literal_placeholders=None):
+    """等价于 Java PromptRenderer.renderText（单次正则替换，避免嵌套误展开）。"""
+    return render_template(instruction, variables, literal_placeholders=literal_placeholders)
 
 
 def build_candidate_summary(datasets):

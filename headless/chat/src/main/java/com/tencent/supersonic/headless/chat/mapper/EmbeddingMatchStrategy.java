@@ -4,6 +4,7 @@ import com.alibaba.fastjson.JSONObject;
 import com.google.common.collect.Lists;
 import com.hankcs.hanlp.seg.common.Term;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
+import com.tencent.supersonic.common.prompt.PromptRegistry;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.SchemaElement;
 import com.tencent.supersonic.headless.api.pojo.SemanticSchema;
@@ -47,22 +48,7 @@ public class EmbeddingMatchStrategy extends BatchMatchStrategy<EmbeddingResult> 
     @Autowired
     private MetaEmbeddingService metaEmbeddingService;
 
-    private static final String LLM_FILTER_PROMPT =
-            """
-                    \
-                    #Role: You are a professional data analyst specializing in metrics and dimensions.
-                    #Task: Given a user query and a list of retrieved metrics/dimensions through vector recall,
-                    please analyze which metrics/dimensions the user is most likely interested in.
-                    #Rules:
-                    1. Based on user query and retrieved info, accurately determine metrics/dimensions user truly cares about.
-                    2. Do not return all retrieved info, only select those highly relevant to user query.
-                    3. Maintain high quality output, exclude metrics/dimensions irrelevant to user intent.
-                    4. Output must be in JSON array format, only include IDs from retrieved info, e.g.: ['id1', 'id2']
-                    5. Return JSON content directly without markdown formatting
-                    #Input Example:
-                    #User Query: {{userText}}
-                    #Retrieved Metrics/Dimensions: {{retrievedInfo}}
-                    #Output:""";
+    public static final String PROMPT_EMBEDDING_LLM_FILTER = "EMBEDDING_LLM_FILTER";
 
     @Override
     public List<EmbeddingResult> detect(ChatQueryContext chatQueryContext, List<S2Term> terms,
@@ -202,7 +188,9 @@ public class EmbeddingMatchStrategy extends BatchMatchStrategy<EmbeddingResult> 
             variable.put("userText", chatQueryContext.getRequest().getQueryText());
             variable.put("retrievedInfo", JSONObject.toJSONString(results));
             log.info("LLM filter input: {}", variable);
-            Prompt prompt = PromptTemplate.from(LLM_FILTER_PROMPT).apply(variable);
+            Prompt prompt = PromptRegistry.getInstance()
+                    .render(PROMPT_EMBEDDING_LLM_FILTER, variable)
+                    .toLangChainPrompt();
             ChatModelConfig chatModelConfig = null;
             if (chatQueryContext.getRequest().getChatAppConfig() != null && chatQueryContext
                     .getRequest().getChatAppConfig().containsKey("REWRITE_MULTI_TURN")) {

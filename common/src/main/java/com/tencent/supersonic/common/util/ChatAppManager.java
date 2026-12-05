@@ -4,6 +4,7 @@ import com.google.common.collect.Maps;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
+import com.tencent.supersonic.common.prompt.PromptRegistry;
 import org.springframework.beans.BeanUtils;
 
 import java.util.Map;
@@ -26,12 +27,19 @@ public class ChatAppManager {
 
     public static Map<String, ChatApp> getAllApps(AppModule appType) {
         return chatApps.entrySet().stream().filter(e -> e.getValue().getAppModule().equals(appType))
-                .collect(Collectors.toMap(Map.Entry::getKey, e -> copyApp(e.getValue())));
+                .collect(Collectors.toMap(Map.Entry::getKey,
+                        e -> resolveLatestPrompt(e.getKey(), copyApp(e.getValue()))));
     }
 
     public static Optional<ChatApp> getApp(String appKey) {
         return chatApps.entrySet().stream().filter(e -> e.getKey().equals(appKey))
-                .map(e -> copyApp(e.getValue())).findFirst();
+                .map(e -> resolveLatestPrompt(e.getKey(), copyApp(e.getValue()))).findFirst();
+    }
+
+    private static ChatApp resolveLatestPrompt(String appKey, ChatApp copy) {
+        PromptRegistry.getInstance().find(appKey)
+                .ifPresent(def -> copy.setPrompt(def.getTemplate()));
+        return copy;
     }
 
     private static ChatApp copyApp(ChatApp source) {

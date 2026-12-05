@@ -2,6 +2,7 @@ package com.tencent.supersonic.headless.chat.corrector;
 
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
+import com.tencent.supersonic.common.prompt.PromptRegistry;
 import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
 import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
@@ -32,18 +33,8 @@ public class LLMPhysicalSqlCorrector extends BaseSemanticCorrector {
     private static final Logger keyPipelineLog = LoggerFactory.getLogger("keyPipeline");
 
     public static final String APP_KEY = "PHYSICAL_SQL_CORRECTOR";
-    private static final String INSTRUCTION = ""
-            + "#Role: You are a senior database performance optimization expert experienced in SQL tuning."
-            + "\n\n#Task: You will be provided with a user question and the corresponding physical SQL query,"
-            + " please analyze and optimize this SQL to improve query performance." + "\n\n#Rules:"
-            + "\n1. DO NOT add or introduce any new fields, columns, or aliases that are not in the original SQL."
-            + "\n2. Push WHERE conditions into JOIN ON clauses when possible to reduce intermediate result sets."
-            + "\n3. Optimize JOIN order by placing smaller tables or tables with selective conditions first."
-            + "\n4. For date range conditions, ensure they are applied as early as possible in the query execution."
-            + "\n5. Remove or comment out database-specific index hints (like USE INDEX) that may cause syntax errors."
-            + "\n6. ONLY modify the structure and order of existing elements, do not change field names or add new ones."
-            + "\n7. Ensure the optimized SQL is syntactically correct and logically equivalent to the original."
-            + "\n\n#Question: {{question}}" + "\n\n#OriginalSQL: {{sql}}";
+    private static final String INSTRUCTION =
+            PromptRegistry.getInstance().getTemplate(APP_KEY);
 
     public LLMPhysicalSqlCorrector() {
         ChatAppManager.register(APP_KEY, ChatApp.builder().prompt(INSTRUCTION).name("物理SQL修正")
@@ -94,6 +85,8 @@ public class LLMPhysicalSqlCorrector extends BaseSemanticCorrector {
         variable.put("question", queryText);
         variable.put("sql", semanticParseInfo.getSqlInfo().getQuerySQL());
 
-        return PromptTemplate.from(promptTemplate).apply(variable);
+        return PromptRegistry.getInstance()
+                .render(APP_KEY, null, promptTemplate, variable)
+                .toLangChainPrompt();
     }
 }

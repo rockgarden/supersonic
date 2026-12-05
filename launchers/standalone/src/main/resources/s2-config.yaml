@@ -44,3 +44,12 @@ s2:
         threshold: 0.3
     embedding:
       use-llm-enhance: true
+
+  prompt:
+    profile: ${S2_PROMPT_PROFILE:default}
+    external-dir: ${S2_PROMPT_DIR:}
+    hot-reload:
+      enabled: false
+      interval-seconds: 5
+    debug-override:
+      enabled: false

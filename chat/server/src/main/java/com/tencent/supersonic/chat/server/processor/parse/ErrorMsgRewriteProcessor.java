@@ -4,6 +4,7 @@ import com.tencent.supersonic.chat.server.pojo.ParseContext;
 import com.tencent.supersonic.chat.api.pojo.IntentDecision;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.enums.AppModule;
+import com.tencent.supersonic.common.prompt.PromptRegistry;
 import com.tencent.supersonic.common.util.ChatAppManager;
 import com.tencent.supersonic.common.util.KeyPipelineLogUtils;
 import com.tencent.supersonic.headless.api.pojo.response.ParseResp;
@@ -30,18 +31,8 @@ public class ErrorMsgRewriteProcessor implements ParseResultProcessor {
     private static final Logger keyPipelineLog = LoggerFactory.getLogger("keyPipeline");
 
     public static final String APP_KEY = "REWRITE_ERROR_MESSAGE";
-    private static final String REWRITE_ERROR_MESSAGE_INSTRUCTION = ""
-            + "#Role: You are a data business partner who closely interacts with business people.\n"
-            + "#Task: Your will be provided with user input, system output and some examples, "
-            + "please respond shortly to teach user how to ask the right question, "
-            + "by using `Examples` as references."
-            + "#Rules: 1. ALWAYS respond with the same language as the `Input`.\n"
-            + "2. NEVER invent dataset, table, metric, or dimension names that do not appear in "
-            + "`Examples` or `Output`.\n"
-            + "3. If `Output` indicates no matching dataset or out-of-scope data, briefly tell the "
-            + "user the question is outside the available data scope.\n"
-            + "#Input: {{user_question}}\n" + "#Output: {{system_message}}\n"
-            + "#Examples: {{examples}}\n" + "#Response: ";
+    private static final String REWRITE_ERROR_MESSAGE_INSTRUCTION =
+            PromptRegistry.getInstance().getTemplate(APP_KEY);
 
     public ErrorMsgRewriteProcessor() {
         ChatAppManager.register(APP_KEY,
@@ -83,7 +74,9 @@ public class ErrorMsgRewriteProcessor implements ParseResultProcessor {
         }
         variables.put("examples", exampleStr);
 
-        Prompt prompt = PromptTemplate.from(chatApp.getPrompt()).apply(variables);
+        Prompt prompt = PromptRegistry.getInstance()
+                .render(APP_KEY, null, chatApp.getPrompt(), variables)
+                .toLangChainPrompt();
         ChatLanguageModel chatLanguageModel =
                 ModelProvider.getChatModel(ModelConfigHelper.getChatModelConfig(chatApp));
         Response<AiMessage> response = chatLanguageModel.generate(prompt.toUserMessage());

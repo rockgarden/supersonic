@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.Lists;
 import com.tencent.supersonic.common.config.EmbeddingConfig;
 import com.tencent.supersonic.common.pojo.Text2SQLExemplar;
+import com.tencent.supersonic.common.prompt.PromptRegistry;
 import com.tencent.supersonic.common.service.EmbeddingService;
 import com.tencent.supersonic.common.service.ExemplarService;
 import com.tencent.supersonic.common.util.JsonUtil;
@@ -17,7 +18,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.core.annotation.Order;
-import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.Resource;
 import org.springframework.stereotype.Service;
 
 import java.io.InputStream;
@@ -89,11 +90,14 @@ public class ExemplarServiceImpl implements ExemplarService, CommandLineRunner {
 
     public void loadSysExemplars() {
         try {
-            ClassPathResource resource = new ClassPathResource(SYS_EXEMPLAR_FILE);
-            InputStream inputStream = resource.getInputStream();
-            List<Text2SQLExemplar> exemplars = objectMapper.readValue(inputStream, valueTypeRef);
-            String collection = embeddingConfig.getText2sqlCollectionName();
-            exemplars.stream().forEach(e -> storeExemplar(collection, e));
+            Resource resource = PromptRegistry.getInstance()
+                    .resolveProfiledResource(SYS_EXEMPLAR_FILE);
+            try (InputStream inputStream = resource.getInputStream()) {
+                List<Text2SQLExemplar> exemplars =
+                        objectMapper.readValue(inputStream, valueTypeRef);
+                String collection = embeddingConfig.getText2sqlCollectionName();
+                exemplars.stream().forEach(e -> storeExemplar(collection, e));
+            }
         } catch (Exception e) {
             log.error("Failed to load system exemplars", e);
         }
