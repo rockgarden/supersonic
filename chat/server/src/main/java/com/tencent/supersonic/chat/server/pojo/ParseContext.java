@@ -48,6 +48,10 @@ public class ParseContext {
     private boolean noMatchingDataSet;
     /** 前置拆解映射已命中的单数据集解析上下文（回退 parseAgent 时直接复用，避免重复路由与误拒答） */
     private SemanticParseInfo decomposeMatchedParse;
+    /** 意图分析判定为非数据查询且开启 SMALL_TALK 条件分支时，交由 PlainTextParser 接管 */
+    private boolean routeToPlainText;
+    /** 路由至 PlainTextParser 的意图判定原因（用于审计与日志） */
+    private String plainTextRouteReason;
 
     public ParseContext(ChatParseReq request, ChatParseResp response) {
         this.request = request;

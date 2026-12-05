@@ -3,6 +3,7 @@ import { CheckCircleFilled, InfoCircleOutlined } from '@ant-design/icons';
 import { PREFIX_CLS, MsgContentTypeEnum } from '../../common/constants';
 import { MsgDataType } from '../../common/type';
 import ChatMsg from '../ChatMsg';
+import MarkDown from '../ChatMsg/MarkDown';
 import WebPage from '../ChatMsg/WebPage';
 import Loading from './Loading';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
@@ -160,7 +161,9 @@ const ExecuteItem: React.FC<Props> = ({
 
           {renderCustomExecuteNode && executeItemNode ? (
             executeItemNode
-          ) : data?.queryMode === 'PLAIN_TEXT' || data?.queryMode === 'WEB_SERVICE' ? (
+          ) : data?.queryMode === 'PLAIN_TEXT' ? (
+            <MarkDown markdown={data?.textResult || ''} />
+          ) : data?.queryMode === 'WEB_SERVICE' ? (
             data?.textResult
           ) : data?.queryMode === 'WEB_PAGE' ? (
             <WebPage id={queryId!} data={data} />

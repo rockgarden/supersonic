@@ -13,6 +13,7 @@ import com.alibaba.fastjson.JSONObject;
 import com.tencent.supersonic.chat.api.pojo.IntentDecision;
 import com.tencent.supersonic.chat.api.pojo.QueryPlan;
 import com.tencent.supersonic.chat.server.agent.Agent;
+import com.tencent.supersonic.chat.server.executor.PlainTextExecutor;
 import com.tencent.supersonic.headless.api.pojo.DataSetCandidateInfo;
 import com.tencent.supersonic.headless.api.pojo.request.QueryNLReq;
 import com.tencent.supersonic.common.pojo.ChatApp;
@@ -131,6 +132,19 @@ class QueryPlanner {
         ChatApp planner = agent == null || agent.getChatAppConfig() == null ? null
                 : agent.getChatAppConfig().get(NL2SQLParser.APP_KEY_QUERY_PLANNER);
         return planner != null && planner.isEnable();
+    }
+
+    static boolean isSmallTalkEnabled(Agent agent) {
+        if (agent == null || agent.getChatAppConfig() == null) {
+            return false;
+        }
+        ChatApp smallTalkApp = agent.getChatAppConfig().get(PlainTextExecutor.APP_KEY);
+        return smallTalkApp != null && smallTalkApp.isEnable() && hasConfiguredModel(smallTalkApp);
+    }
+
+    private static boolean hasConfiguredModel(ChatApp app) {
+        return app != null && (app.getChatModelId() != null
+                || hasValidModelConfig(app.getChatModelConfig()));
     }
 
     /** 新主场景启用时按字段继承模型，旧场景保持各自的开关语义。 */
@@ -1603,10 +1617,13 @@ class QueryPlanner {
             parseContext.setIntentResult(result);
             IntentDecision.BizStatus bizStatus = toBizStatus(result);
             boolean intercept = parser.isIntentInterceptForAgent(parseContext.getAgent(), intentApp);
+            boolean routeToPlainText = bizStatus == IntentDecision.BizStatus.NON_DATA_QUERY
+                    && intercept && isSmallTalkEnabled(parseContext.getAgent());
             parseContext.setPlanUncertain(result.isUncertain()
                     || bizStatus == IntentDecision.BizStatus.NEED_CLARIFICATION);
-            parseContext.getResponse().setBizStatus(result.isBlocked() && !intercept
-                    ? IntentDecision.BizStatus.NONE : bizStatus);
+            parseContext.getResponse().setBizStatus(
+                    routeToPlainText || (result.isBlocked() && !intercept)
+                            ? IntentDecision.BizStatus.NONE : bizStatus);
             parseContext.getResponse().setAgentIntro(parser.buildAgentIntro(parseContext.getAgent()));
             if (bizStatus == IntentDecision.BizStatus.OUT_OF_SCOPE) {
                 parseContext.getResponse()
@@ -1614,6 +1631,10 @@ class QueryPlanner {
             }
             parseContext.getResponse()
                     .setRequirementCoverages(result.getCoverages());
+            if (routeToPlainText) {
+                parseContext.setRouteToPlainText(true);
+                parseContext.setPlainTextRouteReason(result.getReason());
+            }
             if (result.isUncertain()
                     || bizStatus == IntentDecision.BizStatus.PARTIAL
                     || bizStatus == IntentDecision.BizStatus.NEED_CLARIFICATION) {
@@ -1621,14 +1642,21 @@ class QueryPlanner {
                         "意图与需求分析提示：部分需求可能未被现有数据集覆盖，请核对结果是否完整。");
             }
             LOGGER.info("INTENT_ANALYSIS result: intent={}, bizStatus={}, uncertain={}, "
-                    + "requirements={}, coverages={}, blocked={}",
+                    + "requirements={}, coverages={}, blocked={}, routeToPlainText={}",
                     result.getIntent(), bizStatus, result.isUncertain(),
                     result.getRequirements().size(), result.getCoverages().size(),
-                    result.isBlocked());
+                    result.isBlocked(), routeToPlainText);
             if (!result.isBlocked()) {
                 return false;
             }
             if (!intercept) {
+                if (bizStatus == IntentDecision.BizStatus.NON_DATA_QUERY
+                        && isSmallTalkEnabled(parseContext.getAgent())) {
+                    LOGGER.warn("SMALL_TALK is enabled for agent={}, but intent interception is "
+                            + "disabled; enable QUERY_PLANNER/INTENT_ANALYSIS intercept to route "
+                            + "capability and non-data queries to SMALL_TALK",
+                            parseContext.getAgent() == null ? null : parseContext.getAgent().getId());
+                }
                 parseContext.setSuppressBusinessRejection(true);
                 MapResp intentMapResp = parseContext.getIntentMapResp();
                 boolean genuinelyNoMatch = intentMapResp != null
@@ -1688,6 +1716,7 @@ class QueryPlanner {
                 plan.setBlocked(true);
                 plan.setType(context.getResponse().getBizStatus()
                         == IntentDecision.BizStatus.NON_DATA_QUERY
+                        || context.isRouteToPlainText()
                         ? QueryPlan.PlanType.NON_DATA_QUERY : QueryPlan.PlanType.OUT_OF_SCOPE);
             } else if (decomposition.test(context)) {
                 if (context.getPlannedSubQuestions() != null) {

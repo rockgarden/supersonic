@@ -3,6 +3,7 @@ package com.tencent.supersonic.chat.server.processor.parse;
 import com.alibaba.fastjson.JSONObject;
 import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.tencent.supersonic.chat.api.pojo.response.SimilarQueryRecallResp;
+import com.tencent.supersonic.chat.server.parser.PlainTextParser;
 import com.tencent.supersonic.chat.server.persistence.dataobject.ChatQueryDO;
 import com.tencent.supersonic.chat.server.persistence.repository.ChatQueryRepository;
 import com.tencent.supersonic.chat.server.pojo.ParseContext;
@@ -25,7 +26,20 @@ public class QueryRecommendProcessor implements ParseResultProcessor {
 
     @Override
     public boolean accept(ParseContext parseContext) {
-        return !parseContext.getRequest().isDecompositionChild();
+        if (parseContext == null || parseContext.getRequest() == null
+                || parseContext.getRequest().isDecompositionChild()) {
+            return false;
+        }
+        if (parseContext.isRouteToPlainText()) {
+            return false;
+        }
+        if (parseContext.getResponse() != null
+                && !parseContext.getResponse().getSelectedParses().isEmpty()
+                && parseContext.getResponse().getSelectedParses().stream().allMatch(
+                        p -> p != null && PlainTextParser.QUERY_MODE.equals(p.getQueryMode()))) {
+            return false;
+        }
+        return true;
     }
 
     @Override

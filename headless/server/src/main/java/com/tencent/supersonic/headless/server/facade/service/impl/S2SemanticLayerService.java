@@ -13,6 +13,7 @@ import com.tencent.supersonic.common.pojo.enums.TaskStatusEnum;
 import com.tencent.supersonic.headless.api.pojo.DataSetSchema;
 import com.tencent.supersonic.headless.api.pojo.Dimension;
 import com.tencent.supersonic.headless.api.pojo.MetaFilter;
+import com.tencent.supersonic.headless.api.pojo.SemanticSchema;
 import com.tencent.supersonic.headless.api.pojo.enums.SemanticType;
 import com.tencent.supersonic.headless.api.pojo.request.*;
 import com.tencent.supersonic.headless.api.pojo.response.*;
@@ -91,8 +92,14 @@ public class S2SemanticLayerService implements SemanticLayerService {
         this.hybridSqlParserService = hybridSqlParserService;
     }
 
+    @Override
     public DataSetSchema getDataSetSchema(Long id) {
         return schemaService.getDataSetSchema(id);
+    }
+
+    @Override
+    public SemanticSchema getSemanticSchema(Set<Long> dataSetIds) {
+        return schemaService.getSemanticSchema(dataSetIds);
     }
 
     @S2DataPermission

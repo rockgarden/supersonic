@@ -1,4 +1,5 @@
 import {
+  Alert,
   Form,
   Input,
   InputNumber,
@@ -15,9 +16,14 @@ import {
 } from 'antd';
 import MainTitleMark from '@/components/MainTitleMark';
 import { AgentType, ChatAppConfig } from './type';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import styles from './style.less';
-import { DeleteOutlined, PlusOutlined, HistoryOutlined } from '@ant-design/icons';
+import {
+  DeleteOutlined,
+  ExclamationCircleOutlined,
+  PlusOutlined,
+  HistoryOutlined,
+} from '@ant-design/icons';
 import { uuid, jsonParse } from '@/utils/utils';
 import ToolsSection from './ToolsSection';
 import globalStyles from '@/global.less';
@@ -70,7 +76,7 @@ const CHAT_APP_PIPELINE_GROUPS: { title: string; description: string; appKeys: s
 const CHAT_APP_BRANCH_GROUPS: { title: string; description: string; appKeys: string[] }[] = [
   {
     title: '条件分支',
-    description: '只在非数据查询或解析异常时触发',
+    description: '只在非数据查询、能力与数据范围咨询或解析异常时触发',
     appKeys: ['SMALL_TALK', 'REWRITE_ERROR_MESSAGE'],
   },
   {
@@ -85,6 +91,48 @@ type Props = {
   onSaveAgent: (agent: AgentType) => Promise<void>;
   onRefreshAgent: (agentId: number) => Promise<void>;
   onCreateToolBtnClick?: () => void;
+};
+
+const getSmallTalkDependencyStatus = (
+  chatAppConfig?: Record<string, any>,
+  requiresPlanner = true,
+) => {
+  const smallTalkEnabled = Boolean(chatAppConfig?.SMALL_TALK?.enable);
+  const plannerEnabled = Boolean(chatAppConfig?.QUERY_PLANNER?.enable);
+  const legacyIntentEnabled = Boolean(chatAppConfig?.INTENT_ANALYSIS?.enable);
+  const intentEnabled = plannerEnabled || legacyIntentEnabled;
+  const plannerIntercept = chatAppConfig?.QUERY_PLANNER?.intercept;
+  const legacyIntercept = chatAppConfig?.INTENT_ANALYSIS?.intercept;
+  const interceptEnabled = plannerEnabled
+    ? Boolean(plannerIntercept ?? legacyIntercept)
+    : Boolean(legacyIntercept);
+  const missingModel = smallTalkEnabled && !chatAppConfig?.SMALL_TALK?.chatModelId;
+  const missingPlanner = requiresPlanner && smallTalkEnabled && !intentEnabled;
+  const missingIntercept = requiresPlanner && smallTalkEnabled && intentEnabled && !interceptEnabled;
+  const reasons: string[] = [];
+  if (missingModel) {
+    reasons.push('尚未为「闲聊与能力引导」选择应用模型');
+  }
+  if (missingPlanner) {
+    reasons.push('未启用「意图与问题规划」（或「意图与需求分析」）');
+  } else if (missingIntercept) {
+    reasons.push('未开启「拦截非数据查询与超范围问题」开关（若未在系统参数全局开启，则不会路由到此分支）');
+  }
+  const warningText =
+    reasons.length > 0
+      ? `当前配置尚未就绪：${reasons.join('；')}。请补齐后再保存以使「闲聊与能力引导」生效。`
+      : '';
+  return {
+    smallTalkEnabled,
+    plannerEnabled,
+    intentEnabled,
+    interceptEnabled,
+    missingModel,
+    missingPlanner,
+    missingIntercept,
+    hasDependencyIssue: missingModel || missingPlanner || missingIntercept,
+    warningText,
+  };
 };
 
 const defaultAgentConfig = {
@@ -128,6 +176,87 @@ const AgentForm: React.FC<Props> = ({
     },
   });
   const [form] = Form.useForm();
+  const smallTalkPrefilledAgentRef = useRef<string | null>(null);
+  const watchedChatAppConfig = Form.useWatch('chatAppConfig', form);
+  const effectiveChatAppConfig = {
+    ...defaultChatAppConfig,
+    ...(watchedChatAppConfig || {}),
+  };
+  const parsedEditTools = jsonParse(editAgent?.toolConfig, {})?.tools;
+  const hasDatasetTool = Array.isArray(parsedEditTools)
+    ? parsedEditTools.some((tool: any) => tool?.type === 'DATASET')
+    : false;
+  const requiresPlannerForSmallTalk = !editAgent?.id || hasDatasetTool;
+  const smallTalkDependency = getSmallTalkDependencyStatus(
+    effectiveChatAppConfig,
+    requiresPlannerForSmallTalk,
+  );
+
+  useEffect(() => {
+    const agentKey = String(editAgent?.id ?? 'new');
+    if (smallTalkPrefilledAgentRef.current === agentKey) {
+      return;
+    }
+    if (!defaultChatAppConfig?.SMALL_TALK?.enable || !llmConfigListOptions.length) {
+      return;
+    }
+    // 仅在助理尚未显式保存过 SMALL_TALK 配置时自动预填默认模型，避免覆盖管理员主动清空的操作
+    if (editAgent?.chatAppConfig?.SMALL_TALK) {
+      smallTalkPrefilledAgentRef.current = agentKey;
+      return;
+    }
+    const existingSmallTalk = form.getFieldValue(['chatAppConfig', 'SMALL_TALK']) || {};
+    if (existingSmallTalk.chatModelId) {
+      smallTalkPrefilledAgentRef.current = agentKey;
+      return;
+    }
+    const suggestedModelId =
+      form.getFieldValue(['chatAppConfig', 'QUERY_PLANNER', 'chatModelId']) ??
+      form.getFieldValue(['chatAppConfig', 'S2SQL_PARSER', 'chatModelId']) ??
+      llmConfigListOptions[0]?.value;
+    if (suggestedModelId !== undefined) {
+      form.setFieldsValue({
+        chatAppConfig: {
+          SMALL_TALK: {
+            ...defaultChatAppConfig.SMALL_TALK,
+            ...existingSmallTalk,
+            chatModelId: suggestedModelId,
+          },
+        },
+      });
+    }
+    smallTalkPrefilledAgentRef.current = agentKey;
+  }, [editAgent?.id, editAgent?.chatAppConfig, defaultChatAppConfig, llmConfigListOptions]);
+
+  const enablePlannerAndIntercept = () => {
+    const currentPlanner = form.getFieldValue(['chatAppConfig', 'QUERY_PLANNER']) || {};
+    const currentSmallTalk = form.getFieldValue(['chatAppConfig', 'SMALL_TALK']) || {};
+    const fallbackModelId =
+      currentPlanner.chatModelId ??
+      currentSmallTalk.chatModelId ??
+      form.getFieldValue(['chatAppConfig', 'S2SQL_PARSER', 'chatModelId']) ??
+      llmConfigListOptions[0]?.value;
+    const nextChatAppConfig: Record<string, any> = {
+      QUERY_PLANNER: {
+        ...currentPlanner,
+        enable: true,
+        intercept: true,
+        ...(fallbackModelId !== undefined ? { chatModelId: fallbackModelId } : {}),
+      },
+    };
+    if (!currentSmallTalk.chatModelId && fallbackModelId !== undefined) {
+      nextChatAppConfig.SMALL_TALK = {
+        ...defaultChatAppConfig.SMALL_TALK,
+        ...currentSmallTalk,
+        chatModelId: fallbackModelId,
+      };
+    }
+    form.setFieldsValue({
+      chatAppConfig: nextChatAppConfig,
+    });
+    setCurrentChatModel('QUERY_PLANNER');
+    message.success('已开启「意图与问题规划」及拦截开关，并补齐默认模型，请确认后保存');
+  };
 
   useEffect(() => {
     if (editAgent) {
@@ -280,6 +409,16 @@ const AgentForm: React.FC<Props> = ({
           };
         }, {}),
       };
+      const mergedHasDatasetTool = Array.isArray(config?.tools)
+        ? config.tools.some((tool: any) => tool?.type === 'DATASET')
+        : false;
+      const mergedSmallTalkDep = getSmallTalkDependencyStatus(
+        agent.chatAppConfig,
+        !editAgent?.id || mergedHasDatasetTool,
+      );
+      if (mergedSmallTalkDep.hasDependencyIssue) {
+        message.warning(mergedSmallTalkDep.warningText, 5);
+      }
       if (!editAgent?.id) {
         await onSaveAgent?.(agent);
         return;
@@ -340,6 +479,9 @@ const AgentForm: React.FC<Props> = ({
     setChatAppAction('save');
     try {
       const config = form.getFieldValue(['chatAppConfig', currentChatModel]) || {};
+      if (currentChatModel === 'SMALL_TALK' && smallTalkDependency.hasDependencyIssue) {
+        message.warning(smallTalkDependency.warningText, 5);
+      }
       const existingDraft = chatAppVersions.find(
         (version) => version.version === selectedChatAppVersion && version.status === 'draft',
       );
@@ -489,6 +631,11 @@ const AgentForm: React.FC<Props> = ({
         <Tooltip title={item.description}>
           <QuestionCircleOutlined />
         </Tooltip>
+        {item.value === 'SMALL_TALK' && smallTalkDependency.hasDependencyIssue && (
+          <Tooltip title={smallTalkDependency.warningText}>
+            <ExclamationCircleOutlined style={{ color: '#faad14' }} />
+          </Tooltip>
+        )}
       </div>
       <FormItem
         name={['chatAppConfig', item.value, 'enable']}
@@ -746,12 +893,51 @@ const AgentForm: React.FC<Props> = ({
                       display: currentChatModel === item.value ? 'block' : 'none',
                     }}
                   >
+                    {item.value === 'SMALL_TALK' && smallTalkDependency.smallTalkEnabled && (
+                      <Alert
+                        type={smallTalkDependency.hasDependencyIssue ? 'warning' : 'info'}
+                        showIcon
+                        style={{ marginBottom: 16 }}
+                        message={
+                          smallTalkDependency.hasDependencyIssue
+                            ? '配置尚未就绪'
+                            : '闲聊与能力引导已就绪'
+                        }
+                        description={
+                          smallTalkDependency.hasDependencyIssue
+                            ? smallTalkDependency.warningText
+                            : requiresPlannerForSmallTalk
+                            ? '已配置应用模型并开启「意图与问题规划」及拦截开关，非数据查询和助理能力/数据范围咨询将自动进入此分支回复。'
+                            : '当前助理未绑定数据集工具，用户对话将直接进入此分支回复。'
+                        }
+                        action={
+                          smallTalkDependency.missingPlanner ||
+                          smallTalkDependency.missingIntercept ? (
+                            <Space direction="vertical" size={4}>
+                              <Button
+                                size="small"
+                                type="primary"
+                                onClick={enablePlannerAndIntercept}
+                              >
+                                一键开启
+                              </Button>
+                              <Button
+                                size="small"
+                                onClick={() => setCurrentChatModel('QUERY_PLANNER')}
+                              >
+                                前往配置
+                              </Button>
+                            </Space>
+                          ) : undefined
+                        }
+                      />
+                    )}
                     {(item.value === 'INTENT_ANALYSIS' || item.value === 'QUERY_PLANNER') && (
                       <FormItem
                         name={['chatAppConfig', item.value, 'intercept']}
                         label="拦截非数据查询与超范围问题"
                         valuePropName="checked"
-                        tooltip="开启后直接拦截非数据查询或超出数据范围的问题。未设置时按旧意图场景和全局参数回退。"
+                        tooltip="开启后直接拦截非数据查询或超出数据范围的问题；若同时开启「闲聊与能力引导」，非数据查询及能力/数据范围咨询将交由其回复。未设置时按旧意图场景和全局参数回退。"
                       >
                         <Switch />
                       </FormItem>
@@ -781,13 +967,20 @@ const AgentForm: React.FC<Props> = ({
                       tooltip={item.description}
                     >
                       <Select
-                        allowClear={['INTENT_ANALYSIS', 'QUERY_DECOMPOSE', 'QUERY_DECOMPOSE_NECESSITY'].includes(
-                          String(item.value),
-                        )}
+                        allowClear={[
+                          'INTENT_ANALYSIS',
+                          'QUERY_DECOMPOSE',
+                          'QUERY_DECOMPOSE_NECESSITY',
+                          'SMALL_TALK',
+                        ].includes(String(item.value))}
                         placeholder={
-                          ['INTENT_ANALYSIS', 'QUERY_DECOMPOSE', 'QUERY_DECOMPOSE_NECESSITY'].includes(
-                            String(item.value),
-                          )
+                          item.value === 'SMALL_TALK'
+                            ? '请选择用于生成回复的应用模型'
+                            : [
+                                'INTENT_ANALYSIS',
+                                'QUERY_DECOMPOSE',
+                                'QUERY_DECOMPOSE_NECESSITY',
+                              ].includes(String(item.value))
                             ? '留空时继承主规划/拆解模型'
                             : ''
                         }

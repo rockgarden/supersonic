@@ -6,6 +6,7 @@ import com.tencent.supersonic.chat.api.pojo.request.ChatParseReq;
 import com.tencent.supersonic.chat.api.pojo.response.ChatParseResp;
 import com.tencent.supersonic.chat.server.pojo.ParseContext;
 import com.tencent.supersonic.chat.server.agent.Agent;
+import com.tencent.supersonic.chat.server.executor.PlainTextExecutor;
 import com.tencent.supersonic.common.pojo.ChatApp;
 import com.tencent.supersonic.common.pojo.ChatModelConfig;
 import com.tencent.supersonic.headless.api.pojo.DataSetCandidateInfo;
@@ -472,5 +473,108 @@ class QueryPlannerTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void nonDataQueryRoutesToPlainTextWhenSmallTalkEnabledWithZeroSchemaRecall() {
+        ChatModelConfig modelConfig = ChatModelConfig.builder()
+                .provider("OPEN_AI").baseUrl("http://localhost").modelName("test").timeOut(15L).build();
+        Map<String, ChatApp> apps = new HashMap<>();
+        apps.put(QueryNLReq.APP_KEY_QUERY_PLANNER, ChatApp.builder()
+                .enable(true).intercept(true).chatModelId(1).chatModelConfig(modelConfig).build());
+        apps.put(PlainTextExecutor.APP_KEY, ChatApp.builder()
+                .enable(true).chatModelId(2).chatModelConfig(modelConfig).build());
+        Agent agent = new Agent();
+        agent.setId(1);
+        agent.setName("经营助手");
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10]}]}");
+        agent.setChatAppConfig(apps);
+
+        ParseContext context = new ParseContext(
+                ChatParseReq.builder().queryText("你能查哪些数据？").queryId(101L).build(),
+                new ChatParseResp(101L));
+        context.setAgent(agent);
+        context.setAgentEnabled(true);
+
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class))).thenReturn(Response.from(AiMessage.from(
+                "{\"intent\":\"NON_DATA_QUERY\",\"reason\":\"询问助理能力与可查询数据范围\"}")));
+        ChatLayerService chatLayerService = mock(ChatLayerService.class);
+
+        NL2SQLParser nl2sqlParser = new NL2SQLParser();
+        PlainTextParser plainTextParser = new PlainTextParser();
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
+            beans.when(() -> ContextUtils.getBean(ChatLayerService.class)).thenReturn(chatLayerService);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+
+            nl2sqlParser.parse(context);
+            assertTrue(context.isRouteToPlainText());
+            assertEquals(IntentDecision.BizStatus.NONE, context.getResponse().getBizStatus());
+            assertTrue(context.getResponse().getSelectedParses().isEmpty());
+            org.mockito.Mockito.verify(chatLayerService, org.mockito.Mockito.never())
+                    .map(any(QueryNLReq.class));
+
+            assertTrue(plainTextParser.accept(context));
+            plainTextParser.parse(context);
+            assertEquals(1, context.getResponse().getSelectedParses().size());
+            assertEquals(PlainTextParser.QUERY_MODE,
+                    context.getResponse().getSelectedParses().get(0).getQueryMode());
+        }
+    }
+
+    @Test
+    void bypassModeDoesNotRouteToPlainTextEvenWhenSmallTalkEnabled() {
+        ChatModelConfig modelConfig = ChatModelConfig.builder()
+                .provider("OPEN_AI").baseUrl("http://localhost").modelName("test").timeOut(15L).build();
+        Map<String, ChatApp> apps = new HashMap<>();
+        apps.put(QueryNLReq.APP_KEY_QUERY_PLANNER, ChatApp.builder()
+                .enable(true).intercept(false).chatModelId(1).chatModelConfig(modelConfig).build());
+        apps.put(PlainTextExecutor.APP_KEY, ChatApp.builder()
+                .enable(true).chatModelId(2).chatModelConfig(modelConfig).build());
+        Agent agent = new Agent();
+        agent.setId(1);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10]}]}");
+        agent.setChatAppConfig(apps);
+
+        ParseContext context = new ParseContext(
+                ChatParseReq.builder().queryText("你能查哪些数据？").queryId(102L).build(),
+                new ChatParseResp(102L));
+        context.setAgent(agent);
+        context.setAgentEnabled(true);
+
+        ChatLanguageModel model = mock(ChatLanguageModel.class);
+        when(model.generate(any(UserMessage.class))).thenReturn(Response.from(AiMessage.from(
+                "{\"intent\":\"NON_DATA_QUERY\",\"reason\":\"询问能力\"}")));
+
+        NL2SQLParser nl2sqlParser = new NL2SQLParser();
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenReturn(model);
+
+            boolean intercepted = nl2sqlParser.tryIntentAnalysis(context);
+            assertFalse(intercepted);
+            assertFalse(context.isRouteToPlainText());
+            assertEquals(IntentDecision.BizStatus.NONE, context.getResponse().getBizStatus());
+        }
+    }
+
+    @Test
+    void smallTalkRequiresOwnConfiguredModel() {
+        ChatModelConfig modelConfig = ChatModelConfig.builder()
+                .provider("OPEN_AI").baseUrl("http://localhost").modelName("planner").timeOut(15L).build();
+        Map<String, ChatApp> apps = new HashMap<>();
+        apps.put(QueryNLReq.APP_KEY_QUERY_PLANNER, ChatApp.builder()
+                .enable(true).intercept(true).chatModelId(1).chatModelConfig(modelConfig).build());
+        apps.put(PlainTextExecutor.APP_KEY, ChatApp.builder().enable(true).build());
+        Agent agent = new Agent();
+        agent.setChatAppConfig(apps);
+
+        assertFalse(QueryPlanner.isSmallTalkEnabled(agent));
+
+        apps.get(PlainTextExecutor.APP_KEY).setChatModelId(2);
+        assertTrue(QueryPlanner.isSmallTalkEnabled(agent));
     }
 }
