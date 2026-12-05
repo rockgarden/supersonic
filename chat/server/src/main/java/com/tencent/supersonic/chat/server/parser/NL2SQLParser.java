@@ -76,7 +76,8 @@ public class NL2SQLParser implements ChatQueryParser {
     static final int MAX_DECOMPOSE_PROMPT_LENGTH = 12000;
     static final long MAX_DECOMPOSE_TIMEOUT_SECONDS = 30L;
     static final int MAX_INTENT_ANALYSIS_PROMPT_LENGTH = 4000;
-    static final long MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS = 15L;
+    static final long MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS = 30L;
+    static final int MAX_PLANNER_ATTEMPTS = 2;
     static final String QUERY_DECOMPOSE_INSTRUCTION = ""
             + "将用户问题拆解成可独立查询的子问题。只返回 JSON 数组，每项包含从 1 开始连续编号的 id、dataSetId、"
             + "rewrittenQuestion；依赖项可包含 dependsOn（前序子问题 id）和 dependencySlot，"
@@ -89,7 +90,7 @@ public class NL2SQLParser implements ChatQueryParser {
             + "保留用户的指标、过滤、时间、粒度和语言，不补造条件或字段。"
             + "\n用户问题：{{question}}\n候选数据集：\n{{candidate_datasets}}\nJSON：";
     static final int MAX_DECOMPOSE_NECESSITY_PROMPT_LENGTH = 4000;
-    static final long MAX_DECOMPOSE_NECESSITY_TIMEOUT_SECONDS = 15L;
+    static final long MAX_DECOMPOSE_NECESSITY_TIMEOUT_SECONDS = 30L;
     static final String DECOMPOSE_NECESSITY_INSTRUCTION = ""
             + "#任务：判断完整用户请求是否需要拆成多个查询步骤。逐项检查用户要求，不得忽略任何部分。"
             + "\n#规则："

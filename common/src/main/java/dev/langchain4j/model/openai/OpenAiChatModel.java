@@ -26,6 +26,7 @@ import dev.langchain4j.model.output.Response;
 import lombok.Builder;
 import lombok.extern.slf4j.Slf4j;
 
+import java.io.IOException;
 import java.net.Proxy;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -65,6 +66,9 @@ import static java.util.Collections.singletonList;
  */
 @Slf4j
 public class OpenAiChatModel implements ChatLanguageModel, TokenCountEstimator {
+
+    private static final okhttp3.OkHttpClient SHARED_OK_HTTP_CLIENT =
+            new okhttp3.OkHttpClient.Builder().build();
 
     private final OpenAiClient client;
     private final String baseUrl;
@@ -114,7 +118,7 @@ public class OpenAiChatModel implements ChatLanguageModel, TokenCountEstimator {
 
         timeout = getOrDefault(timeout, ofSeconds(60));
 
-        okhttp3.OkHttpClient.Builder okBuilder = new okhttp3.OkHttpClient.Builder()
+        okhttp3.OkHttpClient.Builder okBuilder = SHARED_OK_HTTP_CLIENT.newBuilder()
                 .callTimeout(timeout)
                 .connectTimeout(timeout)
                 .readTimeout(timeout)
@@ -284,60 +288,76 @@ public class OpenAiChatModel implements ChatLanguageModel, TokenCountEstimator {
         return tokenizer.estimateTokenCountInMessages(messages);
     }
 
-    private ChatCompletionResponse executeChatCompletion(ChatCompletionRequest request) {
+    okhttp3.OkHttpClient okHttpClient() {
+        return okHttpClient;
+    }
+
+    private ChatCompletionResponse executeChatCompletion(ChatCompletionRequest request) throws IOException {
         if (Boolean.FALSE.equals(enableThinking) || (reasoningEffort != null && !reasoningEffort.trim().isEmpty())) {
+            String payloadJson;
             try {
-                String baseJson = dev.ai4j.openai4j.Json.toJson(request);
-                com.fasterxml.jackson.databind.JsonNode jsonNode =
-                        com.tencent.supersonic.common.util.JsonUtil.INSTANCE.getObjectMapper().readTree(baseJson);
-                if (jsonNode.isObject()) {
-                    com.fasterxml.jackson.databind.node.ObjectNode objectNode =
-                            (com.fasterxml.jackson.databind.node.ObjectNode) jsonNode;
-                    if (Boolean.FALSE.equals(enableThinking)) {
-                        // 1. 兼容硅基流动、阿里云百炼 Qwen 等: enable_thinking: false
-                        objectNode.put("enable_thinking", false);
-                        // 2. 兼容火山引擎、Claude 代理等: thinking: {"type": "disabled"}
-                        com.fasterxml.jackson.databind.node.ObjectNode thinkingNode = objectNode.putObject("thinking");
-                        thinkingNode.put("type", "disabled");
-                        // 3. 兼容 vLLM / HuggingFace: chat_template_kwargs: {"thinking": false}
-                        com.fasterxml.jackson.databind.node.ObjectNode kwargsNode = objectNode.putObject("chat_template_kwargs");
-                        kwargsNode.put("thinking", false);
-                    }
-                    if (reasoningEffort != null && !reasoningEffort.trim().isEmpty()) {
-                        // 4. 兼容 OpenAI o1 / o3 系列: reasoning_effort
-                        objectNode.put("reasoning_effort", reasoningEffort);
-                    }
-
-                    String url = baseUrl.endsWith("/") ? baseUrl + "chat/completions" : baseUrl + "/chat/completions";
-                    okhttp3.RequestBody requestBody = okhttp3.RequestBody.create(
-                            okhttp3.MediaType.parse("application/json; charset=utf-8"), objectNode.toString());
-
-                    okhttp3.Request.Builder reqBuilder = new okhttp3.Request.Builder().url(url).post(requestBody);
-                    if (apiKey != null && !apiKey.trim().isEmpty()) {
-                        reqBuilder.header("Authorization", "Bearer " + apiKey);
-                    }
-                    if (apiVersion != null && !apiVersion.trim().isEmpty()) {
-                        reqBuilder.header("api-key", apiKey);
-                    }
-                    if (customHeaders != null) {
-                        customHeaders.forEach(reqBuilder::header);
-                    }
-
-                    try (okhttp3.Response response = okHttpClient.newCall(reqBuilder.build()).execute()) {
-                        String responseBody = response.body() != null ? response.body().string() : "";
-                        if (!response.isSuccessful()) {
-                            throw new OpenAiHttpException(response.code(), responseBody);
-                        }
-                        return dev.ai4j.openai4j.Json.fromJson(responseBody, ChatCompletionResponse.class);
-                    }
-                }
-            } catch (OpenAiHttpException e) {
-                throw e;
+                payloadJson = buildCustomChatCompletionJson(request);
             } catch (Exception e) {
-                log.warn("[OpenAiChatModel] executeChatCompletion with custom thinking parameters failed, fallback to client.chatCompletion", e);
+                log.warn("[OpenAiChatModel] failed to build request payload with custom thinking parameters, fallback to client.chatCompletion", e);
+                return client.chatCompletion(request).execute();
+            }
+            if (payloadJson != null) {
+                return executeRawChatCompletion(payloadJson);
             }
         }
         return client.chatCompletion(request).execute();
+    }
+
+    private String buildCustomChatCompletionJson(ChatCompletionRequest request) throws IOException {
+        String baseJson = dev.ai4j.openai4j.Json.toJson(request);
+        com.fasterxml.jackson.databind.JsonNode jsonNode =
+                com.tencent.supersonic.common.util.JsonUtil.INSTANCE.getObjectMapper().readTree(baseJson);
+        if (!jsonNode.isObject()) {
+            return null;
+        }
+        com.fasterxml.jackson.databind.node.ObjectNode objectNode =
+                (com.fasterxml.jackson.databind.node.ObjectNode) jsonNode;
+        if (Boolean.FALSE.equals(enableThinking)) {
+            // 1. 兼容硅基流动、阿里云百炼 Qwen 等: enable_thinking: false
+            objectNode.put("enable_thinking", false);
+            // 2. 兼容火山引擎、Claude 代理等: thinking: {"type": "disabled"}
+            com.fasterxml.jackson.databind.node.ObjectNode thinkingNode = objectNode.putObject("thinking");
+            thinkingNode.put("type", "disabled");
+            // 3. 兼容 vLLM / HuggingFace: chat_template_kwargs: {"thinking": false}
+            com.fasterxml.jackson.databind.node.ObjectNode kwargsNode = objectNode.putObject("chat_template_kwargs");
+            kwargsNode.put("thinking", false);
+        }
+        if (reasoningEffort != null && !reasoningEffort.trim().isEmpty()) {
+            // 4. 兼容 OpenAI o1 / o3 系列: reasoning_effort
+            objectNode.put("reasoning_effort", reasoningEffort);
+        }
+        return objectNode.toString();
+    }
+
+    private ChatCompletionResponse executeRawChatCompletion(String payloadJson) throws IOException {
+        String url = baseUrl.endsWith("/") ? baseUrl + "chat/completions" : baseUrl + "/chat/completions";
+        okhttp3.RequestBody requestBody = okhttp3.RequestBody.create(
+                okhttp3.MediaType.parse("application/json; charset=utf-8"), payloadJson);
+
+        okhttp3.Request.Builder reqBuilder = new okhttp3.Request.Builder().url(url).post(requestBody);
+        boolean hasApiKey = apiKey != null && !apiKey.trim().isEmpty();
+        if (hasApiKey) {
+            reqBuilder.header("Authorization", "Bearer " + apiKey);
+        }
+        if (apiVersion != null && !apiVersion.trim().isEmpty() && hasApiKey) {
+            reqBuilder.header("api-key", apiKey);
+        }
+        if (customHeaders != null) {
+            customHeaders.forEach(reqBuilder::header);
+        }
+
+        try (okhttp3.Response response = okHttpClient.newCall(reqBuilder.build()).execute()) {
+            String responseBody = response.body() != null ? response.body().string() : "";
+            if (!response.isSuccessful()) {
+                throw new OpenAiHttpException(response.code(), responseBody);
+            }
+            return dev.ai4j.openai4j.Json.fromJson(responseBody, ChatCompletionResponse.class);
+        }
     }
 
     private AiMessage cleanAiMessage(AiMessage message) {

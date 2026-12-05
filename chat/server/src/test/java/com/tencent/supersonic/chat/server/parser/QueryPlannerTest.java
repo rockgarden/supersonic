@@ -16,6 +16,8 @@ import com.tencent.supersonic.headless.api.pojo.SubQuestion;
 import com.tencent.supersonic.headless.api.pojo.request.QueryNLReq;
 import com.tencent.supersonic.headless.api.pojo.response.MapResp;
 import com.tencent.supersonic.common.langchain4j.provider.ModelProvider;
+import com.tencent.supersonic.common.util.ContextUtils;
+import com.tencent.supersonic.headless.chat.parser.ParserConfig;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.ChatLanguageModel;
@@ -195,6 +197,84 @@ class QueryPlannerTest {
                     config.get(NL2SQLParser.APP_KEY_QUERY_DECOMPOSE), decomposeModel, "查营收",
                     Collections.singletonList(candidate));
             assertFalse(need);
+        }
+    }
+
+    @Test
+    void boundedModelConfigCapsTimeoutAndRetriesWithoutMutatingSource() {
+        ChatModelConfig source = ChatModelConfig.builder().provider("OPEN_AI")
+                .baseUrl("http://localhost").modelName("model").timeOut(60L).maxRetries(3).build();
+
+        ChatModelConfig bounded = QueryPlanner.boundedModelConfig(source, 30L);
+
+        assertNotNull(bounded);
+        assertEquals(30L, bounded.getTimeOut());
+        assertEquals(2, bounded.getMaxRetries());
+        assertEquals(60L, source.getTimeOut());
+        assertEquals(3, source.getMaxRetries());
+
+        ChatModelConfig singleAttempt = ChatModelConfig.builder().provider("OPEN_AI")
+                .baseUrl("http://localhost").modelName("model").timeOut(10L).maxRetries(1).build();
+        ChatModelConfig boundedSingle = QueryPlanner.boundedModelConfig(singleAttempt, 30L);
+        assertNotNull(boundedSingle);
+        assertEquals(10L, boundedSingle.getTimeOut());
+        assertEquals(1, boundedSingle.getMaxRetries());
+
+        ChatModelConfig nullRetries = ChatModelConfig.builder().provider("OPEN_AI")
+                .baseUrl("http://localhost").modelName("model").timeOut(60L).maxRetries(null).build();
+        ChatModelConfig boundedNullRetries = QueryPlanner.boundedModelConfig(nullRetries, 30L);
+        assertNotNull(boundedNullRetries);
+        assertEquals(2, boundedNullRetries.getMaxRetries());
+    }
+
+    @Test
+    void intentAnalysisAppliesConfiguredTimeoutAndRetryCap() {
+        ChatModelConfig source = ChatModelConfig.builder().provider("OPEN_AI")
+                .baseUrl("http://localhost").modelName("model").timeOut(60L).maxRetries(3).build();
+        ChatApp plannerApp = ChatApp.builder().enable(true).chatModelId(1)
+                .chatModelConfig(source).intercept(true).build();
+        Agent agent = new Agent();
+        agent.setId(1);
+        agent.setToolConfig("{\"tools\":[{\"type\":\"DATASET\",\"dataSetIds\":[10,20]}]}");
+        agent.setChatAppConfig(Collections.singletonMap(NL2SQLParser.APP_KEY_QUERY_PLANNER, plannerApp));
+        ParseContext context = new ParseContext(ChatParseReq.builder()
+                .queryText("你好").queryId(1L).build(), new ChatParseResp(1L));
+        context.setAgent(agent);
+        context.setAgentEnabled(true);
+
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.INTENT_ANALYSIS_TIMEOUT_SECONDS))
+                .thenReturn("25");
+        ChatLanguageModel mockModel = mock(ChatLanguageModel.class);
+        when(mockModel.generate(any(UserMessage.class))).thenReturn(
+                Response.from(AiMessage.from("{\"intent\":\"NON_DATA_QUERY\",\"reason\":\"问候\"}")));
+
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class);
+                MockedStatic<ModelProvider> provider = mockStatic(ModelProvider.class)) {
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            provider.when(() -> ModelProvider.getChatModel(any(ChatModelConfig.class)))
+                    .thenAnswer(invocation -> {
+                        ChatModelConfig actual = invocation.getArgument(0);
+                        assertEquals(25L, actual.getTimeOut());
+                        assertEquals(2, actual.getMaxRetries());
+                        return mockModel;
+                    });
+            boolean blocked = QueryPlanner.executeIntentAnalysis(new NL2SQLParser(), context);
+            assertTrue(blocked);
+            assertEquals(IntentDecision.BizStatus.NON_DATA_QUERY,
+                    context.getResponse().getBizStatus());
+        }
+    }
+
+    @Test
+    void resolveIntentAnalysisTimeoutSecondsFallsBackOnInvalidConfig() {
+        ParserConfig parserConfig = mock(ParserConfig.class);
+        when(parserConfig.getParameterValue(ParserConfig.INTENT_ANALYSIS_TIMEOUT_SECONDS))
+                .thenReturn("not-a-number");
+        try (MockedStatic<ContextUtils> beans = mockStatic(ContextUtils.class)) {
+            beans.when(() -> ContextUtils.getBean(ParserConfig.class)).thenReturn(parserConfig);
+            assertEquals(NL2SQLParser.MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS,
+                    QueryPlanner.resolveIntentAnalysisTimeoutSeconds());
         }
     }
 }

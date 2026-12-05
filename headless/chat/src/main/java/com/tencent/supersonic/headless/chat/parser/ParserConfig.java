@@ -68,6 +68,11 @@ public class ParserConfig extends ParameterConfig {
             "true=识别到非数据查询或超出数据范围时直接拒绝并返回简介，false=旁路观测只记录不拦截",
             "bool", "语义解析配置");
 
+    public static final Parameter INTENT_ANALYSIS_TIMEOUT_SECONDS = new Parameter(
+            "s2.parser.intent-analysis.timeout.seconds", "30", "意图识别与规划辅助节点单次超时上限(秒)",
+            "用于裁剪意图识别和拆解必要性判定等规划辅助节点的单次模型调用超时时间",
+            "number", "语义解析配置");
+
     public static final Parameter PARSER_SCHEMA_VALIDATE_RETRY_ENABLE = new Parameter(
             "s2.parser.s2sql.schema-validate-retry.enable", "true", "是否开启S2SQL列名校验与局部重试",
             "在LLMSqlParser生成S2SQL后做轻量Schema列名校验，命中非法/译名幻觉列时携带报错反馈局部重试Text2SQL",
@@ -88,7 +93,7 @@ public class ParserConfig extends ParameterConfig {
         return Lists.newArrayList(PARSER_LINKING_VALUE_ENABLE, PARSER_RULE_CORRECTOR_ENABLE,
                 PARSER_FEW_SHOT_NUMBER, PARSER_SELF_CONSISTENCY_NUMBER, PARSER_SHOW_COUNT,
                 PARSER_FIELDS_COUNT_THRESHOLD, INTENT_ANALYSIS_INTERCEPT,
-        PARSER_SCHEMA_VALIDATE_RETRY_ENABLE, NO_MATCH_DATASET_REJECT_ENABLE,
-        AGENT_TOP1_FALLBACK_ENABLE);
+                INTENT_ANALYSIS_TIMEOUT_SECONDS, PARSER_SCHEMA_VALIDATE_RETRY_ENABLE,
+                NO_MATCH_DATASET_REJECT_ENABLE, AGENT_TOP1_FALLBACK_ENABLE);
     }
 }

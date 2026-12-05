@@ -26,6 +26,7 @@ import com.tencent.supersonic.headless.api.pojo.SemanticParseInfo;
 import com.tencent.supersonic.headless.api.pojo.SchemaMapInfo;
 import com.tencent.supersonic.headless.api.pojo.SubQuestion;
 import com.tencent.supersonic.headless.api.pojo.response.MapResp;
+import com.tencent.supersonic.headless.chat.parser.ParserConfig;
 import com.tencent.supersonic.headless.server.facade.service.ChatLayerService;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.model.chat.ChatLanguageModel;
@@ -979,14 +980,46 @@ class QueryPlanner {
                 && StringUtils.isNotBlank(modelConfig.getModelName());
     }
 
-    private static ChatModelConfig boundedModelConfig(ChatModelConfig source, long maxTimeoutSeconds) {
+    static ChatModelConfig boundedModelConfig(ChatModelConfig source, long maxTimeoutSeconds) {
         if (source == null || source.getTimeOut() == null || source.getTimeOut() <= 0) {
             return null;
         }
         ChatModelConfig bounded = new ChatModelConfig();
         BeanUtils.copyProperties(source, bounded);
         bounded.setTimeOut(Math.min(source.getTimeOut(), maxTimeoutSeconds));
+        Integer retries = source.getMaxRetries();
+        bounded.setMaxRetries(retries == null || retries <= 0
+                ? NL2SQLParser.MAX_PLANNER_ATTEMPTS
+                : Math.min(retries, NL2SQLParser.MAX_PLANNER_ATTEMPTS));
         return bounded;
+    }
+
+    static long resolveIntentAnalysisTimeoutSeconds() {
+        try {
+            ParserConfig parserConfig = ContextUtils.getBean(ParserConfig.class);
+            if (parserConfig != null) {
+                String value = parserConfig.getParameterValue(
+                        ParserConfig.INTENT_ANALYSIS_TIMEOUT_SECONDS);
+                if (StringUtils.isNotBlank(value)) {
+                    long parsed = Long.parseLong(value.trim());
+                    if (parsed > 0) {
+                        return parsed;
+                    }
+                    LOGGER.warn("Invalid {} value: {}, fallback to default {}s",
+                            ParserConfig.INTENT_ANALYSIS_TIMEOUT_SECONDS.getName(), value,
+                            NL2SQLParser.MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS);
+                }
+            }
+        } catch (NumberFormatException e) {
+            LOGGER.warn("Failed to parse {}, fallback to default {}s",
+                    ParserConfig.INTENT_ANALYSIS_TIMEOUT_SECONDS.getName(),
+                    NL2SQLParser.MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS, e);
+        } catch (Exception e) {
+            LOGGER.debug("ParserConfig unavailable when resolving {}, fallback to default {}s",
+                    ParserConfig.INTENT_ANALYSIS_TIMEOUT_SECONDS.getName(),
+                    NL2SQLParser.MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS, e);
+        }
+        return NL2SQLParser.MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS;
     }
 
     private static void attachSingleMatchedParse(ParseContext parseContext, MapResp mapResp,
@@ -1037,7 +1070,7 @@ class QueryPlanner {
             return true;
         }
         ChatModelConfig boundedModelConfig = boundedModelConfig(
-                modelConfig, NL2SQLParser.MAX_DECOMPOSE_NECESSITY_TIMEOUT_SECONDS);
+                modelConfig, resolveIntentAnalysisTimeoutSeconds());
         if (boundedModelConfig == null) {
             LOGGER.warn("QUERY_DECOMPOSE necessity model timeout is missing, proceed to plan");
             return true;
@@ -1324,7 +1357,7 @@ class QueryPlanner {
             String instruction = StringUtils.defaultIfBlank(intentApp.getPrompt(),
                     NL2SQLParser.INTENT_ANALYSIS_INSTRUCTION);
             ChatModelConfig boundedModelConfig = boundedModelConfig(
-                    modelConfig, NL2SQLParser.MAX_INTENT_ANALYSIS_TIMEOUT_SECONDS);
+                    modelConfig, resolveIntentAnalysisTimeoutSeconds());
             if (boundedModelConfig == null) {
                 LOGGER.warn("INTENT_ANALYSIS skipped: model timeout is missing or invalid");
                 parser.markIntentUncertain(parseContext);
