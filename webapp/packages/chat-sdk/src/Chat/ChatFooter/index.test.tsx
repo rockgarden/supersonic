@@ -40,7 +40,6 @@ const Harness: React.FC<{
       onSendMsg={onSendMsg}
       onAddConversation={jest.fn()}
       onSelectAgent={jest.fn()}
-      onOpenShowcase={jest.fn()}
     />
   );
 };

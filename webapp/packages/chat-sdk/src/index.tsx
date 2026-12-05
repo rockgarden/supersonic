@@ -15,8 +15,6 @@ export { default as ChatMsg } from './components/ChatMsg';
 
 export { default as ChatItem } from './components/ChatItem';
 
-export { default as ShowCase } from './ShowCase';
-
 export type {
   SearchRecommendItem,
   FieldType,

@@ -4,7 +4,6 @@ import com.github.pagehelper.PageInfo;
 import com.tencent.supersonic.auth.api.authentication.utils.UserHolder;
 import com.tencent.supersonic.chat.api.pojo.request.PageQueryInfoReq;
 import com.tencent.supersonic.chat.api.pojo.response.QueryResp;
-import com.tencent.supersonic.chat.api.pojo.response.ShowCaseResp;
 import com.tencent.supersonic.chat.server.persistence.dataobject.ChatDO;
 import com.tencent.supersonic.chat.server.service.ChatManageService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -81,11 +80,5 @@ public class ChatController {
     public boolean deleteChatQuery(@PathVariable(value = "queryId") Long queryId) {
         chatService.deleteQuery(queryId);
         return true;
-    }
-
-    @PostMapping("/queryShowCase")
-    public ShowCaseResp queryShowCase(@RequestBody PageQueryInfoReq pageQueryInfoCommand,
-            @RequestParam(value = "agentId") int agentId) {
-        return chatService.queryShowCase(pageQueryInfoCommand, agentId);
     }
 }

@@ -30,7 +30,6 @@ const FilterItem: React.FC<Props> = ({
   chatContext,
   agentId,
   entityAlias,
-  integrateSystem,
   onFiltersChange,
   onSwitchEntity,
 }) => {
@@ -59,8 +58,7 @@ const FilterItem: React.FC<Props> = ({
   useEffect(() => {
     if (
       (typeof filter.value === 'string' || isArray(filter.value)) &&
-      options.length === 0 &&
-      integrateSystem !== 'showcase'
+      options.length === 0
     ) {
       initData();
     }

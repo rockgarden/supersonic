@@ -12,7 +12,8 @@ type Props = {
 const DateOptions: React.FC<Props> = ({ chatContext, currentDateOption, onSelectDateOption }) => {
   const prefixCls = `${CLS_PREFIX}-date-options`;
 
-  const dateOptions = DATE_TYPES[chatContext?.dateInfo?.period] || DATE_TYPES.DAY;
+  const period = chatContext?.dateInfo?.period;
+  const dateOptions = (period && DATE_TYPES[period]) || DATE_TYPES.DAY;
 
   return (
     <div className={prefixCls}>

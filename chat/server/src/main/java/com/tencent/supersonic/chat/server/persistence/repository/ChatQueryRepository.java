@@ -23,8 +23,6 @@ public interface ChatQueryRepository {
 
     ChatQueryDO getChatQueryDO(Long queryId);
 
-    List<QueryResp> queryShowCase(PageQueryInfoReq pageQueryInfoCommend, int agentId);
-
     int updateChatQuery(ChatQueryDO chatQueryDO);
 
     void updateChatQuery(ChatQueryDO chatQueryDO, UpdateWrapper<ChatQueryDO> updateWrapper);

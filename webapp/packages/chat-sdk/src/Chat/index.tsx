@@ -20,9 +20,8 @@ import AgentList from './AgentList';
 import MobileAgents from './MobileAgents';
 import { HistoryMsgItemType, MsgDataType, SendMsgParamsType } from '../common/type';
 import { getHistoryMsg } from '../service';
-import ShowCase from '../ShowCase';
 import { jsonParse } from '../utils/utils';
-import { ConfigProvider, Drawer, Modal, Row, Col, Space, Switch, Tooltip } from 'antd';
+import { ConfigProvider, Row, Col, Space, Switch, Tooltip } from 'antd';
 import locale from 'antd/locale/zh_CN';
 import dayjs from 'dayjs';
 import 'dayjs/locale/zh-cn';
@@ -73,7 +72,6 @@ const Chat: ForwardRefRenderFunction<any, Props> = (
   const [currentAgent, setCurrentAgent] = useState<AgentType>();
   const [mobileAgentsVisible, setMobileAgentsVisible] = useState(false);
   const [agentListVisible, setAgentListVisible] = useState(true);
-  const [showCaseVisible, setShowCaseVisible] = useState(false);
 
   const [isSimpleMode, setIsSimpleMode] = useState<boolean>(false);
   const [isDebugMode, setIsDebugMode] = useState<boolean>(true);
@@ -465,9 +463,6 @@ const Chat: ForwardRefRenderFunction<any, Props> = (
                           setAgentListVisible(!agentListVisible);
                         }
                       }}
-                      onOpenShowcase={() => {
-                        setShowCaseVisible(!showCaseVisible);
-                      }}
                       ref={chatFooterRef}
                     />
                   )}
@@ -483,41 +478,6 @@ const Chat: ForwardRefRenderFunction<any, Props> = (
             onCloseConversation={onCloseConversation}
             ref={conversationRef}
           />
-          {currentAgent &&
-            (isMobile ? (
-              <Drawer
-                title="showcase"
-                placement="bottom"
-                height="95%"
-                open={showCaseVisible}
-                className={styles.showCaseDrawer}
-                destroyOnClose
-                onClose={() => {
-                  setShowCaseVisible(false);
-                }}
-              >
-                <ShowCase agentId={currentAgent.id} onSendMsg={onSendMsg} />
-              </Drawer>
-            ) : (
-              <Modal
-                title="showcase"
-                width="98%"
-                open={showCaseVisible}
-                centered
-                footer={null}
-                wrapClassName={styles.showCaseModal}
-                destroyOnClose
-                onCancel={() => {
-                  setShowCaseVisible(false);
-                }}
-              >
-                <ShowCase
-                  height="calc(100vh - 140px)"
-                  agentId={currentAgent.id}
-                  onSendMsg={onSendMsg}
-                />
-              </Modal>
-            ))}
         </div>
         <MobileAgents
           open={mobileAgentsVisible}

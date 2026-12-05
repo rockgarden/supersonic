@@ -23,7 +23,6 @@ type Props = {
   onSendMsg: (msg: string, dataSetId?: number) => void;
   onAddConversation: (agent?: AgentType) => void;
   onSelectAgent: (agent: AgentType) => void;
-  onOpenShowcase: () => void;
 };
 
 const { OptGroup, Option } = Select;
@@ -50,7 +49,6 @@ const ChatFooter: ForwardRefRenderFunction<any, Props> = (
     onSendMsg,
     onAddConversation,
     onSelectAgent,
-    onOpenShowcase,
   },
   ref
 ) => {
@@ -343,10 +341,6 @@ const ChatFooter: ForwardRefRenderFunction<any, Props> = (
             <div>智能助理</div>
           </div>
         )}
-        <div className={styles.toolItem} onClick={onOpenShowcase}>
-          <IconFont type="icon-showcase" className={styles.toolIcon} />
-          <div>showcase</div>
-        </div>
       </div>
       <div className={styles.composer}>
         <div className={styles.composerInputWrapper}>
